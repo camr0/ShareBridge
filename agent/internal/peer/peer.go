@@ -73,7 +73,7 @@ func NewWithOptions(iceServers []webrtc.ICEServer, relayOnly bool, opts NewOptio
 
 	var pacer *UDPPacer
 	if !opts.DisablePacer && os.Getenv("SB_PACER") != "0" {
-		pacer = NewUDPPacer(PacerConfig{})
+		pacer = NewUDPPacer(PacerConfig{HighRTTMaxMbps: float64(sctpEnvUint(os.Getenv, "SB_PACER_HIGH_RTT_MBPS"))})
 	}
 
 	pc, err := newPeerConnectionWithOptions(config, pacer, opts)

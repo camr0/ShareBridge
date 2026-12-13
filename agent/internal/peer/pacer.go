@@ -13,10 +13,11 @@ import (
 // PacerConfig configures the zero-fork adaptive UDP pacer attached via
 // pion/webrtc's SettingEngine.SetNet.
 type PacerConfig struct {
-	BurstBytes  float64 // token-bucket burst allowance (default 16 KiB)
-	StartupGain float64 // multiplier while delivery rate is climbing (default 1.8)
-	SteadyGain  float64 // cruise multiplier once delivery rate plateaus (default 1.00)
-	MinMbps     float64 // initial startup floor when RTT >= 10ms (default 24 Mbps)
+	BurstBytes     float64 // token-bucket burst allowance (default 16 KiB)
+	StartupGain    float64 // multiplier while delivery rate is climbing (default 1.8)
+	SteadyGain     float64 // cruise multiplier once delivery rate plateaus (default 1.00)
+	HighRTTMaxMbps float64 // optional per-session ceiling at RTT >= 30ms (0 = adaptive only)
+	MinMbps        float64 // initial startup floor when RTT >= 10ms (default 24 Mbps)
 }
 
 // wireOverheadFactor converts unique bulk payload bytes (from browser acks) into
@@ -36,15 +37,16 @@ type UDPPacer struct {
 	rateBps       float64 // bytes/sec; 0 means unlimited
 	active        atomic.Bool
 
-	estMu        sync.Mutex
-	lastAckBytes int64
-	lastAckTime  time.Time
-	rttEst       time.Duration
-	samples      []bwSample
-	inSteady     bool
-	flatCount    int
-	prevMaxBps   float64
-	probeCycle   int
+	estMu          sync.Mutex
+	lastAckBytes   int64
+	lastAckTime    time.Time
+	rttEst         time.Duration
+	samples        []bwSample
+	inSteady       bool
+	flatCount      int
+	prevMaxBps     float64
+	probeCycle     int
+	startupWindows int
 }
 
 type bwSample struct {
@@ -85,7 +87,7 @@ func (p *UDPPacer) Activate(rtt time.Duration) {
 	if rtt < 10*time.Millisecond {
 		p.rateBps = 0
 	} else {
-		p.rateBps = p.cfg.MinMbps * 1e6 / 8.0
+		p.rateBps = p.pacingRate(0, rtt, true)
 	}
 	p.mu.Unlock()
 
@@ -98,6 +100,7 @@ func (p *UDPPacer) Activate(rtt time.Duration) {
 	p.flatCount = 0
 	p.prevMaxBps = 0
 	p.probeCycle = 0
+	p.startupWindows = 0
 	p.estMu.Unlock()
 
 	p.active.Store(true)
@@ -216,15 +219,26 @@ func (p *UDPPacer) OnAck(totalAckedBytes int64, now time.Time) {
 		p.probeCycle = (p.probeCycle + 1) % 8
 	}
 
-	minBps := p.cfg.MinMbps * 1e6 / 8.0
-	target := maxBps * gain
-	if target < minBps {
-		target = minBps
-	}
-
+	p.startupWindows++
 	p.mu.Lock()
-	p.rateBps = target
+	p.rateBps = p.pacingRate(maxBps*gain, p.rttEst, p.startupWindows < 6)
 	p.mu.Unlock()
+}
+
+// pacingRate converts the optional long-path ceiling to bytes/sec. Start at
+// one third of that estimate for the first six windows, then allow the full
+// adaptive range down to MinMbps, even after an ACK gap expires the samples.
+func (p *UDPPacer) pacingRate(target float64, rtt time.Duration, startup bool) float64 {
+	const bytesPerMbps = 1e6 / 8
+	target = max(target, p.cfg.MinMbps*bytesPerMbps)
+	if rtt < 30*time.Millisecond || p.cfg.HighRTTMaxMbps <= 0 {
+		return target
+	}
+	ceiling := p.cfg.HighRTTMaxMbps * bytesPerMbps
+	if startup {
+		target = max(target, ceiling/3)
+	}
+	return min(target, ceiling)
 }
 
 // CurrentMbps returns the current pacing target in Mbps (0 = unlimited).
