@@ -558,3 +558,83 @@ test('createPreferredSha1: falls back to main-thread hashing when the worker fai
   delete globalThis.Worker
   assert.equal(await createPreferredSha1({ createWorker: async () => worker, createFallback: async () => fallback }), fallback)
 })
+
+test('fixed sink: hashes per flushed block and still fails visibly on corruption or truncation', async () => {
+  const TAIL = 16
+  const totalBytes = 64 // 4 blocks: 2 flushes (16 B each) + 32 B tail
+  const makeChunks = () => Array.from({ length: 16 }, (_, i) => Uint8Array.from([i * 4, i * 4 + 1, i * 4 + 2, i * 4 + 3]))
+  const expectedSha1 = createHash('sha1').update(concat(makeChunks())).digest('hex')
+
+  const cases = [
+    { name: 'intact', mutate: null, expectedSize: totalBytes, code: 'intact', ok: true },
+    { name: 'corrupt-flushed-block', mutate: (c) => { c[0][0] ^= 0xff }, expectedSize: totalBytes, code: 'checksum-mismatch', ok: false },
+    { name: 'corrupt-tail', mutate: (c) => { c[15][3] ^= 0xff }, expectedSize: totalBytes, code: 'checksum-mismatch', ok: false },
+    { name: 'truncated', mutate: (c) => { c.pop() }, expectedSize: totalBytes, code: 'size-mismatch', ok: false },
+  ]
+
+  for (const tc of cases) {
+    const chunks = makeChunks()
+    if (tc.mutate) tc.mutate(chunks)
+    const recorder = makeRecordingWriter()
+    const realHasher = await createIncrementalSha1()
+    let updateCalls = 0
+    const sink = await createStreamingSinkFixed({
+      fileName: 'payload.bin',
+      mimeType: 'application/octet-stream',
+      tailBytes: TAIL,
+      createWriter: async () => recorder.writer,
+      createHasher: async () => ({
+        update(bytes) { updateCalls += 1; return realHasher.update(bytes) },
+        digest(enc) { return realHasher.digest(enc) },
+      }),
+    })
+    for (const chunk of chunks) await sink.append(chunk)
+    const receivedBytes = chunks.reduce((sum, c) => sum + c.length, 0)
+    const result = await sink.finalize({ expectedSha1, expectedSize: tc.expectedSize, receivedBytes })
+
+    assert.equal(result.ok, tc.ok, tc.name)
+    assert.equal(result.code, tc.code, tc.name)
+    // 16 incoming chunks must coalesce to <= 3 block hash updates (2 flushes + 1 final tail).
+    assert.ok(updateCalls <= 3, `${tc.name}: expected block-level hashing, saw ${updateCalls} updates`)
+    if (!tc.ok) {
+      assert.equal(recorder.aborted, tc.code, tc.name)
+      assert.equal(recorder.closed, false, tc.name)
+      assert.ok(concat(recorder.written).length < totalBytes, `${tc.name}: withheld tail must not be written`)
+    } else {
+      assert.equal(recorder.closed, true, tc.name)
+      assert.equal(result.computedSha1, expectedSha1)
+    }
+  }
+})
+
+test('createWorkerSha1: enforces maxOutstandingBytes backpressure below maxOutstanding count', async (t) => {
+  let instance = null
+  class ManualAckWorker {
+    constructor() {
+      instance = this
+      this.seqs = []
+      queueMicrotask(() => this.onmessage?.({ data: { type: 'ready' } }))
+    }
+    postMessage(message) {
+      if (message.type === 'update') this.seqs.push(message.seq)
+    }
+    ackNext() {
+      const seq = this.seqs.shift()
+      this.onmessage?.({ data: { type: 'ack', seq } })
+    }
+    terminate() {}
+  }
+  withMockWorker(t, ManualAckWorker)
+
+  const hasher = await createWorkerSha1({ maxOutstanding: 512, maxOutstandingBytes: 10 })
+  assert.equal(hasher.update(new Uint8Array(6)), undefined)
+  const blocked = hasher.update(new Uint8Array(6)) // 12 B >= 10 B cap
+  assert.ok(blocked && typeof blocked.then === 'function')
+  let resolved = false
+  blocked.then(() => { resolved = true })
+  await Promise.resolve()
+  assert.equal(resolved, false)
+  instance.ackNext()
+  await blocked
+  assert.equal(resolved, true)
+})

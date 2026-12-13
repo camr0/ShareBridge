@@ -11,12 +11,14 @@ export async function createDownloadPipeline({
 }) {
   const sink = await sinkFactory(header)
   const startedAt = now()
+  let lastActivityAt = startedAt
   let receivedBytes = 0
   let receivedChunkCount = 0
   let finished = false
   let timeoutId = null
 
-  const bumpTimeout = () => {
+  // Re-arm lazily when the timer fires instead of churning clearTimeout+setTimeout on every chunk.
+  const armTimeout = (delayMs) => {
     if (finished) {
       return
     }
@@ -24,11 +26,20 @@ export async function createDownloadPipeline({
       clearScheduledTimeout(timeoutId)
     }
     timeoutId = scheduleTimeout(() => {
+      timeoutId = null
+      if (finished) {
+        return
+      }
+      const remaining = STALL_TIMEOUT_MS - (now() - lastActivityAt)
+      if (remaining > 0) {
+        armTimeout(remaining)
+        return
+      }
       void fail('timeout', 'Transfer stalled before completion')
-    }, STALL_TIMEOUT_MS)
+    }, delayMs)
   }
 
-  bumpTimeout()
+  armTimeout(STALL_TIMEOUT_MS)
   onStateChange({
     phase: 'downloading',
     receivedBytes,
@@ -37,18 +48,30 @@ export async function createDownloadPipeline({
   })
 
   return {
-    async append(bytes) {
+    append(bytes) {
       if (finished) {
         return
       }
 
       receivedBytes += bytes.length
       receivedChunkCount += 1
-      bumpTimeout()
+      lastActivityAt = now()
+      let appendResult
       try {
-        await sink.append(bytes)
+        appendResult = sink.append(bytes)
       } catch (err) {
         return fail('append-failed', buildOperationFailureMessage(err))
+      }
+      if (appendResult && typeof appendResult.then === 'function') {
+        return appendResult.then(
+          () => {
+            if (finished) {
+              return { ok: false, code: 'already-finished' }
+            }
+            onStateChange(buildProgressState('downloading', { header, receivedBytes, receivedChunkCount }))
+          },
+          (err) => fail('append-failed', buildOperationFailureMessage(err)),
+        )
       }
       if (finished) {
         return { ok: false, code: 'already-finished' }

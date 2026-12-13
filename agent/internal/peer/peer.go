@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4"
+	"sharebridge/agent/internal/directwt"
 	"sharebridge/agent/internal/multilane"
 )
 
@@ -21,10 +22,15 @@ var requiredLanes = []struct {
 	{multilane.LaneBulk, "bulk"},
 }
 
-// Peer manages one WebRTC PeerConnection containing the three required lanes.
+// Peer manages one WebRTC PeerConnection containing the three required lanes,
+// plus optional auxiliary bulk-only stripe PeerConnections sharing an adaptive
+// UDP pacer.
 type Peer struct {
-	pc        *webrtc.PeerConnection
-	endpoints map[multilane.Lane]*directEndpoint
+	pc         *webrtc.PeerConnection
+	endpoints  map[multilane.Lane]*directEndpoint
+	iceServers []webrtc.ICEServer
+	relayOnly  bool
+	pacer      *UDPPacer
 
 	mu                  sync.Mutex
 	opened              map[multilane.Lane]bool
@@ -39,30 +45,48 @@ type Peer struct {
 	onClosed            func()
 	closeListeners      []func()
 	onICECandidate      func(init webrtc.ICECandidateInit)
+	auxOpened           bool
+	auxStripes          map[int]*auxStripe
+	wtServer            *directwt.Server
+	wtSession           *directwt.Session
+	wtUnregister        func()
 }
+
+var (
+	_ multilane.DirectStripeHost       = (*Peer)(nil)
+	_ multilane.DirectWebTransportHost = (*Peer)(nil)
+)
 
 // New creates a PeerConnection with the given ICE servers.
 // If relayOnly is true, forces ICETransportPolicyRelay to hide the agent's IP.
-//
-// NOTE: SCTP congestion-control tuning is opt-in via environment variables (see
-// applySCTPTuning). With none set, pion's defaults are used unchanged. An earlier
-// unconditional SetSCTPMinCwnd(4 MiB) was tested and reverted — a 4 MiB floor
-// over-drove bandwidth-constrained links (bufferbloat → throughput collapsed
-// below the link's natural rate). See agent/cmd/benchdirect/BENCH_RESULTS.md.
 func New(iceServers []webrtc.ICEServer, relayOnly bool) (*Peer, error) {
 	config := webrtc.Configuration{ICEServers: iceServers}
 	if relayOnly {
 		config.ICETransportPolicy = webrtc.ICETransportPolicyRelay
 	}
 
-	pc, err := newPeerConnection(config)
+	var pacer *UDPPacer
+	if os.Getenv("SB_PACER") != "0" {
+		pacer = NewUDPPacer(PacerConfig{HighRTTMaxMbps: float64(sctpEnvUint(os.Getenv, "SB_PACER_HIGH_RTT_MBPS"))})
+	}
+
+	pc, err := newPeerConnection(config, pacer)
 	if err != nil {
 		return nil, fmt.Errorf("new peer connection: %w", err)
 	}
+	wtSrv := defaultWebTransportServer.Load()
+	if relayOnly || os.Getenv("SB_DIRECT_WT") == "0" {
+		wtSrv = nil
+	}
+
 	p := &Peer{
-		pc:        pc,
-		endpoints: make(map[multilane.Lane]*directEndpoint, len(requiredLanes)),
-		opened:    make(map[multilane.Lane]bool, len(requiredLanes)),
+		pc:         pc,
+		endpoints:  make(map[multilane.Lane]*directEndpoint, len(requiredLanes)),
+		iceServers: append([]webrtc.ICEServer(nil), iceServers...),
+		relayOnly:  relayOnly,
+		pacer:      pacer,
+		opened:     make(map[multilane.Lane]bool, len(requiredLanes)),
+		wtServer:   wtSrv,
 	}
 
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
@@ -100,6 +124,21 @@ var (
 	defaultAPIOnce sync.Once
 	defaultAPI     *webrtc.API
 )
+
+// apiForPeers returns a pion API carrying the configured SCTP tuning, or nil
+// when nothing is configured — retained for tests verifying default API parity.
+func apiForPeers() *webrtc.API {
+	defaultAPIOnce.Do(func() {
+		se := webrtc.SettingEngine{}
+		applied := applySCTPTuning(&se, os.Getenv)
+		if len(applied) == 0 {
+			return
+		}
+		log.Printf("peer: enabling custom SCTP tuning: %v", applied)
+		defaultAPI = webrtc.NewAPI(webrtc.WithSettingEngine(se))
+	})
+	return defaultAPI
+}
 
 // sctpEnvUint reads an unsigned integer setting via the supplied lookup, so that
 // tests can pass a hermetic environment instead of depending on the process's.
@@ -150,31 +189,47 @@ func applySCTPTuning(se *webrtc.SettingEngine, getenv func(string) string) []str
 			log.Printf("peer: ignoring SB_SCTP_RTO_MAX_MS=%q", raw)
 		}
 	}
+	if raw := getenv("SB_SCTP_RTO_MIN_MS"); raw != "" {
+		if n, err := strconv.ParseUint(raw, 10, 32); err == nil && n > 0 {
+			se.SetSCTPRTOMin(time.Duration(n) * time.Millisecond)
+			applied = append(applied, fmt.Sprintf("rtoMin=%dms", n))
+		} else if raw != "0" {
+			log.Printf("peer: ignoring SB_SCTP_RTO_MIN_MS=%q", raw)
+		}
+	}
 	return applied
 }
 
-// apiForPeers returns a pion API carrying the configured SCTP tuning, or nil
-// when nothing is configured — in which case callers use pion's default API so
-// behaviour is bit-for-bit unchanged.
-func apiForPeers() *webrtc.API {
-	defaultAPIOnce.Do(func() {
-		se := webrtc.SettingEngine{}
-		applied := applySCTPTuning(&se, os.Getenv)
-		if len(applied) == 0 {
-			return
-		}
-		log.Printf("peer: enabling custom SCTP tuning: %v", applied)
-		defaultAPI = webrtc.NewAPI(webrtc.WithSettingEngine(se))
-	})
-	return defaultAPI
-}
+// defaultSCTPRTOMin matches Chrome's own ~300-400ms SCTP RTO floor instead of
+// pion/sctp's conservative 1s default, cutting isolated WAN RTO stalls by ~3x
+// without risking spurious timeouts.
+const defaultSCTPRTOMin = 350 * time.Millisecond
 
-// newPeerConnection uses the tuned API when configured, else pion's default.
-func newPeerConnection(config webrtc.Configuration) (*webrtc.PeerConnection, error) {
-	if api := apiForPeers(); api != nil {
-		return api.NewPeerConnection(config)
+// newPeerConnection builds a PeerConnection with configured SCTP
+// tuning, ICE interface filtering, and optional adaptive UDP pacing.
+func newPeerConnection(config webrtc.Configuration, pacer *UDPPacer) (*webrtc.PeerConnection, error) {
+	se := webrtc.SettingEngine{}
+	if os.Getenv("SB_SCTP_RTO_MIN_MS") != "0" {
+		se.SetSCTPRTOMin(defaultSCTPRTOMin)
 	}
-	return webrtc.NewPeerConnection(config)
+	applied := applySCTPTuning(&se, os.Getenv)
+	if len(applied) > 0 {
+		defaultAPIOnce.Do(func() {
+			log.Printf("peer: enabling custom SCTP tuning: %v", applied)
+		})
+	}
+	if os.Getenv("SB_ICE_INCLUDE_LOOPBACK") == "1" {
+		se.SetIncludeLoopbackCandidate(true)
+	} else {
+		se.SetInterfaceFilter(shouldKeepICEInterface)
+	}
+	if pacer != nil {
+		if pnet, err := NewPacedNet(pacer); err == nil {
+			se.SetNet(pnet)
+		}
+	}
+	api := webrtc.NewAPI(webrtc.WithSettingEngine(se))
+	return api.NewPeerConnection(config)
 }
 
 // CreateOffer creates all required lane channels before generating the offer.
@@ -206,6 +261,18 @@ func (p *Peer) CreateOffer() (string, error) {
 	return offer.SDP, nil
 }
 
+// CreateOfferGathered creates all required lane channels and waits for ICE
+// gathering to complete before returning the full local SDP (used by hermetic
+// shaped-loopback benchmarks).
+func (p *Peer) CreateOfferGathered() (string, error) {
+	gatherDone := webrtc.GatheringCompletePromise(p.pc)
+	if _, err := p.CreateOffer(); err != nil {
+		return "", err
+	}
+	<-gatherDone
+	return p.pc.LocalDescription().SDP, nil
+}
+
 func (p *Peer) laneOpened(lane multilane.Lane) {
 	p.mu.Lock()
 	if p.closed || !lane.Valid() || p.opened[lane] {
@@ -227,7 +294,7 @@ func (p *Peer) laneOpened(lane multilane.Lane) {
 			return
 		}
 		p.ready = true
-		p.control().SetOnMessage(p.onMessage)
+		p.control().setOnMessage(p.onMessage)
 		onOpen := p.onOpen
 		p.openCallbackRunning = true
 		p.mu.Unlock()
@@ -237,14 +304,22 @@ func (p *Peer) laneOpened(lane multilane.Lane) {
 
 		p.mu.Lock()
 		p.openCallbackRunning = false
+		closed := p.closed
 		var callbacks []func()
 		if p.closePending && !p.closeNotified {
 			p.closeNotified = true
 			callbacks = p.closeCallbacksLocked()
 		}
 		p.mu.Unlock()
+		if len(callbacks) > 0 || closed {
+			p.CloseAuxStripes()
+			p.CloseWebTransport()
+		}
 		for _, callback := range callbacks {
 			callback()
+		}
+		if !closed {
+			p.control().flush()
 		}
 	})
 }
@@ -269,6 +344,8 @@ func (p *Peer) notifyClosed() {
 	p.closeNotified = true
 	callbacks := p.closeCallbacksLocked()
 	p.mu.Unlock()
+	p.CloseAuxStripes()
+	p.CloseWebTransport()
 	for _, callback := range callbacks {
 		callback()
 	}
@@ -329,9 +406,12 @@ func (p *Peer) SetOnMessage(handler func([]byte)) {
 	p.mu.Lock()
 	p.onMessage = handler
 	ready := p.ready
-	p.mu.Unlock()
 	if ready {
-		p.control().SetOnMessage(handler)
+		p.control().setOnMessage(handler)
+	}
+	p.mu.Unlock()
+	if ready && handler != nil {
+		p.control().flush()
 	}
 }
 
@@ -347,6 +427,8 @@ func (p *Peer) AddICECandidate(init webrtc.ICECandidateInit) error {
 }
 
 func (p *Peer) Close() error {
+	p.CloseAuxStripes()
+	p.CloseWebTransport()
 	err := p.pc.Close()
 	p.notifyClosed()
 	return err
@@ -383,11 +465,15 @@ func (d *pionDataChannel) OnMessage(handler func([]byte)) {
 	})
 }
 
+const maxPendingDirectMessages = 64
+
 type directEndpoint struct {
 	lane      multilane.Lane
 	dc        dataChannel
-	mu        sync.RWMutex
+	mu        sync.Mutex
 	onMessage func([]byte)
+	pending   [][]byte
+	flushing  bool
 }
 
 func (e *directEndpoint) SendText(text string) error   { return e.dc.SendText(text) }
@@ -404,15 +490,49 @@ func (e *directEndpoint) SendBinaryClass(class multilane.TrafficClass, data []by
 }
 func (e *directEndpoint) BufferedAmount() uint64 { return e.dc.BufferedAmount() }
 func (e *directEndpoint) SetOnMessage(handler func([]byte)) {
+	e.setOnMessage(handler)
+	if handler != nil {
+		e.flush()
+	}
+}
+func (e *directEndpoint) setOnMessage(handler func([]byte)) {
 	e.mu.Lock()
 	e.onMessage = handler
 	e.mu.Unlock()
 }
-func (e *directEndpoint) deliver(data []byte) {
-	e.mu.RLock()
-	handler := e.onMessage
-	e.mu.RUnlock()
-	if handler != nil {
-		handler(append([]byte(nil), data...))
+func (e *directEndpoint) flush() {
+	e.mu.Lock()
+	if e.flushing {
+		e.mu.Unlock()
+		return
 	}
+	e.flushing = true
+	for e.onMessage != nil && len(e.pending) > 0 {
+		msg := e.pending[0]
+		e.pending[0] = nil
+		e.pending = e.pending[1:]
+		handler := e.onMessage
+		e.mu.Unlock()
+		handler(msg)
+		e.mu.Lock()
+	}
+	if len(e.pending) == 0 {
+		e.pending = nil
+	}
+	e.flushing = false
+	e.mu.Unlock()
+}
+func (e *directEndpoint) deliver(data []byte) {
+	msg := append([]byte(nil), data...)
+	e.mu.Lock()
+	if e.onMessage == nil || e.flushing || len(e.pending) > 0 {
+		if len(e.pending) < maxPendingDirectMessages {
+			e.pending = append(e.pending, msg)
+		}
+		e.mu.Unlock()
+		return
+	}
+	handler := e.onMessage
+	e.mu.Unlock()
+	handler(msg)
 }

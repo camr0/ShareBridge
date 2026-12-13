@@ -12,7 +12,15 @@ import {
   createStreamingSinkFixed,
 } from './downloadSinks.js'
 import { createDownloadPipeline } from './downloadPipeline.js'
-import { decodeBinaryEnvelope, FRAME_FILE_CHUNK, FRAME_THUMBNAIL } from './binaryEnvelope.js'
+import {
+  decodeBinaryEnvelope,
+  encodeBulkAck,
+  FRAME_FILE_CHUNK,
+  FRAME_INDEXED_FILE_CHUNK,
+  FRAME_THUMBNAIL,
+} from './binaryEnvelope.js'
+import { createBulkReorderBuffer } from './bulkReorder.js'
+import { createDirectStripeManager } from './directStripeManager.js'
 import { createGalleryController } from './gallery.js'
 import { createVideoBufferWarningMonitor } from './videoBufferWarning.js'
 
@@ -21,6 +29,8 @@ let pc, ws, dc
 let transferChannels = null // ChannelSet with independent control, media, and bulk endpoints.
 let transferSessionEpoch = 0
 let currentTransferMode = null // 'direct' or 'relay'
+let directIceServers = []
+let directStripeManager = null
 let pendingCandidates = []
 let remoteDescSet = false
 let relayQuotaExceeded = false
@@ -48,6 +58,7 @@ let earlyFrameTtlMs = 5000
 const earlyFrames = { media: new Map(), bulk: new Map() }
 const retiredOperations = { media: new Set(), bulk: new Set() }
 const abandonedMediaRequests = new Set()
+const wtStreams = new Map() // operationId -> { ended, error, fromStreamError, waiters }
 let earlyFrameBytes = 0
 let earlyFrameCount = 0
 let earlyFrameTimer = null
@@ -76,14 +87,28 @@ function asChannelSet(value) {
   }
 }
 
+function closeDirectStripeManager() {
+  if (!directStripeManager) return
+  const manager = directStripeManager
+  directStripeManager = null
+  try {
+    manager.close()
+  } catch {
+    // Best-effort cleanup of auxiliary direct stripes.
+  }
+}
+
 function activateTransferSession(value, mode) {
   const nextChannels = asChannelSet(value)
   if (transferChannels && transferChannels !== nextChannels) {
+    closeDirectStripeManager()
     cleanupCurrentVideoPreview()
     currentPreview = null
     clearEarlyFrames()
     activeDownload = null
     currentFile = null
+  } else if (!nextChannels) {
+    closeDirectStripeManager()
   }
   transferSessionEpoch += 1
   transferChannels = nextChannels
@@ -128,6 +153,9 @@ let currentFile = null
 let receivedBytes = 0
 let transferStartTime = 0
 let receivedChunkCount = 0
+// Per-chunk DOM writes force style/layout/paint work on the receive thread; repaint progress at most this often.
+const PROGRESS_PAINT_INTERVAL_MS = 250
+let lastProgressPaintAt = 0
 
 // Navigation state
 let currentPath = []
@@ -251,7 +279,9 @@ export function initializeIceConfigTransport({
     return null
   }
 
-  const peer = createPeerConnection({ iceServers: buildDirectIceServers(msg.ice_servers) })
+  const iceServers = buildDirectIceServers(msg.ice_servers ?? [])
+  directIceServers = iceServers
+  const peer = createPeerConnection({ iceServers })
   const directSet = createDirectChannelSet()
   let directAttemptActive = true
   let directFailureReported = false
@@ -426,13 +456,58 @@ function attachTransferChannel({
   handleTransferMessage,
   onClose,
   isGalleryMode = () => galleryMode,
+  iceServers = directIceServers,
+  createPeerConnection,
+  createWebTransportClient,
 }) {
   let opened = false
   const sessionEpoch = transferSessionEpoch
   const isCurrentSession = () => transferChannels === channel && transferSessionEpoch === sessionEpoch
   let controlChain = Promise.resolve()
   let mediaChain = Promise.resolve()
-  let bulkChain = Promise.resolve()
+  let bulkChain = null
+  const dispatchBulkMessage = (event) => {
+    if (!isCurrentSession()) return
+    if (!bulkChain) {
+      try {
+        const pending = processBulkMessage(event, { isCurrentSession })
+        if (pending && typeof pending.then === 'function') {
+          const chained = pending.catch(handleLaneError).finally(() => {
+            if (bulkChain === chained) bulkChain = null
+          })
+          bulkChain = chained
+        }
+      } catch (err) {
+        handleLaneError(err)
+      }
+      return
+    }
+    const chained = bulkChain
+      .then(() => isCurrentSession() && processBulkMessage(event, { isCurrentSession }))
+      .catch(handleLaneError)
+      .finally(() => {
+        if (bulkChain === chained) bulkChain = null
+      })
+    bulkChain = chained
+  }
+
+  let stripeManager = null
+  if (mode === 'direct') {
+    closeDirectStripeManager()
+    stripeManager = createDirectStripeManager({
+      controlChannel: channel.control,
+      primaryBulkChannel: channel.bulk,
+      iceServers,
+      onBulkMessage: dispatchBulkMessage,
+      onWTStreamChunk: (operationId, bytes) => handleWTStreamChunk(operationId, bytes, { isCurrentSession }),
+      onWTStreamEnd: (operationId) => handleWTStreamEnd(operationId, { isCurrentSession }),
+      onWTStreamError: (operationId, err) => handleWTStreamError(operationId, err, { isCurrentSession }),
+      ...(createPeerConnection ? { createPeerConnection } : {}),
+      ...(createWebTransportClient ? { createWebTransportClient } : {}),
+    })
+    directStripeManager = stripeManager
+  }
+
   const handleOpen = () => {
     if (opened || !isCurrentSession()) return
     opened = true
@@ -441,6 +516,7 @@ function attachTransferChannel({
     hideSection('join-section')
     hideSection('password-section')
     applyConnectionBadge({ mode })
+    stripeManager?.start()
     if (isGalleryMode()) {
       ensureGalleryController()
       showSection('gallery-section')
@@ -460,10 +536,7 @@ function attachTransferChannel({
     if (!isCurrentSession()) return
     mediaChain = mediaChain.then(() => isCurrentSession() && handleMediaMessage(event, { isCurrentSession })).catch(handleLaneError)
   }
-  channel.bulk.onmessage = (event) => {
-    if (!isCurrentSession()) return
-    bulkChain = bulkChain.then(() => isCurrentSession() && handleBulkMessage(event, { isCurrentSession })).catch(handleLaneError)
-  }
+  channel.bulk.onmessage = dispatchBulkMessage
   function handleLaneError(err) {
     if (!isCurrentSession()) return
     console.error('[secure-relay] transfer message handler error:', err)
@@ -479,6 +552,15 @@ function attachTransferChannel({
       })
       return
     }
+    if (stripeManager && directStripeManager === stripeManager) {
+      closeDirectStripeManager()
+    }
+    if (currentBulkOperation?.reorderBuffer) {
+      const rb = currentBulkOperation.reorderBuffer
+      currentBulkOperation.reorderBuffer = null
+      rb.abort(new Error('transfer channel closed'))
+    }
+    abortAllWTStreams(new Error('transfer channel closed'))
     debugLog('transfer channel closed', {
       mode,
       channelReadyState: channel.readyState,
@@ -807,6 +889,7 @@ async function handleControlMessage(event, { isCurrentSession = () => true } = {
     preview: typeof event.data === 'string' ? event.data.slice(0, 160) : String(event.data),
   })
   const msg = JSON.parse(event.data)
+  if (directStripeManager?.handleControlMessage(msg)) return
   switch (msg.type) {
     case 'file_list':
       debugLog('file_list received', { count: msg.files?.length || 0, currentPath })
@@ -860,19 +943,94 @@ async function handleControlMessage(event, { isCurrentSession = () => true } = {
       else currentVideoPreview.completedBytesSent = BigInt(msg.bytes_sent)
       completeGalleryPreview(msg)
       break
-    case 'chunk_end':
+    case 'chunk_end': {
       if (!matchesCurrentBulk(msg)) return
+      const operation = currentBulkOperation
+      if (!operation || operation.operationId !== msg.operation_id) return
+      if (msg.transport === 'webtransport') {
+        if (typeof msg.bytes_sent !== 'string' || !/^(0|[1-9][0-9]*)$/.test(msg.bytes_sent)) {
+          failTransferProtocol('end bytes_sent must be a nonnegative decimal string')
+        }
+        const expectedBytes = BigInt(msg.bytes_sent)
+        if (expectedBytes > 0xffffffffffffffffn) failTransferProtocol('end bytes_sent exceeds uint64')
+        if (operation.header?.batch_id && expectedBytes > BigInt(Number.MAX_SAFE_INTEGER)) {
+          failTransferProtocol('end bytes_sent exceeds browser safe integer range')
+        }
+        deferOperationEnd('bulk', msg, { awaitingReorder: true })
+        try {
+          await waitForWTStreamEnd(msg.operation_id)
+        } catch (err) {
+          const state = wtStreams.get(msg.operation_id)
+          if (state?.fromStreamError && isCurrentSession() && isCurrentBulkOperation(operation)) {
+            wtStreams.delete(msg.operation_id)
+            await failWTBulkOperation(msg.operation_id, err)
+          }
+          return
+        }
+        clearCompletionTimeout('bulk', msg.operation_id)
+        wtStreams.delete(msg.operation_id)
+        if (!isCurrentSession() || !isCurrentBulkOperation(operation) || !matchesCurrentBulk(msg)) return
+        const received = flushBulkWireBytes(operation)
+        if (received !== expectedBytes) {
+          failTransferProtocol(received > expectedBytes
+            ? 'operation received more bytes than bytes_sent'
+            : 'operation received fewer bytes than bytes_sent')
+        }
+        retireOperation('bulk', msg.operation_id)
+        operation.completedBytesSent = expectedBytes
+        currentFile.completedBytesSent = expectedBytes
+        await completeDownload(operation, bulkCompletionSize(operation, msg.bytes_sent))
+        if (!isCurrentSession()) return
+        break
+      }
+      if (operation.reorderBuffer && typeof msg.total_chunks === 'number') {
+        if (!Number.isSafeInteger(msg.total_chunks) || msg.total_chunks < 0) {
+          failTransferProtocol('end total_chunks must be a nonnegative safe integer')
+        }
+        if (typeof msg.bytes_sent !== 'string' || !/^(0|[1-9][0-9]*)$/.test(msg.bytes_sent)) {
+          failTransferProtocol('end bytes_sent must be a nonnegative decimal string')
+        }
+        const expectedBytes = BigInt(msg.bytes_sent)
+        if (expectedBytes > 0xffffffffffffffffn) failTransferProtocol('end bytes_sent exceeds uint64')
+        if (operation.header?.batch_id && expectedBytes > BigInt(Number.MAX_SAFE_INTEGER)) {
+          failTransferProtocol('end bytes_sent exceeds browser safe integer range')
+        }
+        deferOperationEnd('bulk', msg, { awaitingReorder: true })
+        try {
+          await operation.reorderBuffer.waitForTotalChunks(msg.total_chunks)
+        } catch {
+          return
+        }
+        clearCompletionTimeout('bulk', msg.operation_id)
+        if (!isCurrentSession() || !isCurrentBulkOperation(operation) || !matchesCurrentBulk(msg)) return
+        const received = flushBulkWireBytes(operation)
+        if (received !== expectedBytes) {
+          failTransferProtocol(received > expectedBytes
+            ? 'operation received more bytes than bytes_sent'
+            : 'operation received fewer bytes than bytes_sent')
+        }
+        if (operation.reorderBuffer) {
+          operation.reorderBuffer.close()
+          operation.reorderBuffer = null
+        }
+        retireOperation('bulk', msg.operation_id)
+        operation.completedBytesSent = expectedBytes
+        currentFile.completedBytesSent = expectedBytes
+        await completeDownload(operation, bulkCompletionSize(operation, msg.bytes_sent))
+        if (!isCurrentSession()) return
+        break
+      }
       if (shouldDeferEnd('bulk', msg)) {
         deferOperationEnd('bulk', msg)
         return
       }
       retireOperation('bulk', msg.operation_id)
-      if (!currentBulkOperation || currentBulkOperation.operationId !== msg.operation_id) return
-      currentBulkOperation.completedBytesSent = BigInt(msg.bytes_sent)
-      currentFile.completedBytesSent = currentBulkOperation.completedBytesSent
-      await completeDownload(currentBulkOperation, bulkCompletionSize(currentBulkOperation, msg.bytes_sent))
+      operation.completedBytesSent = BigInt(msg.bytes_sent)
+      currentFile.completedBytesSent = operation.completedBytesSent
+      await completeDownload(operation, bulkCompletionSize(operation, msg.bytes_sent))
       if (!isCurrentSession()) return
       break
+    }
     case 'album_download_complete':
       completeAlbumDownload(msg)
       break
@@ -897,12 +1055,18 @@ async function handleMediaMessage(event, context) {
   await routeOrBufferFrame('media', frame, context)
 }
 
-async function handleBulkMessage(event, context) {
+function processBulkMessage(event, context) {
   if (!isBinaryTransferData(event?.data)) throw new Error('bulk lane received text data')
   const frame = decodeBinaryEnvelope(event.data)
-  if (frame.type !== FRAME_FILE_CHUNK) throw new Error('bulk lane received non-chunk frame')
+  if (frame.type !== FRAME_FILE_CHUNK && frame.type !== FRAME_INDEXED_FILE_CHUNK) {
+    throw new Error('bulk lane received non-chunk frame')
+  }
   if (frame.generation !== 0) throw new Error('bulk chunk generation must be zero')
-  await routeOrBufferFrame('bulk', frame, context)
+  return routeOrBufferBulkFrame(frame, context)
+}
+
+async function handleBulkMessage(event, context) {
+  return processBulkMessage(event, context)
 }
 
 // Compatibility entry point retained for focused tests; production installs the
@@ -912,7 +1076,9 @@ async function handleTransferMessage(event) {
   if (!isBinaryTransferData(event?.data)) return handleControlMessage(event)
   const frame = decodeBinaryEnvelope(event.data)
   if (frame.type === FRAME_THUMBNAIL) return handleMediaMessage(event)
-  if (frame.operationId === currentFile?.operationId) return handleBulkMessage(event)
+  if (frame.type === FRAME_INDEXED_FILE_CHUNK || frame.operationId === currentFile?.operationId) {
+    return handleBulkMessage(event)
+  }
   return handleMediaMessage(event)
 }
 
@@ -988,30 +1154,255 @@ function matchesCurrentMedia(msg) {
     (msg.generation === undefined || msg.generation === (current.generation ?? 0)))
 }
 
-async function routeOrBufferFrame(lane, frame, { isCurrentSession = () => true } = {}) {
-  const current = lane === 'bulk' ? currentFile : (currentVideoPreview || currentPreview)
-  if (!current || current.operationId !== frame.operationId) {
-    if (retiredOperations[lane].has(frame.operationId)) return
-    bufferEarlyFrame(lane, frame)
+function flushBulkWireBytes(operation) {
+  if (!operation?.wireBytesPending) return operation?.wireBytes ?? 0n
+  operation.wireBytes += BigInt(operation.wireBytesPending)
+  operation.wireBytesPending = 0
+  if (currentFile?.operationId === operation.operationId) currentFile.wireBytes = operation.wireBytes
+  return operation.wireBytes
+}
+
+function sendBulkAckFrame(operationId, nextIndex, uniqueBytes) {
+  const frame = encodeBulkAck(operationId, nextIndex, uniqueBytes)
+  if (directStripeManager) {
+    directStripeManager.sendBulkAck(frame)
     return
   }
-  if (lane === 'bulk') {
-    const operation = currentBulkOperation
-    if (!operation || operation.operationId !== frame.operationId) return
-    const nextWireBytes = operation.wireBytes + BigInt(frame.payload.byteLength)
+  const bulk = transferChannels?.bulk
+  if (!bulk || bulk.readyState !== 'open') return
+  try {
+    if (typeof bulk.sendBinary === 'function') bulk.sendBinary(frame)
+    else bulk.send(frame)
+  } catch {
+    // Best-effort ack delivery.
+  }
+}
+
+function getOrCreateBulkReorderBuffer(operation) {
+  if (operation.reorderBuffer) return operation.reorderBuffer
+  const reorderBuffer = createBulkReorderBuffer({
+    operationId: operation.operationId,
+    onChunk: (payload) => {
+      if (!isCurrentBulkOperation(operation)) return undefined
+      operation.wireBytesPending = (operation.wireBytesPending ?? 0) + payload.byteLength
+      if (operation.completedBytesSent !== undefined || operation.wireBytesPending >= 0x40000000) {
+        const nextWireBytes = flushBulkWireBytes(operation)
+        if (operation.completedBytesSent !== undefined && nextWireBytes > operation.completedBytesSent) {
+          failTransferProtocol('operation received bytes after its declared end')
+        }
+      }
+      return appendChunk(payload, operation)
+    },
+    onAck: (nextIndex, uniqueBytes) => {
+      if (!isCurrentBulkOperation(operation)) return
+      sendBulkAckFrame(operation.operationId, nextIndex, uniqueBytes)
+    },
+  })
+  operation.reorderBuffer = reorderBuffer
+  return reorderBuffer
+}
+
+function routeOrBufferBulkFrame(frame, { isCurrentSession = () => true } = {}) {
+  if (!currentFile || currentFile.operationId !== frame.operationId) {
+    if (retiredOperations.bulk.has(frame.operationId)) return undefined
+    bufferEarlyFrame('bulk', frame)
+    return undefined
+  }
+  const operation = currentBulkOperation
+  if (!operation || operation.operationId !== frame.operationId) return undefined
+
+  if (frame.type === FRAME_INDEXED_FILE_CHUNK) {
+    const reorderBuffer = getOrCreateBulkReorderBuffer(operation)
+    if (pendingEnds.bulk) refreshCompletionTimeout('bulk', frame.operationId)
+    const pushed = reorderBuffer.push(frame.chunkIndex, frame.payload)
+    if (pushed && typeof pushed.then === 'function') {
+      return pushed.then(async () => {
+        if (!isCurrentSession()) return
+        if (isCurrentBulkOperation(operation) && pendingEnds.bulk && !pendingEnds.bulk.awaitingReorder) {
+          await completeDeferredEnd('bulk')
+        }
+      })
+    }
+    if (isCurrentSession() && isCurrentBulkOperation(operation) && pendingEnds.bulk && !pendingEnds.bulk.awaitingReorder) {
+      return completeDeferredEnd('bulk')
+    }
+    return undefined
+  }
+
+  operation.wireBytesPending = (operation.wireBytesPending ?? 0) + frame.payload.byteLength
+  if (operation.completedBytesSent !== undefined || operation.wireBytesPending >= 0x40000000) {
+    const nextWireBytes = flushBulkWireBytes(operation)
     if (operation.completedBytesSent !== undefined && nextWireBytes > operation.completedBytesSent) {
       failTransferProtocol('operation received bytes after its declared end')
     }
-    operation.wireBytes = nextWireBytes
-    if (currentFile?.operationId === frame.operationId) currentFile.wireBytes = nextWireBytes
-    refreshCompletionTimeout('bulk', frame.operationId)
-    const append = appendChunk(frame.payload, operation)
-    await append
-    if (!isCurrentSession()) return
-    if (isCurrentBulkOperation(operation)) {
-      await completeDeferredEnd('bulk')
+  }
+  if (pendingEnds.bulk) refreshCompletionTimeout('bulk', frame.operationId)
+  const append = appendChunk(frame.payload, operation)
+  if (append && typeof append.then === 'function') {
+    return append.then(async () => {
       if (!isCurrentSession()) return
+      if (isCurrentBulkOperation(operation) && pendingEnds.bulk) {
+        await completeDeferredEnd('bulk')
+      }
+    })
+  }
+  if (isCurrentSession() && isCurrentBulkOperation(operation) && pendingEnds.bulk) {
+    return completeDeferredEnd('bulk')
+  }
+  return undefined
+}
+
+function getOrCreateWTStreamState(operationId) {
+  let state = wtStreams.get(operationId)
+  if (!state) {
+    state = { ended: false, error: null, fromStreamError: false, waiters: [] }
+    wtStreams.set(operationId, state)
+    if (wtStreams.size > 128) {
+      const oldestKey = wtStreams.keys().next().value
+      if (oldestKey !== operationId) wtStreams.delete(oldestKey)
     }
+  }
+  return state
+}
+
+function waitForWTStreamEnd(operationId) {
+  const state = getOrCreateWTStreamState(operationId)
+  if (state.error) return Promise.reject(state.error)
+  if (state.ended) return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    state.waiters.push({ resolve, reject })
+  })
+}
+
+function resolveWTStreamEnd(operationId) {
+  const state = getOrCreateWTStreamState(operationId)
+  if (state.ended || state.error) return
+  state.ended = true
+  while (state.waiters.length > 0) {
+    const waiter = state.waiters.shift()
+    waiter.resolve()
+  }
+}
+
+function abortWTStream(operationId, err) {
+  if (!operationId) return
+  const state = wtStreams.get(operationId)
+  if (!state) return
+  wtStreams.delete(operationId)
+  const error = err instanceof Error ? err : new Error(err ? String(err) : 'WebTransport stream aborted')
+  state.error = error
+  while (state.waiters.length > 0) {
+    const waiter = state.waiters.shift()
+    waiter.reject(error)
+  }
+}
+
+function clearWTStream(operationId) {
+  if (!operationId) return
+  const state = wtStreams.get(operationId)
+  if (!state) return
+  wtStreams.delete(operationId)
+  while (state.waiters.length > 0) {
+    const waiter = state.waiters.shift()
+    waiter.reject(new Error('WebTransport stream cleared'))
+  }
+}
+
+function abortAllWTStreams(err) {
+  const error = err instanceof Error ? err : new Error(err ? String(err) : 'WebTransport streams aborted')
+  for (const [operationId, state] of wtStreams) {
+    wtStreams.delete(operationId)
+    state.error = error
+    while (state.waiters.length > 0) {
+      const waiter = state.waiters.shift()
+      waiter.reject(error)
+    }
+  }
+}
+
+async function failWTBulkOperation(operationId, err) {
+  const sessionEpoch = transferSessionEpoch
+  const channels = transferChannels
+  const operation = currentBulkOperation
+  if (!operation || operation.operationId !== operationId) return
+  clearCompletionTimeout('bulk', operationId)
+  retireOperation('bulk', operationId)
+  const message = err instanceof Error ? err.message : String(err || 'WebTransport stream failed')
+  const pipeline = operation.pipeline
+  if (pipeline?.fail) {
+    try {
+      await pipeline.fail('transfer-error', message)
+    } catch {
+      // Best-effort pipeline failure.
+    }
+  }
+  if (transferSessionEpoch !== sessionEpoch || transferChannels !== channels) return
+  discardBulkOperation(operation, err)
+  if (currentBulkOperation === operation) currentBulkOperation = null
+  if (currentFile?.operationId === operationId) currentFile = null
+  if (activeDownload === pipeline) activeDownload = null
+  updateStatus('Transfer failed')
+}
+
+function handleWTStreamChunk(operationId, bytes, { isCurrentSession = () => true } = {}) {
+  if (!isCurrentSession() || !operationId) return undefined
+  if (!currentFile || currentFile.operationId !== operationId) {
+    if (retiredOperations.bulk.has(operationId)) return undefined
+    bufferEarlyFrame('bulk', {
+      type: FRAME_FILE_CHUNK,
+      operationId,
+      generation: 0,
+      payload: bytes,
+    })
+    return undefined
+  }
+  const operation = currentBulkOperation
+  if (!operation || operation.operationId !== operationId) return undefined
+
+  operation.wireBytesPending = (operation.wireBytesPending ?? 0) + bytes.byteLength
+  if (operation.completedBytesSent !== undefined || operation.wireBytesPending >= 0x40000000) {
+    const nextWireBytes = flushBulkWireBytes(operation)
+    if (operation.completedBytesSent !== undefined && nextWireBytes > operation.completedBytesSent) {
+      failTransferProtocol('operation received bytes after its declared end')
+    }
+  }
+  if (pendingEnds.bulk) refreshCompletionTimeout('bulk', operationId)
+  return appendChunk(bytes, operation)
+}
+
+function handleWTStreamEnd(operationId, { isCurrentSession = () => true } = {}) {
+  if (!isCurrentSession() || !operationId) return
+  if (retiredOperations.bulk.has(operationId)) return
+  resolveWTStreamEnd(operationId)
+}
+
+function handleWTStreamError(operationId, err, { isCurrentSession = () => true } = {}) {
+  if (!isCurrentSession() || !operationId) return
+  if (retiredOperations.bulk.has(operationId)) return
+  const error = err instanceof Error ? err : new Error(err ? String(err) : 'WebTransport stream failed')
+  const state = getOrCreateWTStreamState(operationId)
+  if (!state.error) state.error = error
+  const hasActiveOp = currentBulkOperation?.operationId === operationId
+  state.fromStreamError = !hasActiveOp
+  while (state.waiters.length > 0) {
+    const waiter = state.waiters.shift()
+    waiter.reject(error)
+  }
+  if (hasActiveOp) {
+    wtStreams.delete(operationId)
+    void failWTBulkOperation(operationId, error)
+  }
+}
+
+async function routeOrBufferFrame(lane, frame, context = {}) {
+  if (lane === 'bulk') {
+    return routeOrBufferBulkFrame(frame, context)
+  }
+  const { isCurrentSession = () => true } = context
+  const current = currentVideoPreview || currentPreview
+  if (!current || current.operationId !== frame.operationId) {
+    if (retiredOperations[lane].has(frame.operationId)) return
+    bufferEarlyFrame(lane, frame)
     return
   }
   if (frame.generation !== (current.generation ?? 0)) return
@@ -1052,7 +1443,7 @@ function shouldDeferEnd(lane, msg) {
     failTransferProtocol('end bytes_sent exceeds browser safe integer range')
   }
   const received = lane === 'bulk'
-    ? (currentBulkOperation?.wireBytes ?? 0n)
+    ? flushBulkWireBytes(currentBulkOperation)
     : currentVideoPreview
       ? (currentVideoPreview.wireBytes ?? 0n)
       : (currentPreview?.wireBytes ?? 0n)
@@ -1078,14 +1469,23 @@ function failTransferProtocol(message) {
 }
 
 async function completeDeferredEnd(lane) {
-  const msg = pendingEnds[lane]?.msg
-  if (!msg || shouldDeferEnd(lane, msg)) return
+  const pending = pendingEnds[lane]
+  const msg = pending?.msg
+  if (!msg || pending?.awaitingReorder) return
+  if (lane === 'bulk' && currentBulkOperation?.reorderBuffer && typeof msg.total_chunks === 'number') {
+    if (currentBulkOperation.reorderBuffer.getStats().nextIndex < msg.total_chunks) return
+  }
+  if (shouldDeferEnd(lane, msg)) return
   clearCompletionTimeout(lane, msg.operation_id)
   if (lane === 'bulk') {
     if (!matchesCurrentBulk(msg)) return
     retireOperation('bulk', msg.operation_id)
     const operation = currentBulkOperation
     if (!operation || operation.operationId !== msg.operation_id) return
+    if (operation.reorderBuffer) {
+      operation.reorderBuffer.close()
+      operation.reorderBuffer = null
+    }
     operation.completedBytesSent = BigInt(msg.bytes_sent)
     currentFile.completedBytesSent = operation.completedBytesSent
     await completeDownload(operation, bulkCompletionSize(operation, msg.bytes_sent))
@@ -1097,7 +1497,7 @@ async function completeDeferredEnd(lane) {
   completeGalleryPreview(msg)
 }
 
-function deferOperationEnd(lane, msg) {
+function deferOperationEnd(lane, msg, { awaitingReorder = false } = {}) {
   clearCompletionTimeout(lane)
   const sessionEpoch = transferSessionEpoch
   const channels = transferChannels
@@ -1108,7 +1508,7 @@ function deferOperationEnd(lane, msg) {
     void failIncompleteOperation(lane, msg)
   }, completionTimeoutMs)
   timer.unref?.()
-  pendingEnds[lane] = { msg, timer }
+  pendingEnds[lane] = { msg, timer, awaitingReorder }
 }
 
 function clearCompletionTimeout(lane, operationId) {
@@ -1121,7 +1521,7 @@ function clearCompletionTimeout(lane, operationId) {
 function refreshCompletionTimeout(lane, operationId) {
   const pending = pendingEnds[lane]
   if (!pending || pending.msg.operation_id !== operationId) return
-  deferOperationEnd(lane, pending.msg)
+  deferOperationEnd(lane, pending.msg, { awaitingReorder: Boolean(pending.awaitingReorder) })
 }
 
 async function failIncompleteOperation(lane, msg) {
@@ -1131,6 +1531,12 @@ async function failIncompleteOperation(lane, msg) {
     if (!matchesCurrentBulk(msg)) return
     const operation = currentBulkOperation
     if (!operation || operation.operationId !== msg.operation_id) return
+    if (operation.reorderBuffer) {
+      const rb = operation.reorderBuffer
+      operation.reorderBuffer = null
+      rb.abort(new Error('Transfer ended before all bytes arrived'))
+    }
+    abortWTStream(msg.operation_id, new Error('Transfer ended before all bytes arrived'))
     retireOperation('bulk', msg.operation_id)
     const pipeline = operation.pipeline
     if (pipeline?.fail) await pipeline.fail('incomplete-transfer', 'Transfer ended before all bytes arrived')
@@ -1155,6 +1561,7 @@ function bufferEarlyFrame(lane, frame, now = Date.now()) {
   const entries = earlyFrames[lane].get(frame.operationId) ?? []
   const last = entries[entries.length - 1]
   const canCoalesce = Boolean(last?.buffer &&
+    frame.type !== FRAME_INDEXED_FILE_CHUNK &&
     last.frame.type === frame.type &&
     last.frame.generation === frame.generation &&
     last.length + frame.payload.byteLength <= EARLY_FRAME_COALESCE_BYTES)
@@ -1172,7 +1579,7 @@ function bufferEarlyFrame(lane, frame, now = Date.now()) {
     last.frame.payload = last.buffer.subarray(0, last.length)
     last.receivedAt = now
   } else {
-    const buffer = frame.payload.byteLength < EARLY_FRAME_COALESCE_BYTES
+    const buffer = frame.type !== FRAME_INDEXED_FILE_CHUNK && frame.payload.byteLength < EARLY_FRAME_COALESCE_BYTES
       ? new Uint8Array(EARLY_FRAME_COALESCE_BYTES)
       : null
     if (buffer) buffer.set(frame.payload)
@@ -1227,6 +1634,21 @@ function armEarlyFrameTimer() {
 async function drainEarlyFrames(lane, operationId) {
   const entries = earlyFrames[lane].get(operationId) ?? []
   earlyFrames[lane].delete(operationId)
+  if (lane === 'bulk') {
+    const pending = []
+    for (const entry of entries) {
+      earlyFrameBytes -= entry.frame.payload.byteLength
+      earlyFrameCount -= 1
+      const res = routeOrBufferBulkFrame(entry.frame)
+      if (res && typeof res.then === 'function') pending.push(res)
+    }
+    if (earlyFrameCount === 0 && earlyFrameTimer !== null) {
+      clearTimeout(earlyFrameTimer)
+      earlyFrameTimer = null
+    }
+    if (pending.length) await Promise.all(pending)
+    return
+  }
   for (const entry of entries) {
     earlyFrameBytes -= entry.frame.payload.byteLength
     earlyFrameCount -= 1
@@ -1350,7 +1772,9 @@ async function startDownload(header) {
     pipeline: null,
     active: true,
     wireBytes: 0n,
-    ingestChain: Promise.resolve(),
+    wireBytesPending: 0,
+    ingestPending: null,
+    reorderBuffer: null,
     albumAcknowledged: false,
   }
   currentBulkOperation = operation
@@ -1359,6 +1783,7 @@ async function startDownload(header) {
   currentFile.wireBytes = 0n
   receivedBytes = 0
   transferStartTime = Date.now()
+  lastProgressPaintAt = 0
   receivedChunkCount = 0
   debugLog('download started', {
     name: header.name,
@@ -1420,6 +1845,13 @@ async function initializeDownloadOperation(operation) {
       },
       onTerminalState: (result) => {
         if (!isCurrentBulkOperation(operation)) return
+        if (!result.ok) directStripeManager?.cancelBulk(operation.operationId)
+        if (operation.reorderBuffer) {
+          const rb = operation.reorderBuffer
+          operation.reorderBuffer = null
+          rb.close()
+        }
+        clearWTStream(operation.operationId)
         clearCompletionTimeout('bulk', operation.operationId)
         retireOperation('bulk', operation.operationId)
         discardEarlyOperation('bulk', operation.operationId)
@@ -1468,8 +1900,15 @@ function isCurrentBulkOperation(operation) {
   return Boolean(operation?.active && currentBulkOperation === operation)
 }
 
-function discardBulkOperation(operation) {
+function discardBulkOperation(operation, error) {
   if (!operation) return
+  if (isCurrentBulkOperation(operation)) directStripeManager?.cancelBulk(operation.operationId)
+  if (operation.reorderBuffer) {
+    const rb = operation.reorderBuffer
+    operation.reorderBuffer = null
+    rb.abort(error || new Error('bulk operation discarded'))
+  }
+  abortWTStream(operation.operationId, error || new Error('bulk operation discarded'))
   retireOperation('bulk', operation.operationId)
   discardEarlyOperation('bulk', operation.operationId)
   operation.active = false
@@ -1478,13 +1917,27 @@ function discardBulkOperation(operation) {
 }
 
 function enqueueBulkIngest(operation, action) {
-  if (!operation) return Promise.resolve()
-  const run = operation.ingestChain.then(async () => {
+  if (!operation) return undefined
+  // Sync fast path when the pipeline is ready and no prior ingest/flush is pending.
+  if (!operation.ingestPending && operation.pipeline && isCurrentBulkOperation(operation)) {
+    const result = action(operation.pipeline)
+    if (!result || typeof result.then !== 'function') return result
+    const settled = result.catch(() => {}).finally(() => {
+      if (operation.ingestPending === settled) operation.ingestPending = null
+    })
+    operation.ingestPending = settled
+    return result
+  }
+  const prev = operation.ingestPending ?? Promise.resolve()
+  const run = prev.then(async () => {
     await operation.initPromise
     if (!isCurrentBulkOperation(operation) || !operation.pipeline) return
     await action(operation.pipeline)
   })
-  operation.ingestChain = run.catch(() => {})
+  const settled = run.catch(() => {}).finally(() => {
+    if (operation.ingestPending === settled) operation.ingestPending = null
+  })
+  operation.ingestPending = settled
   return run
 }
 
@@ -1642,11 +2095,15 @@ function saveBlobToDisk(blob, fileName = currentFile?.name || 'download') {
 }
 
 function updateDownloadUI(file, state) {
-  const fileItem = getFileItem(file.name)
-  if (!fileItem) return
-
   receivedBytes = state.receivedBytes
   receivedChunkCount = state.receivedChunkCount
+  const now = Date.now()
+  if (state.phase === 'downloading' && state.receivedBytes !== file.size &&
+    state.receivedChunkCount > 1 && now - lastProgressPaintAt < PROGRESS_PAINT_INTERVAL_MS) return
+  lastProgressPaintAt = now
+
+  const fileItem = getFileItem(file.name)
+  if (!fileItem) return
 
   if (receivedChunkCount <= 3 || receivedChunkCount % 25 === 0 || receivedBytes === file.size) {
     debugLog('download progress update', {
@@ -1666,7 +2123,7 @@ function updateDownloadUI(file, state) {
   }
 
   const pct = file.size > 0 ? Math.round((state.receivedBytes / file.size) * 100) : 0
-  const elapsed = (Date.now() - transferStartTime) / 1000
+  const elapsed = (now - transferStartTime) / 1000
   const speedBps = elapsed > 0 ? state.receivedBytes / elapsed : 0
 
   fileItem.querySelector('.file-progress-fill').style.width = pct + '%'
@@ -1840,6 +2297,12 @@ async function handleError(msg) {
       return
     }
     const failedBulkOperation = msg.scope === 'bulk' ? currentBulkOperation : null
+    if (currentBulkOperation?.reorderBuffer) {
+      const rb = currentBulkOperation.reorderBuffer
+      currentBulkOperation.reorderBuffer = null
+      rb.abort(new Error(message || 'Transfer failed'))
+    }
+    abortWTStream(currentBulkOperation?.operationId, new Error(message || 'Transfer failed'))
     updateStatus('Transfer failed')
     await activeDownload.fail('transfer-error', message || 'Transfer failed')
     if (transferSessionEpoch !== sessionEpoch || transferChannels !== channels) return
@@ -1869,6 +2332,13 @@ async function handleError(msg) {
 async function handleTransferClosure() {
   if (transferClosureHandled) return
   transferClosureHandled = true
+  closeDirectStripeManager()
+  if (currentBulkOperation?.reorderBuffer) {
+    const rb = currentBulkOperation.reorderBuffer
+    currentBulkOperation.reorderBuffer = null
+    rb.abort(new Error('Connection closed before completion'))
+  }
+  abortAllWTStreams(new Error('Connection closed before completion'))
   const download = activeDownload
   const sessionEpoch = transferSessionEpoch
   const channels = transferChannels
@@ -1967,6 +2437,7 @@ function hideVideoBufferWarning(video) {
 }
 
 function clearClosedTransferSession() {
+  closeDirectStripeManager()
   galleryAssetRequestPending = false
   galleryPreviewRequestPending = false
   queuedGalleryPreviewID = ''
@@ -2002,6 +2473,7 @@ function resetUI() {
   document.getElementById('password-input').disabled = false
   document.querySelector('#password-section button').disabled = false
   renderDownloadWarning(null)
+  closeDirectStripeManager()
   cleanupCurrentVideoPreview()
   activeDownload = null
   currentFile = null
@@ -2025,6 +2497,7 @@ function resetUI() {
   ws = null
   pc = null
   dc = null
+  directIceServers = []
   pendingCandidates = []
   remoteDescSet = false
 }
@@ -2034,6 +2507,7 @@ function clearEarlyFrames() {
   earlyFrameTimer = null
   discardBulkOperation(currentBulkOperation)
   currentBulkOperation = null
+  abortAllWTStreams(new Error('session reset'))
   earlyFrames.media.clear()
   earlyFrames.bulk.clear()
   retiredOperations.media.clear()
@@ -2556,6 +3030,7 @@ export const __test = {
   },
   setCurrentFile(file) {
     currentFile = file
+    lastProgressPaintAt = 0
     if (!file) {
       discardBulkOperation(currentBulkOperation)
       currentBulkOperation = null
@@ -2567,7 +3042,9 @@ export const __test = {
         pipeline: activeDownload,
         active: true,
         wireBytes: file.wireBytes ?? 0n,
-        ingestChain: Promise.resolve(),
+        wireBytesPending: 0,
+        ingestPending: null,
+        reorderBuffer: null,
         initPromise: Promise.resolve(),
       }
     }
@@ -2617,6 +3094,8 @@ export const __test = {
       transferChannel: transferChannels?.control ?? null,
       transferChannels,
       currentTransferMode,
+      directStripeManager,
+      directIceServers,
     }
   },
   handleTransferMessage,
@@ -2635,6 +3114,7 @@ export const __test = {
   handleGalleryPreviewClose,
   cleanupCurrentVideoPreview,
   applyFinalDownloadState,
+  updateDownloadUI,
   createSeekHandler,
   handleMediaRangeRequest,
   sendVideoSeek,

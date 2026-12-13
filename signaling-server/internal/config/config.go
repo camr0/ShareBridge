@@ -32,7 +32,7 @@ func Load() *Config {
 		DataDir: getEnv("DATA_DIR", "./pb_data"),
 
 		RelayJWTSecret:         getEnv("RELAY_JWT_SECRET", ""),
-		RelayPendingWaitWindow: getEnvDuration("RELAY_PENDING_WAIT_WINDOW", 7*time.Second),
+		RelayPendingWaitWindow: getEnvDuration("RELAY_PENDING_WAIT_WINDOW", 45*time.Second),
 
 		SMTPHost:     getEnv("SMTP_HOST", ""),
 		SMTPPort:     getEnv("SMTP_PORT", "587"),

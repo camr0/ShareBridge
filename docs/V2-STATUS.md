@@ -8,7 +8,7 @@ No v2 code has been deleted. The branches stay on `origin` for reference and for
 
 - v2 work stopped in mid-September 2026: last `v2` commit 2026-09-03, last `phase-4a` commit 2026-09-17 (a WIP commit, explicitly unverified).
 - `main` kept shipping (v0.8.1, 2026-10-14; further fixes through 2026-10-24).
-- The October benchdirect campaign (E40–E48) found v1 direct is never competitive with the relay at any RTT, and that the client CPU rather than the transport design is the main throughput cap. That removed much of the performance case for v2's direct-first design.
+- The October benchdirect campaign (E40–E48) found that the v1 implementation tested then trailed Relay. In the [December OVH tests](superpowers/spikes/2026-12-13-ovh-direct-relay.md), striped and paced WebRTC on `feat/direct-relay-parity` beat Relay at 12 ms and reached 91% of Relay throughput at 71 ms with a manually tuned pacing ceiling. Those runs used WebRTC for file data.
 - The earlier open question (`docs/superpowers/specs/2026-08-14-direct-tcp-mode-design.md` §14.1: v1 + optimisation vs. keep investing in v2 direct) is resolved in favour of v1.
 
 ## Branches

@@ -16,8 +16,8 @@ func TestLoad_Defaults(t *testing.T) {
 	if cfg.DefaultQuotaGB != 50.0 {
 		t.Errorf("DefaultQuotaGB = %v, want 50.0", cfg.DefaultQuotaGB)
 	}
-	if cfg.RelayPendingWaitWindow != 7*time.Second {
-		t.Errorf("RelayPendingWaitWindow = %v, want 7s", cfg.RelayPendingWaitWindow)
+	if cfg.RelayPendingWaitWindow != 45*time.Second {
+		t.Errorf("RelayPendingWaitWindow = %v, want 45s", cfg.RelayPendingWaitWindow)
 	}
 	if cfg.STUNURL != "stun:stun.cloudflare.com:3478" {
 		t.Errorf("STUNURL = %q, want %q", cfg.STUNURL, "stun:stun.cloudflare.com:3478")
@@ -68,8 +68,8 @@ func TestLoad_DefaultsNoLongerExposeTurnOrPrometheusConfig(t *testing.T) {
 	}
 
 	// Verify RelayPendingWaitWindow is still present
-	if cfg.RelayPendingWaitWindow != 7*time.Second {
-		t.Errorf("RelayPendingWaitWindow = %v, want 7s", cfg.RelayPendingWaitWindow)
+	if cfg.RelayPendingWaitWindow != 45*time.Second {
+		t.Errorf("RelayPendingWaitWindow = %v, want 45s", cfg.RelayPendingWaitWindow)
 	}
 
 	// The following fields should NOT exist on Config struct after cleanup:

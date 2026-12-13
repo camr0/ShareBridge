@@ -18,6 +18,9 @@ WORKDIR /app
 
 COPY --from=builder /app/agent .
 
+# Amortize GC/madvise overhead from pion's ~14 MB/MB short-lived buffer churn while bounding RSS.
+ENV GOGC=400 GOMEMLIMIT=256MiB
+
 EXPOSE 7878
 
 CMD ["./agent", "daemon"]
