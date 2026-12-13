@@ -1,0 +1,52 @@
+name: Signaling server and browser
+
+on:
+  pull_request:
+    paths:
+      - "signaling-server/**"
+      - ".github/workflows/server-browser.yml"
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-browser-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    name: Signaling server tests and vet
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: signaling-server
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: signaling-server/go.mod
+          cache-dependency-path: signaling-server/go.sum
+      - run: go test ./...
+      - run: go vet ./...
+
+  browser:
+    name: Browser client unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: signaling-server/web
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: signaling-server/web/package-lock.json
+      - run: npm ci
+      - run: npm test
