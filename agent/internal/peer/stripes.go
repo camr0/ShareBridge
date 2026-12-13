@@ -30,24 +30,6 @@ func ClearDefaultWebTransportServer(srv *directwt.Server) {
 	defaultWebTransportServer.CompareAndSwap(srv, nil)
 }
 
-// NewOptions allows tests and benchmarks to customize Peer creation (such as
-// including loopback candidates or rewriting SDP for a loopback network shim)
-// without affecting production Peer.New defaults.
-type NewOptions struct {
-	IncludeLoopback bool
-	// DisablePacer turns off the adaptive UDP pacer for A/B benchmarks.
-	DisablePacer bool
-	// OnAuxOffer optionally rewrites an auxiliary stripe's SDP offer after ICE
-	// gathering completes (used by hermetic shaped-loopback E2E tests).
-	OnAuxOffer func(stripeID int, sdp string) (string, error)
-	// OnAuxAnswer optionally rewrites an auxiliary stripe's SDP answer before
-	// SetRemoteDescription (used by hermetic shaped-loopback E2E tests).
-	OnAuxAnswer func(stripeID int, sdp string) (string, error)
-	// WebTransportServer optionally overrides the process-wide default
-	// direct WebTransport server for this peer.
-	WebTransportServer *directwt.Server
-}
-
 type auxStripe struct {
 	id         int
 	pc         *webrtc.PeerConnection
@@ -219,7 +201,7 @@ func (p *Peer) createAuxStripe(
 	if ca := adaptiveCAStep(rtt, os.Getenv); ca > 0 {
 		se.SetSCTPCwndCAStep(ca)
 	}
-	if p.opts.IncludeLoopback || os.Getenv("SB_ICE_INCLUDE_LOOPBACK") == "1" {
+	if os.Getenv("SB_ICE_INCLUDE_LOOPBACK") == "1" {
 		se.SetIncludeLoopbackCandidate(true)
 	} else {
 		se.SetInterfaceFilter(shouldKeepICEInterface)
@@ -292,29 +274,21 @@ func (p *Peer) createAuxStripe(
 	var iceMu sync.Mutex
 	var earlyICE [][]byte
 	offered := false
-	if p.opts.OnAuxOffer == nil {
-		pc.OnICECandidate(func(c *webrtc.ICECandidate) {
-			if c == nil || st.closed.Load() || onICE == nil {
+	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
+		if c == nil || st.closed.Load() || onICE == nil {
+			return
+		}
+		if raw, err := json.Marshal(c.ToJSON()); err == nil {
+			iceMu.Lock()
+			if !offered {
+				earlyICE = append(earlyICE, raw)
+				iceMu.Unlock()
 				return
 			}
-			if raw, err := json.Marshal(c.ToJSON()); err == nil {
-				iceMu.Lock()
-				if !offered {
-					earlyICE = append(earlyICE, raw)
-					iceMu.Unlock()
-					return
-				}
-				iceMu.Unlock()
-				onICE(stripeID, raw)
-			}
-		})
-	}
-
-	var gatherDone <-chan struct{}
-	if p.opts.OnAuxOffer != nil {
-		gatherDone = webrtc.GatheringCompletePromise(pc)
-	}
-
+			iceMu.Unlock()
+			onICE(stripeID, raw)
+		}
+	})
 	offer, err := pc.CreateOffer(nil)
 	if err != nil {
 		st.close()
@@ -324,20 +298,8 @@ func (p *Peer) createAuxStripe(
 		st.close()
 		return
 	}
-	sdp := offer.SDP
-	if p.opts.OnAuxOffer != nil {
-		<-gatherDone
-		sdp = pc.LocalDescription().SDP
-		rewritten, err := p.opts.OnAuxOffer(stripeID, sdp)
-		if err != nil {
-			log.Printf("peer: aux stripe %d rewrite offer: %v", stripeID, err)
-			st.close()
-			return
-		}
-		sdp = rewritten
-	}
 	if !st.closed.Load() && onOffer != nil {
-		onOffer(stripeID, sdp)
+		onOffer(stripeID, offer.SDP)
 		iceMu.Lock()
 		offered = true
 		pending := earlyICE
@@ -357,14 +319,6 @@ func (p *Peer) HandleStripeAnswer(stripeID int, sdp string) error {
 	p.mu.Unlock()
 	if st == nil || st.closed.Load() {
 		return nil
-	}
-	if p.opts.OnAuxAnswer != nil {
-		rewritten, err := p.opts.OnAuxAnswer(stripeID, sdp)
-		if err != nil {
-			st.close()
-			return err
-		}
-		sdp = rewritten
 	}
 	if err := st.pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: sdp}); err != nil {
 		st.close()
