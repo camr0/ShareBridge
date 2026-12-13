@@ -382,3 +382,15 @@ func (d *recordingDataChannel) Send(value []byte) error {
 
 func (d *recordingDataChannel) BufferedAmount() uint64 { return 0 }
 func (d *recordingDataChannel) OnMessage(func([]byte)) {}
+
+func TestLateAuxRegistrationAfterClose(t *testing.T) {
+	p := &Peer{auxOpened: true, auxStripes: make(map[int]*auxStripe)}
+	p.CloseAuxStripes()
+	// A goroutine scheduled by OpenAuxStripes starts after teardown.
+	p.createAuxStripe(1, 70*time.Millisecond, func(int, string) {
+		t.Error("unexpected offer after teardown")
+	}, nil, nil, nil)
+	if p.auxStripes != nil {
+		t.Error("auxiliary stripes resurrected")
+	}
+}

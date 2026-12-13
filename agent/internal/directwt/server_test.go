@@ -338,12 +338,15 @@ func TestInMemoryQUICAuthAndBulkStream(t *testing.T) {
 
 	require.Equal(t, []string{"https://127.0.0.1:4433/sb-wt"}, srv.URLs())
 
+	previousPin := srv.CertSHA256Base64()
+	srv.renewAt = time.Now().Add(-time.Hour)
 	sessCh := make(chan *Session, 1)
 	offer, unreg := srv.Register(func(sess *Session) {
 		sessCh <- sess
 	})
 	defer unreg()
 
+	require.NotEqual(t, previousPin, offer.CertSHA256)
 	rawToken, err := hex.DecodeString(offer.Token)
 	require.NoError(t, err)
 
@@ -362,6 +365,8 @@ func TestInMemoryQUICAuthAndBulkStream(t *testing.T) {
 			DisablePathMTUDiscovery: true,
 		})
 		require.NoError(t, derr)
+		pin := sha256.Sum256(conn.ConnectionState().TLS.PeerCertificates[0].Raw)
+		require.Equal(t, offer.CertSHA256, base64.StdEncoding.EncodeToString(pin[:]))
 
 		// Open client H3 control + QPACK + GREASE streams (as Chrome does).
 		for _, st := range []uint64{h3StreamControl, h3StreamQPACKEncoder, h3StreamQPACKDecoder, 0x21} {

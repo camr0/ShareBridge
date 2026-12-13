@@ -638,7 +638,7 @@ func runDirectParityTest(t *testing.T, shaped bool, enableWT bool, shimCfg shimC
 			"shaped":        shaped,
 			"striped":       striped,
 			"enable_wt":     enableWT,
-			"max_stripes":   4,
+			"max_stripes":   int(envFloat("E2E_MAX_STRIPES", 5)),
 			"rtt_ms":        shimCfg.RTTMs,
 		})
 	})

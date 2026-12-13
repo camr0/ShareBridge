@@ -1845,6 +1845,7 @@ async function initializeDownloadOperation(operation) {
       },
       onTerminalState: (result) => {
         if (!isCurrentBulkOperation(operation)) return
+        if (!result.ok) directStripeManager?.cancelBulk(operation.operationId)
         if (operation.reorderBuffer) {
           const rb = operation.reorderBuffer
           operation.reorderBuffer = null
@@ -1901,6 +1902,7 @@ function isCurrentBulkOperation(operation) {
 
 function discardBulkOperation(operation, error) {
   if (!operation) return
+  if (isCurrentBulkOperation(operation)) directStripeManager?.cancelBulk(operation.operationId)
   if (operation.reorderBuffer) {
     const rb = operation.reorderBuffer
     operation.reorderBuffer = null

@@ -110,9 +110,9 @@ type primaryBulkStripe struct {
 	peer *Peer
 }
 
-func (s *primaryBulkStripe) StripeID() int          { return 0 }
+func (s *primaryBulkStripe) StripeID() int             { return 0 }
 func (s *primaryBulkStripe) SendBinary(b []byte) error { return s.ep.SendBinary(b) }
-func (s *primaryBulkStripe) BufferedAmount() uint64 { return s.ep.BufferedAmount() }
+func (s *primaryBulkStripe) BufferedAmount() uint64    { return s.ep.BufferedAmount() }
 func (s *primaryBulkStripe) SetBufferedAmountLowThreshold(threshold uint64) {
 	if pdc, ok := s.ep.dc.(*pionDataChannel); ok {
 		pdc.dc.SetBufferedAmountLowThreshold(threshold)
@@ -262,7 +262,7 @@ func (p *Peer) createAuxStripe(
 	}
 
 	p.mu.Lock()
-	if p.closed {
+	if p.closed || p.auxStripes == nil {
 		p.mu.Unlock()
 		_ = pc.Close()
 		return
@@ -287,12 +287,24 @@ func (p *Peer) createAuxStripe(
 		}
 	})
 
+	// SetLocalDescription can trigger candidates before the offer has
+	// reached the ordered control channel. Hold them until onOffer returns.
+	var iceMu sync.Mutex
+	var earlyICE [][]byte
+	offered := false
 	if p.opts.OnAuxOffer == nil {
 		pc.OnICECandidate(func(c *webrtc.ICECandidate) {
 			if c == nil || st.closed.Load() || onICE == nil {
 				return
 			}
 			if raw, err := json.Marshal(c.ToJSON()); err == nil {
+				iceMu.Lock()
+				if !offered {
+					earlyICE = append(earlyICE, raw)
+					iceMu.Unlock()
+					return
+				}
+				iceMu.Unlock()
 				onICE(stripeID, raw)
 			}
 		})
@@ -326,6 +338,16 @@ func (p *Peer) createAuxStripe(
 	}
 	if !st.closed.Load() && onOffer != nil {
 		onOffer(stripeID, sdp)
+		iceMu.Lock()
+		offered = true
+		pending := earlyICE
+		earlyICE = nil
+		iceMu.Unlock()
+		for _, raw := range pending {
+			if !st.closed.Load() {
+				onICE(stripeID, raw)
+			}
+		}
 	}
 }
 

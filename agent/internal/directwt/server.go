@@ -86,7 +86,9 @@ type pendingEntry struct {
 type Server struct {
 	packetConn net.PacketConn
 	listener   *quic.Listener
-	certDER    []byte
+	cert       *tls.Certificate
+	renewAt    time.Time
+	sanIPs     []net.IP
 	certSHA256 [32]byte
 	urls       []string
 	port       int
@@ -154,15 +156,21 @@ func NewServer(opts ServerOptions) (*Server, error) {
 }
 
 func newServerWithPacketConn(pc net.PacketConn, port int, urls []string, sanIPs []net.IP) (*Server, error) {
-	cert, certDER, certHash, err := generateSelfSignedCert(time.Now(), sanIPs)
+	now := time.Now()
+	cert, _, certHash, err := generateSelfSignedCert(now, sanIPs)
 	if err != nil {
 		_ = pc.Close()
 		return nil, fmt.Errorf("generate cert: %w", err)
 	}
 
+	s := &Server{cert: &cert, certSHA256: certHash, sanIPs: sanIPs, renewAt: now.Add(9 * 24 * time.Hour)}
 	tlsConf := &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		NextProtos:   []string{"h3"},
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return s.cert, nil
+		},
+		NextProtos: []string{"h3"},
 	}
 	qconf := &quic.Config{
 		EnableDatagrams:            true,
@@ -179,19 +187,14 @@ func newServerWithPacketConn(pc net.PacketConn, port int, urls []string, sanIPs 
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Server{
-		packetConn:  pc,
-		listener:    ln,
-		certDER:     certDER,
-		certSHA256:  certHash,
-		urls:        urls,
-		port:        port,
-		ctx:         ctx,
-		cancel:      cancel,
-		authTimeout: defaultAuthTimeout,
-		pending:     make(map[uint64]*pendingEntry),
-		sessions:    make(map[*Session]struct{}),
-	}
+	s.packetConn = pc
+	s.listener = ln
+	s.urls = urls
+	s.port = port
+	s.ctx, s.cancel = ctx, cancel
+	s.authTimeout = defaultAuthTimeout
+	s.pending = make(map[uint64]*pendingEntry)
+	s.sessions = make(map[*Session]struct{})
 
 	s.wg.Add(1)
 	go s.acceptLoop()
@@ -201,6 +204,8 @@ func newServerWithPacketConn(pc net.PacketConn, port int, urls []string, sanIPs 
 // CertSHA256Base64 returns the standard base64 encoding of the server
 // certificate's 32-byte SHA-256 DER digest.
 func (s *Server) CertSHA256Base64() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return base64.StdEncoding.EncodeToString(s.certSHA256[:])
 }
 
@@ -226,6 +231,17 @@ func (s *Server) Register(onReady func(*Session)) (OfferInfo, func()) {
 	if s.closed {
 		s.mu.Unlock()
 		return OfferInfo{}, func() {}
+	}
+	// Rotate before advertising a pin. Established QUIC connections keep
+	// their original TLS sessions. A failed refresh leaves WebRTC available.
+	if now := time.Now(); !s.renewAt.IsZero() && !now.Before(s.renewAt) {
+		cert, _, hash, err := generateSelfSignedCert(now, s.sanIPs)
+		if err != nil {
+			s.mu.Unlock()
+			return OfferInfo{}, func() {}
+		}
+		s.cert, s.certSHA256 = &cert, hash
+		s.renewAt = now.Add(9 * 24 * time.Hour)
 	}
 	s.nextRegID++
 	id := s.nextRegID

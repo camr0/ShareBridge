@@ -226,3 +226,20 @@ test('validates chunkIndex input', () => {
   assert.throws(() => rb.push(1.5, new Uint8Array([1])), /chunkIndex/i)
   rb.close()
 })
+
+test('a hedged last chunk repeats a lost ACK without repeating delivery', () => {
+  const acks = []
+  let deliveries = 0
+  const rb = createBulkReorderBuffer({
+    onChunk: () => { deliveries++ },
+    onAck: (...ack) => acks.push(ack),
+    ackChunkInterval: 1,
+    ackIntervalMs: 0,
+  })
+  rb.push(0, new Uint8Array([42]))
+  acks.length = 0 // the stripe carrying the ACK closed
+  rb.push(0, new Uint8Array([42]))
+  assert.deepEqual(acks, [[1, 1]])
+  assert.equal(deliveries, 1)
+  rb.close()
+})

@@ -123,6 +123,8 @@ type Manager struct {
 	mediaOperation          atomic.Uint64
 	bulkOperation           atomic.Uint64
 	bulkMu                  sync.Mutex
+	bulkCtx                 context.Context
+	bulkCancel              context.CancelFunc
 	currentGeneration       atomic.Uint32
 	albumMu                 sync.Mutex
 	albumBatch              *albumBatch
@@ -186,17 +188,23 @@ func (m *Manager) installChannels() {
 	m.control = m.channels.Endpoint(multilane.LaneControl)
 	m.media = m.channels.Endpoint(multilane.LaneMedia)
 	m.bulk = m.channels.Endpoint(multilane.LaneBulk)
-	if m.control != nil {
-		m.control.SetOnMessage(m.HandleMessage)
-	}
+	// Installing the handler can synchronously deliver queued direct_caps.
+	m.initStripeHost()
+	m.initWebTransportHost()
 	if lifecycle, ok := m.channels.(multilane.CloseListenerChannelSet); ok {
 		lifecycle.AddOnClose(m.handleClose)
 	}
-	m.initStripeHost()
-	m.initWebTransportHost()
+	if m.control != nil {
+		m.control.SetOnMessage(m.HandleMessage)
+	}
 }
 
 func (m *Manager) handleClose() {
+	m.bulkMu.Lock()
+	if m.bulkCancel != nil {
+		m.bulkCancel()
+	}
+	m.bulkMu.Unlock()
 	m.stripes.mu.Lock()
 	active := m.stripes.activeTransfer
 	m.stripes.mu.Unlock()
@@ -265,6 +273,14 @@ func (m *Manager) HandleMessage(data []byte) {
 	}
 
 	switch msg.Type {
+	case "bulk_cancel":
+		if op, err := strconv.ParseUint(msg.OperationID, 10, 64); err == nil && op != 0 {
+			m.bulkMu.Lock()
+			if m.bulkOperation.Load() == op && m.bulkCancel != nil {
+				m.bulkCancel()
+			}
+			m.bulkMu.Unlock()
+		}
 	case "direct_caps":
 		m.handleDirectCaps(msg.StripedBulk, msg.MaxStripes, msg.TS)
 	case "direct_rtt":
@@ -330,13 +346,14 @@ func (m *Manager) handleAlbumDownloadRequest(requestID string) {
 	m.albumMu.Unlock()
 
 	go func() {
-		download, err := backend.GetAlbumDownload(context.Background())
+		ctx := m.bulkContext()
+		download, err := backend.GetAlbumDownload(ctx)
 		if err != nil {
 			m.sendBulkErrorIfActive(operationID, requestID, "album download unavailable: "+err.Error())
 			m.finishAlbumBatch(batch, operationID)
 			return
 		}
-		m.streamAlbumDownload(context.Background(), backend, batch, operationID, download)
+		m.streamAlbumDownload(ctx, backend, batch, operationID, download)
 	}()
 }
 
@@ -1081,7 +1098,8 @@ func (m *Manager) handleAssetPreviewRequest(id string, quality string, generatio
 func (m *Manager) streamFile(filePath, requestID string, operationID uint64) {
 	defer m.releaseBulk(operationID)
 
-	totalBytes, totalChunks, sendFailed, err := m.pumpBulk(context.Background(), operationID, func(w io.Writer) error {
+	ctx := m.bulkContext()
+	totalBytes, totalChunks, sendFailed, err := m.pumpBulk(ctx, operationID, func(w io.Writer) error {
 		_, err := m.client.GetFile(filePath, w)
 		return err
 	})
@@ -1122,12 +1140,13 @@ func (m *Manager) streamFile(filePath, requestID string, operationID uint64) {
 func (m *Manager) streamAsset(id string, quality string, requestID string, operationID uint64) {
 	defer m.releaseBulk(operationID)
 
-	totalBytes, totalChunks, sendFailed, err := m.pumpBulk(context.Background(), operationID, func(w io.Writer) error {
+	ctx := m.bulkContext()
+	totalBytes, totalChunks, sendFailed, err := m.pumpBulk(ctx, operationID, func(w io.Writer) error {
 		var err error
 		if quality == "thumbnail" {
-			_, err = m.gallery.GetThumbnail(context.Background(), id, w)
+			_, err = m.gallery.GetThumbnail(ctx, id, w)
 		} else {
-			_, err = m.gallery.GetAsset(context.Background(), id, quality, w)
+			_, err = m.gallery.GetAsset(ctx, id, quality, w)
 		}
 		return err
 	})
@@ -1426,14 +1445,29 @@ func (m *Manager) acquireBulk(requestID string) (uint64, bool) {
 		return 0, false
 	}
 	operation := m.nextOperationID()
+	m.bulkCtx, m.bulkCancel = context.WithCancel(context.Background())
 	m.bulkOperation.Store(operation)
 	m.bulkTransfer.Store(true)
 	return operation, true
 }
 
+func (m *Manager) bulkContext() context.Context {
+	m.bulkMu.Lock()
+	defer m.bulkMu.Unlock()
+	if m.bulkCtx == nil {
+		return context.Background()
+	}
+	return m.bulkCtx
+}
+
 func (m *Manager) releaseBulk(operation uint64) {
 	m.bulkMu.Lock()
 	if m.bulkOperation.Load() == operation {
+		if m.bulkCancel != nil {
+			m.bulkCancel()
+		}
+		m.bulkCancel = nil
+		m.bulkCtx = nil
 		m.bulkOperation.Store(0)
 		m.bulkTransfer.Store(false)
 	}

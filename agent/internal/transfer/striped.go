@@ -122,11 +122,13 @@ func (m *Manager) handleDirectCaps(stripedBulk bool, maxStripes int, ts float64)
 
 	ack, _ := json.Marshal(struct {
 		Type         string                             `json:"type"`
+		BulkCancel   bool                               `json:"bulk_cancel"`
 		StripedBulk  bool                               `json:"striped_bulk"`
 		TS           float64                            `json:"ts"`
 		WebTransport *multilane.DirectWebTransportOffer `json:"webtransport,omitempty"`
 	}{
 		Type:         "direct_caps_ack",
+		BulkCancel:   true,
 		StripedBulk:  canStripe,
 		TS:           ts,
 		WebTransport: wtOffer,
@@ -184,6 +186,10 @@ func (w *wtCountingWriter) ReadFrom(r io.Reader) (int64, error) {
 }
 
 func (m *Manager) pumpBulkWebTransport(ctx context.Context, _ uint64, stream io.WriteCloser, produce func(io.Writer) error) (total int64, totalChunks int64, sendFailed bool, err error) {
+	if w, ok := stream.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		stop := context.AfterFunc(ctx, func() { _ = w.SetWriteDeadline(time.Now()) })
+		defer stop()
+	}
 	bw := bufio.NewWriterSize(stream, wtWriteBufferSize)
 	cw := &wtCountingWriter{raw: stream, bw: bw}
 
@@ -686,12 +692,14 @@ func (t *stripedTransfer) hedgeDelay() time.Duration {
 	return d
 }
 
-func (t *stripedTransfer) runHedger() {
+func (t *stripedTransfer) runHedger(ackTimeout time.Duration) {
 	defer t.wg.Done()
 	hedgeDur := t.hedgeDelay()
 	tick := time.NewTicker(15 * time.Millisecond)
 	defer tick.Stop()
 	lastHedged := make(map[int64]time.Time)
+	var pendingSince time.Time
+	var pendingIdx int64
 
 	for {
 		select {
@@ -707,7 +715,21 @@ func (t *stripedTransfer) runHedger() {
 				return
 			}
 			if front >= issued {
+				pendingSince = time.Time{}
 				continue
+			}
+			// Only count time with outstanding data. Slow backend reads and
+			// stripe closures must not be mistaken for a missing browser ACK.
+			if pendingSince.IsZero() || pendingIdx != front {
+				pendingSince, pendingIdx = now, front
+				for idx := range lastHedged {
+					if idx < front {
+						delete(lastHedged, idx)
+					}
+				}
+			} else if now.Sub(pendingSince) >= ackTimeout {
+				t.cancel()
+				return
 			}
 			lastMove := time.Unix(0, t.lastFrontierNano.Load())
 			if now.Sub(lastMove) < hedgeDur {
@@ -785,7 +807,10 @@ func (m *Manager) pumpBulkStriped(ctx context.Context, operationID uint64, produ
 	defer func() {
 		m.stripeHost.DeactivatePacer()
 		cancel()
+		// Synchronize with late-opening auxiliary workers before waiting.
+		tr.workerMu.Lock()
 		tr.finishSignal()
+		tr.workerMu.Unlock()
 		tr.wg.Wait()
 		m.stripes.mu.Lock()
 		if m.stripes.activeTransfer == tr {
@@ -795,13 +820,15 @@ func (m *Manager) pumpBulkStriped(ctx context.Context, operationID uint64, produ
 	}()
 
 	tr.wg.Add(1)
-	go tr.runHedger()
+	go tr.runHedger(time.Minute)
 	for _, st := range initialStripes {
 		tr.addStripe(st)
 	}
 
 	pipe := newChunkPipe(operationID)
 	defer pipe.Close()
+	stop := context.AfterFunc(tCtx, func() { pipe.CloseWithError(tCtx.Err()) })
+	defer stop()
 	go func() { pipe.CloseWithError(produce(pipe)) }()
 
 	var nextIdx int64

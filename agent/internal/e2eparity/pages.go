@@ -486,27 +486,26 @@ async function main() {
     expectedSize: cfg.size_bytes,
     onHello: async (directSet) => {
       if (!cfg.striped) return
-      const targetStripes = cfg.max_stripes || 4
+      let targetStripes = null
       // In shaped loopback mode, drop outgoing trickle stripe_ice so aux
       // stripes negotiate solely via gathered stripe_answer rewritten by
       // peer.NewOptions.OnAuxAnswer onto ShimLink.
-      const stripeControl = cfg.shaped
-        ? {
-            get readyState() { return directSet.control.readyState },
-            send(text) {
-              try {
-                const parsed = JSON.parse(text)
-                if (parsed.type === 'stripe_ice') return
-              } catch {}
-              directSet.control.send(text)
-            },
+      const stripeControl = {
+        get readyState() { return directSet.control.readyState },
+        send(text) {
+          const msg = JSON.parse(text)
+          if (cfg.shaped && msg.type === 'stripe_ice') return
+          if (msg.type === 'direct_rtt') {
+            targetStripes = Math.min(cfg.max_stripes, msg.rtt_ms < 30 ? 4 : 5)
           }
-        : directSet.control
+          directSet.control.send(text)
+        },
+      }
       stripeMgr = createDirectStripeManager({
         controlChannel: stripeControl,
         primaryBulkChannel: directSet.bulk,
         iceServers: [],
-        maxStripes: targetStripes,
+        maxStripes: cfg.max_stripes,
         onBulkMessage: (event) => runner.handleBulkMessage(event),
         onWTStreamChunk: (opId, bytes) => runner.handleWTStreamChunk(opId, bytes),
         onWTStreamEnd: (opId) => runner.handleWTStreamEnd(opId),
@@ -525,8 +524,11 @@ async function main() {
           throw new Error('direct WebTransport did not become ready within timeout')
         }
       } else {
-        while (stripeMgr.getOpenStripeCount() < targetStripes && performance.now() < deadline) {
+        while ((!targetStripes || stripeMgr.getOpenStripeCount() < targetStripes) && performance.now() < deadline) {
           await new Promise((r) => setTimeout(r, 25))
+        }
+        if (!targetStripes || stripeMgr.getOpenStripeCount() !== targetStripes) {
+          throw new Error('unexpected stripe count: ' + stripeMgr.getOpenStripeCount() + ', expected ' + targetStripes)
         }
       }
     },

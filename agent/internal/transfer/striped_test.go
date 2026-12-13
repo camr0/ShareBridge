@@ -87,6 +87,7 @@ type stripeTestEndpoint struct {
 	lane      multilane.Lane
 	mu        sync.Mutex
 	sentTexts []string
+	queued    []byte
 	onMsg     func([]byte)
 }
 
@@ -99,7 +100,16 @@ func (e *stripeTestEndpoint) SendText(s string) error {
 func (e *stripeTestEndpoint) SendBinary([]byte) error                              { return nil }
 func (e *stripeTestEndpoint) SendBinaryClass(multilane.TrafficClass, []byte) error { return nil }
 func (e *stripeTestEndpoint) BufferedAmount() uint64                               { return 0 }
-func (e *stripeTestEndpoint) SetOnMessage(fn func([]byte))                         { e.mu.Lock(); e.onMsg = fn; e.mu.Unlock() }
+func (e *stripeTestEndpoint) SetOnMessage(fn func([]byte)) {
+	e.mu.Lock()
+	e.onMsg = fn
+	queued := e.queued
+	e.queued = nil
+	e.mu.Unlock()
+	if queued != nil {
+		fn(queued)
+	}
+}
 
 type mockStripeChannelSet struct {
 	control *stripeTestEndpoint
@@ -636,4 +646,63 @@ func TestPrimaryBulkFallbackByRTTAndAvailableStripes(t *testing.T) {
 	tr.auxOpenCount.Store(0)
 	tr.openCount.Store(1)
 	require.EqualValues(t, singleStripeHighWater, tr.highWaterBytes())
+}
+
+func TestQueuedCapsDuringManagerInstallation(t *testing.T) {
+	control := &stripeTestEndpoint{queued: []byte(`{"type":"direct_caps","striped_bulk":true,"max_stripes":5}`)}
+	cs := &mockStripeChannelSet{control: control, primary: &mockBulkStripe{open: true}}
+	m := NewManager(cs, nil, 0)
+	require.True(t, m.isStripedEnabled())
+	require.Len(t, control.sentTexts, 1)
+	require.Contains(t, control.sentTexts[0], "direct_caps_ack")
+}
+
+func TestBulkCancelReleasesOnlyMatchingOperation(t *testing.T) {
+	sent := make(chan struct{}, 1)
+	cs := &mockStripeChannelSet{control: &stripeTestEndpoint{}, primary: &mockBulkStripe{open: true, onSend: func(int, []byte) error {
+		select {
+		case sent <- struct{}{}:
+		default:
+		}
+		return nil // sink failed, so no ACK
+	}}}
+	m := NewManager(cs, &mockMemStorage{data: []byte("abc")}, 0)
+	m.handleDirectCaps(true, 1, 0)
+	id, ok := m.acquireBulk("a")
+	require.True(t, ok)
+	go m.streamFile("/test.bin", "a", id)
+	select {
+	case <-sent:
+	case <-time.After(time.Second):
+		t.Fatal("no frame sent")
+	}
+	cancel := func(op uint64) {
+		m.HandleMessage([]byte(`{"type":"bulk_cancel","operation_id":"` + operationIDString(op) + `"}`))
+	}
+	cancel(id + 1)
+	require.NoError(t, m.bulkContext().Err())
+	cancel(id)
+	require.Eventually(t, func() bool { return !m.bulkTransfer.Load() }, time.Second, time.Millisecond)
+	require.Zero(t, m.downloads.Load())
+	next, ok := m.acquireBulk("b")
+	require.True(t, ok)
+	defer m.releaseBulk(next)
+	cancel(id)
+	require.NoError(t, m.bulkContext().Err())
+}
+
+func TestHedgerCancelsUnacknowledgedTail(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tr := &stripedTransfer{ctx: ctx, cancel: cancel, doneCh: make(chan struct{})}
+	tr.totalChunks.Store(1)
+	tr.issuedIdx.Store(1)
+	tr.wg.Add(1)
+	go tr.runHedger(30 * time.Millisecond)
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("missing ACK did not stop sender")
+	}
+	tr.wg.Wait()
 }

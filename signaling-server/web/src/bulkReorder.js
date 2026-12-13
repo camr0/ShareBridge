@@ -140,7 +140,13 @@ export function createBulkReorderBuffer({
       throw new RangeError('chunkIndex must be a non-negative safe integer')
     }
     if (closed || deliveryError) return undefined
-    if (chunkIndex < nextIndex || pending.has(chunkIndex)) {
+    if (chunkIndex < nextIndex) {
+      // The previous cumulative ACK may have been lost with a closing stripe.
+      // A hedged retry must confirm progress even after the last chunk.
+      emitAck()
+      return undefined
+    }
+    if (pending.has(chunkIndex)) {
       return undefined
     }
 

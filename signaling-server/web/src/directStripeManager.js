@@ -23,6 +23,8 @@ export function createDirectStripeManager({
   const stripes = new Map() // stripeId -> { id, pc, dc, remoteDescSet, pendingCandidates, active }
   const openAuxChannels = new Set()
   let closed = false
+  let capsPending = false
+  let supportsCancel = false
   let ackCursor = 0
   let wtClient = null
   let wtGeneration = 0
@@ -206,18 +208,29 @@ export function createDirectStripeManager({
 
   function start() {
     if (closed) return false
-    return sendControl({
+    capsPending = sendControl({
       type: 'direct_caps',
       striped_bulk: true,
       max_stripes: maxStripes,
       ts: now(),
     })
+    return capsPending
   }
 
   function handleControlMessage(msg) {
     if (!msg || typeof msg.type !== 'string') return false
     switch (msg.type) {
+      case 'error':
+        // Pre-striping agents reject this optional probe as a connection error.
+        if (!closed && capsPending && msg.scope === 'connection' &&
+            msg.message === 'unknown message type: direct_caps' && !msg.request_id) {
+          capsPending = false
+          return true
+        }
+        return false
       case 'direct_caps_ack': {
+        supportsCancel = msg.bulk_cancel === true
+        capsPending = false
         if (closed) return true
         const sentTs = typeof msg.ts === 'number' && Number.isFinite(msg.ts) ? msg.ts : now()
         const rttMs = Math.max(1, Math.round(now() - sentTs))
@@ -348,6 +361,10 @@ export function createDirectStripeManager({
     start,
     handleControlMessage,
     sendBulkAck,
+    cancelBulk(operationId) {
+      if (!supportsCancel || !operationId) return false
+      return sendControl({ type: 'bulk_cancel', operation_id: String(operationId) })
+    },
     close,
     getOpenStripeCount,
     isWebTransportReady,

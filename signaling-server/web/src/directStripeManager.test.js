@@ -351,3 +351,32 @@ test('starts WebTransport on direct_caps_ack with webtransport offer, tracks wt_
   assert.equal(chunks.length, 1)
   assert.equal(ends.length, 1)
 })
+
+test('only consume the legacy direct_caps rejection once during negotiation', () => {
+  const legacy = { type: 'error', scope: 'connection', message: 'unknown message type: direct_caps' }
+  const mgr = createDirectStripeManager({ controlChannel: createFakeChannel() })
+  assert.equal(mgr.handleControlMessage(legacy), false)
+  mgr.start()
+  assert.equal(mgr.handleControlMessage({ ...legacy, message: 'other error' }), false)
+  assert.equal(mgr.handleControlMessage({ ...legacy, scope: 'bulk' }), false)
+  assert.equal(mgr.handleControlMessage(legacy), true)
+  assert.equal(mgr.handleControlMessage(legacy), false)
+  mgr.close()
+
+  const current = createDirectStripeManager({ controlChannel: createFakeChannel() })
+  current.start()
+  current.handleControlMessage({ type: 'direct_caps_ack', ts: 1 })
+  assert.equal(current.handleControlMessage(legacy), false)
+  current.close()
+})
+
+test('only send operation-specific cancellation after the agent advertises it', () => {
+  const controlChannel = createFakeChannel()
+  const mgr = createDirectStripeManager({ controlChannel })
+  mgr.start()
+  assert.equal(mgr.cancelBulk('42'), false)
+  mgr.handleControlMessage({ type: 'direct_caps_ack', ts: 1, bulk_cancel: true })
+  assert.equal(mgr.cancelBulk('42'), true)
+  assert.deepEqual(JSON.parse(controlChannel.sent.at(-1)), { type: 'bulk_cancel', operation_id: '42' })
+  mgr.close()
+})

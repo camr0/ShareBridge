@@ -3598,3 +3598,30 @@ test('WebTransport stream error and disconnect abort waiting chunk_end cleanly',
     __test.setTransferSession({ channels: null, mode: null })
   })
 })
+
+test('a legacy agent rejecting direct_caps can still deliver ordinary file chunks', async () => {
+  await withMinimalDocument(async () => {
+    const channels = fakeLaneSet()
+    const appended = []
+    __test.setTransferSession({ channels, mode: 'direct' })
+    __test.attachTransferChannel({
+      channel: channels, mode: 'direct',
+      updateStatus() {}, hideSection() {}, showSection() {}, requestFileList() {},
+      applyConnectionBadge() {}, onClose() {}, isGalleryMode: () => false,
+    })
+    assert.equal(JSON.parse(channels.control.sent[0]).type, 'direct_caps')
+    channels.control.onmessage({ data: JSON.stringify({
+      type: 'error', scope: 'connection', message: 'unknown message type: direct_caps',
+    }) })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(channels.closeCalls, 0)
+    __test.setCurrentFile({ name: 'legacy.bin', size: 3, binary_envelope: true, operationId: '42' })
+    __test.setActiveDownload({ append(bytes) { appended.push([...bytes]) } })
+    channels.bulk.onmessage({ data: encodeChunkEnvelope('42', 0, new Uint8Array([1, 2, 3])).buffer })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(appended, [[1, 2, 3]])
+    __test.setActiveDownload(null)
+    __test.setCurrentFile(null)
+    __test.setTransferSession({ channels: null, mode: null })
+  })
+})
