@@ -81,11 +81,15 @@ export async function createStreamingSink({
 export function createWorkerSha1({
   workerUrl = new URL('./hashWorker.js', import.meta.url),
   maxOutstanding = 512,
+  // Bounds queued copies however large each update is (the fixed sink hashes per 1 MiB block).
+  maxOutstandingBytes = 32 * 1024 * 1024,
   readyTimeoutMs = 10_000,
 } = {}) {
   const worker = new Worker(workerUrl, { type: 'module' })
   const ackWaiters = []
+  const outstandingSizes = []
   let outstanding = 0
+  let outstandingBytes = 0
   let seq = 0
   let digestWaiter = null
   let failure = null
@@ -108,6 +112,7 @@ export function createWorkerSha1({
     }
     if (msg.type === 'ack') {
       outstanding -= 1
+      outstandingBytes -= outstandingSizes.shift() ?? 0
       const waiter = ackWaiters.shift()
       if (waiter) waiter.resolve()
       return
@@ -132,12 +137,13 @@ export function createWorkerSha1({
     update(bytes) {
       if (failure) throw failure
       seq += 1
-      // One copy per chunk (64 KiB) is the price of transferable, non-blocking
-      // hashing; it replaces a ~1.06 MiB allocation+copy per chunk.
+      // One copy per update is the price of transferable, non-blocking hashing.
       const copy = toBytes(bytes).slice()
       outstanding += 1
+      outstandingBytes += copy.byteLength
+      outstandingSizes.push(copy.byteLength)
       worker.postMessage({ type: 'update', seq, buf: copy.buffer }, [copy.buffer])
-      if (outstanding >= maxOutstanding) {
+      if (outstanding >= maxOutstanding || outstandingBytes >= maxOutstandingBytes) {
         return new Promise((resolve, reject) => ackWaiters.push({ resolve, reject }))
       }
       return undefined
@@ -194,30 +200,44 @@ export async function createStreamingSinkFixed({
   const release = () => {
     try { hasher.terminate?.() } catch (_error) {}
   }
+  const hashBytes = async (bytes) => {
+    const updateResult = hasher.update(bytes)
+    if (updateResult && typeof updateResult.then === 'function') await updateResult
+  }
+
+  const appendSlow = async (chunk) => {
+    let offset = 0
+    while (offset < chunk.length) {
+      if (bufferLength === capacity) {
+        // Hash per flushed block, not per chunk: one worker hop per tailBytes instead of per message.
+        await hashBytes(buffer.subarray(0, capacity - tailBytes))
+        await writer.write(buffer.slice(0, capacity - tailBytes))
+        buffer.copyWithin(0, capacity - tailBytes, capacity)
+        bufferLength = tailBytes
+      }
+      const take = Math.min(capacity - bufferLength, chunk.length - offset)
+      buffer.set(chunk.subarray(offset, offset + take), bufferLength)
+      bufferLength += take
+      offset += take
+    }
+  }
 
   return {
-    async append(bytes) {
+    append(bytes) {
       const chunk = toBytes(bytes)
-      const updateResult = hasher.update(chunk)
-      if (updateResult && typeof updateResult.then === 'function') await updateResult
-
-      let offset = 0
-      while (offset < chunk.length) {
-        if (bufferLength === capacity) {
-          await writer.write(buffer.slice(0, capacity - tailBytes))
-          buffer.copyWithin(0, capacity - tailBytes, capacity)
-          bufferLength = tailBytes
-        }
-        const take = Math.min(capacity - bufferLength, chunk.length - offset)
-        buffer.set(chunk.subarray(offset, offset + take), bufferLength)
-        bufferLength += take
-        offset += take
+      // Sync fast path when the chunk fits without flushing; avoids allocating a Promise per chunk.
+      if (bufferLength < capacity && bufferLength + chunk.length <= capacity) {
+        buffer.set(chunk, bufferLength)
+        bufferLength += chunk.length
+        return undefined
       }
+      return appendSlow(chunk)
     },
     bufferedTailSize() { return bufferLength },
     async finalize({ expectedSha1, expectedSize, receivedBytes }) {
       try {
         const normalizedExpectedSha1 = normalizeExpectedSha1(expectedSha1)
+        if (bufferLength > 0) await hashBytes(buffer.subarray(0, bufferLength))
         const computedSha1 = normalizedExpectedSha1 ? await hasher.digest('hex') : null
 
         if (receivedBytes !== expectedSize) {

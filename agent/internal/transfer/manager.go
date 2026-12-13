@@ -105,6 +105,9 @@ type Manager struct {
 	control       multilane.Endpoint
 	media         multilane.Endpoint
 	bulk          multilane.Endpoint
+	stripeHost    multilane.DirectStripeHost
+	wtHost        multilane.DirectWebTransportHost
+	stripes       stripePoolState
 	client        StorageBackend
 	gallery       GalleryBackend
 	mediaTransfer atomic.Bool
@@ -189,9 +192,24 @@ func (m *Manager) installChannels() {
 	if lifecycle, ok := m.channels.(multilane.CloseListenerChannelSet); ok {
 		lifecycle.AddOnClose(m.handleClose)
 	}
+	m.initStripeHost()
+	m.initWebTransportHost()
 }
 
 func (m *Manager) handleClose() {
+	m.stripes.mu.Lock()
+	active := m.stripes.activeTransfer
+	m.stripes.mu.Unlock()
+	if active != nil {
+		active.cancel()
+	}
+	if m.stripeHost != nil {
+		m.stripeHost.DeactivatePacer()
+		m.stripeHost.CloseAuxStripes()
+	}
+	if m.wtHost != nil {
+		m.wtHost.CloseWebTransport()
+	}
 	m.galleryMu.Lock()
 	if m.thumbnailFallback != nil {
 		m.thumbnailFallback.Stop()
@@ -220,19 +238,26 @@ func (m *Manager) HandleOpen() {
 // HandleMessage processes incoming DataChannel messages.
 func (m *Manager) HandleMessage(data []byte) {
 	var msg struct {
-		Type        string `json:"type"`
-		Path        string `json:"path"`
-		ID          string `json:"id"`
-		Quality     string `json:"quality"`
-		StartOffset int64  `json:"start_offset"`
-		Generation  int    `json:"generation"`
-		RequestID   string `json:"request_id"`
-		OperationID string `json:"operation_id"`
-		BatchID     string `json:"batch_id"`
-		PartIndex   int    `json:"part_index"`
-		Start       int    `json:"start"`
-		Count       int    `json:"count"`
-		OK          bool   `json:"ok"`
+		Type        string          `json:"type"`
+		Path        string          `json:"path"`
+		ID          string          `json:"id"`
+		Quality     string          `json:"quality"`
+		StartOffset int64           `json:"start_offset"`
+		Generation  int             `json:"generation"`
+		RequestID   string          `json:"request_id"`
+		OperationID string          `json:"operation_id"`
+		BatchID     string          `json:"batch_id"`
+		PartIndex   int             `json:"part_index"`
+		Start       int             `json:"start"`
+		Count       int             `json:"count"`
+		OK          bool            `json:"ok"`
+		StripedBulk bool            `json:"striped_bulk"`
+		MaxStripes  int             `json:"max_stripes"`
+		TS          float64         `json:"ts"`
+		RTTMs       float64         `json:"rtt_ms"`
+		StripeID    int             `json:"stripe_id"`
+		SDP         string          `json:"sdp"`
+		Candidate   json.RawMessage `json:"candidate"`
 	}
 	if err := json.Unmarshal(data, &msg); err != nil {
 		m.sendError("connection", "", "invalid message format")
@@ -240,6 +265,14 @@ func (m *Manager) HandleMessage(data []byte) {
 	}
 
 	switch msg.Type {
+	case "direct_caps":
+		m.handleDirectCaps(msg.StripedBulk, msg.MaxStripes, msg.TS)
+	case "direct_rtt":
+		m.handleDirectRTT(msg.RTTMs)
+	case "stripe_answer":
+		m.handleStripeAnswer(msg.StripeID, msg.SDP)
+	case "stripe_ice":
+		m.handleStripeICE(msg.StripeID, msg.Candidate)
 	case "list_request":
 		m.handleListRequest(msg.Path, msg.RequestID)
 	case "file_request":
@@ -367,19 +400,28 @@ func (m *Manager) streamAlbumDownload(ctx context.Context, backend AlbumDownload
 			return
 		}
 
-		partBytes, err := m.streamAlbumArchive(ctx, backend, archive.AssetIDs, currentOperation)
+		partBytes, partChunks, err := m.streamAlbumArchive(ctx, backend, archive.AssetIDs, currentOperation)
 		if err != nil {
 			m.sendBulkErrorIfActive(currentOperation, batch.requestID, "album archive transfer failed: "+err.Error())
 			return
 		}
 		totalBytes += partBytes
+		var totalChunksPtr *int64
+		var transport string
+		if partChunks >= 0 {
+			totalChunksPtr = &partChunks
+		} else if partChunks == bulkTransportWebTransport {
+			transport = "webtransport"
+		}
 		end, _ := json.Marshal(struct {
 			Type        string `json:"type"`
 			Scope       string `json:"scope"`
 			RequestID   string `json:"request_id"`
 			OperationID string `json:"operation_id"`
 			BytesSent   string `json:"bytes_sent"`
-		}{"chunk_end", "bulk", batch.requestID, operationIDString(currentOperation), strconv.FormatInt(partBytes, 10)})
+			TotalChunks *int64 `json:"total_chunks,omitempty"`
+			Transport   string `json:"transport,omitempty"`
+		}{"chunk_end", "bulk", batch.requestID, operationIDString(currentOperation), strconv.FormatInt(partBytes, 10), totalChunksPtr, transport})
 		if err := m.control.SendText(string(end)); err != nil {
 			return
 		}
@@ -418,31 +460,12 @@ func (m *Manager) streamAlbumDownload(ctx context.Context, backend AlbumDownload
 	_ = m.control.SendText(string(complete))
 }
 
-func (m *Manager) streamAlbumArchive(ctx context.Context, backend AlbumDownloadBackend, assetIDs []string, operationID uint64) (int64, error) {
-	pr, pw := io.Pipe()
-	defer pr.Close()
-	go func() {
-		_, err := backend.StreamAlbumArchive(ctx, assetIDs, pw)
-		_ = pw.CloseWithError(err)
-	}()
-	var totalBytes int64
-	buf := make([]byte, chunkSize)
-	for {
-		n, err := pr.Read(buf)
-		if n > 0 {
-			totalBytes += int64(n)
-			if sendErr := m.sendWithBackpressure(ctx, m.bulk, multilane.ClassBulk, encodeChunkFrame(operationID, 0, buf[:n])); sendErr != nil {
-				_ = pr.CloseWithError(sendErr)
-				return totalBytes, sendErr
-			}
-		}
-		if err != nil {
-			if err == io.EOF {
-				return totalBytes, nil
-			}
-			return totalBytes, err
-		}
-	}
+func (m *Manager) streamAlbumArchive(ctx context.Context, backend AlbumDownloadBackend, assetIDs []string, operationID uint64) (int64, int64, error) {
+	total, totalChunks, _, err := m.pumpBulk(ctx, operationID, func(w io.Writer) error {
+		_, err := backend.StreamAlbumArchive(ctx, assetIDs, w)
+		return err
+	})
+	return total, totalChunks, err
 }
 
 func albumArchiveName(albumName string, partIndex, partCount int, now time.Time) string {
@@ -1058,45 +1081,33 @@ func (m *Manager) handleAssetPreviewRequest(id string, quality string, generatio
 func (m *Manager) streamFile(filePath, requestID string, operationID uint64) {
 	defer m.releaseBulk(operationID)
 
-	pr, pw := io.Pipe()
-	defer pr.Close()
-
-	go func() {
-		_, err := m.client.GetFile(filePath, pw)
-		pw.CloseWithError(err)
-	}()
-
-	var totalBytes int64
-	var transferErr error
-	buf := make([]byte, chunkSize)
-	for {
-		n, err := pr.Read(buf)
-		if n > 0 {
-			totalBytes += int64(n)
-			if chunkErr := m.sendWithBackpressure(context.Background(), m.bulk, multilane.ClassBulk, encodeChunkFrame(operationID, 0, buf[:n])); chunkErr != nil {
-				return
-			}
+	totalBytes, totalChunks, sendFailed, err := m.pumpBulk(context.Background(), operationID, func(w io.Writer) error {
+		_, err := m.client.GetFile(filePath, w)
+		return err
+	})
+	if err != nil {
+		if !sendFailed {
+			m.sendBulkErrorIfActive(operationID, requestID, "transfer failed: "+err.Error())
 		}
-		if err != nil {
-			if err != io.EOF {
-				transferErr = err
-				m.sendBulkErrorIfActive(operationID, requestID, "transfer failed: "+err.Error())
-			}
-			break
-		}
-	}
-
-	if transferErr != nil {
 		return
 	}
 
+	var totalChunksPtr *int64
+	var transport string
+	if totalChunks >= 0 {
+		totalChunksPtr = &totalChunks
+	} else if totalChunks == bulkTransportWebTransport {
+		transport = "webtransport"
+	}
 	end := struct {
 		Type        string `json:"type"`
 		Scope       string `json:"scope"`
 		RequestID   string `json:"request_id,omitempty"`
 		OperationID string `json:"operation_id"`
 		BytesSent   string `json:"bytes_sent"`
-	}{Type: "chunk_end", Scope: "bulk", RequestID: requestID, OperationID: operationIDString(operationID), BytesSent: strconv.FormatInt(totalBytes, 10)}
+		TotalChunks *int64 `json:"total_chunks,omitempty"`
+		Transport   string `json:"transport,omitempty"`
+	}{Type: "chunk_end", Scope: "bulk", RequestID: requestID, OperationID: operationIDString(operationID), BytesSent: strconv.FormatInt(totalBytes, 10), TotalChunks: totalChunksPtr, Transport: transport}
 	endData, _ := json.Marshal(end)
 	if err := m.control.SendText(string(endData)); err != nil {
 		return
@@ -1111,50 +1122,38 @@ func (m *Manager) streamFile(filePath, requestID string, operationID uint64) {
 func (m *Manager) streamAsset(id string, quality string, requestID string, operationID uint64) {
 	defer m.releaseBulk(operationID)
 
-	pr, pw := io.Pipe()
-	defer pr.Close()
-
-	go func() {
+	totalBytes, totalChunks, sendFailed, err := m.pumpBulk(context.Background(), operationID, func(w io.Writer) error {
 		var err error
 		if quality == "thumbnail" {
-			_, err = m.gallery.GetThumbnail(context.Background(), id, pw)
+			_, err = m.gallery.GetThumbnail(context.Background(), id, w)
 		} else {
-			_, err = m.gallery.GetAsset(context.Background(), id, quality, pw)
+			_, err = m.gallery.GetAsset(context.Background(), id, quality, w)
 		}
-		pw.CloseWithError(err)
-	}()
-
-	var totalBytes int64
-	var transferErr error
-	buf := make([]byte, chunkSize)
-	for {
-		n, err := pr.Read(buf)
-		if n > 0 {
-			totalBytes += int64(n)
-			if chunkErr := m.sendWithBackpressure(context.Background(), m.bulk, multilane.ClassBulk, encodeChunkFrame(operationID, 0, buf[:n])); chunkErr != nil {
-				return
-			}
+		return err
+	})
+	if err != nil {
+		if !sendFailed {
+			m.sendBulkErrorIfActive(operationID, requestID, "transfer failed: "+err.Error())
 		}
-		if err != nil {
-			if err != io.EOF {
-				transferErr = err
-				m.sendBulkErrorIfActive(operationID, requestID, "transfer failed: "+err.Error())
-			}
-			break
-		}
-	}
-
-	if transferErr != nil {
 		return
 	}
 
+	var totalChunksPtr *int64
+	var transport string
+	if totalChunks >= 0 {
+		totalChunksPtr = &totalChunks
+	} else if totalChunks == bulkTransportWebTransport {
+		transport = "webtransport"
+	}
 	end := struct {
 		Type        string `json:"type"`
 		Scope       string `json:"scope"`
 		RequestID   string `json:"request_id,omitempty"`
 		OperationID string `json:"operation_id"`
 		BytesSent   string `json:"bytes_sent"`
-	}{Type: "chunk_end", Scope: "bulk", RequestID: requestID, OperationID: operationIDString(operationID), BytesSent: strconv.FormatInt(totalBytes, 10)}
+		TotalChunks *int64 `json:"total_chunks,omitempty"`
+		Transport   string `json:"transport,omitempty"`
+	}{Type: "chunk_end", Scope: "bulk", RequestID: requestID, OperationID: operationIDString(operationID), BytesSent: strconv.FormatInt(totalBytes, 10), TotalChunks: totalChunksPtr, Transport: transport}
 	endData, _ := json.Marshal(end)
 	if err := m.control.SendText(string(endData)); err != nil {
 		return

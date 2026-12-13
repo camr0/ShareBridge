@@ -268,6 +268,103 @@ func TestDirectEndpointRoutesAndValidatesTrafficClass(t *testing.T) {
 	}
 }
 
+func TestPeerHandshakeSucceedsWhenTransportHelloArrivesBeforeOtherLanesOpen(t *testing.T) {
+	p, err := New(nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.Close() })
+	if _, err := p.CreateOffer(); err != nil {
+		t.Fatal(err)
+	}
+	dc := &recordingDataChannel{}
+	p.endpoints[multilane.LaneControl].dc = dc
+
+	var opened atomic.Int32
+	var appMessages []string
+	var appMu sync.Mutex
+	p.SetOnOpen(func() {
+		opened.Add(1)
+		// Mirror daemon.wireDirectTransferSession -> transfer.NewManager installing
+		// the control message handler inside onOpen.
+		p.Endpoint(multilane.LaneControl).SetOnMessage(func(data []byte) {
+			appMu.Lock()
+			appMessages = append(appMessages, string(data))
+			appMu.Unlock()
+		})
+	})
+
+	// Control opens first and the browser sends transport_hello (and even a follow-up
+	// control message) before media and bulk DataChannels fire OnOpen.
+	p.laneOpened(multilane.LaneControl)
+	hello := []byte(`{"type":"transport_hello","version":2}`)
+	p.endpoints[multilane.LaneControl].deliver(hello)
+	// Mutating the caller's slice after deliver must not corrupt the queued copy.
+	hello[0] = 'X'
+	p.endpoints[multilane.LaneControl].deliver([]byte(`{"type":"list_request"}`))
+
+	if got := opened.Load(); got != 0 {
+		t.Fatalf("OnOpen before media/bulk open = %d, want 0", got)
+	}
+	if len(dc.text) != 0 {
+		t.Fatalf("control sends before all lanes open = %v, want empty", dc.text)
+	}
+
+	p.laneOpened(multilane.LaneMedia)
+	if got := opened.Load(); got != 0 {
+		t.Fatalf("OnOpen before bulk opens = %d, want 0", got)
+	}
+
+	// Opening the final lane installs the handshake responder, which flushes the
+	// buffered transport_hello, replies with transport_ready, invokes onOpen, and
+	// delivers the queued list_request to the newly installed application handler.
+	p.laneOpened(multilane.LaneBulk)
+
+	if got := opened.Load(); got != 1 {
+		t.Fatalf("OnOpen calls = %d, want 1", got)
+	}
+	if len(dc.text) != 1 || dc.text[0] != `{"type":"transport_ready","version":2}` {
+		t.Fatalf("control sends = %v, want transport_ready v2", dc.text)
+	}
+	appMu.Lock()
+	gotMsgs := append([]string(nil), appMessages...)
+	appMu.Unlock()
+	if len(gotMsgs) != 1 || gotMsgs[0] != `{"type":"list_request"}` {
+		t.Fatalf("application messages = %v, want [list_request]", gotMsgs)
+	}
+}
+
+func TestDirectEndpointQueuesBoundedFIFOAndSupportsReentrantSetOnMessage(t *testing.T) {
+	e := &directEndpoint{lane: multilane.LaneControl, dc: &recordingDataChannel{}}
+	for i := 0; i < maxPendingDirectMessages+10; i++ {
+		e.deliver([]byte{byte(i)})
+	}
+
+	var received []byte
+	var secondHandler []byte
+	e.SetOnMessage(func(data []byte) {
+		received = append(received, data[0])
+		if len(received) == 1 {
+			// Re-entrant handler replacement must not deadlock and must receive remaining queued messages in FIFO order.
+			e.SetOnMessage(func(next []byte) {
+				secondHandler = append(secondHandler, next[0])
+			})
+		}
+	})
+
+	if len(received) != 1 || received[0] != 0 {
+		t.Fatalf("first handler received = %v, want [0]", received)
+	}
+	if len(secondHandler) != maxPendingDirectMessages-1 {
+		t.Fatalf("second handler count = %d, want %d", len(secondHandler), maxPendingDirectMessages-1)
+	}
+	for i, b := range secondHandler {
+		if int(b) != i+1 {
+			t.Fatalf("second handler[%d] = %d, want %d", i, b, i+1)
+		}
+	}
+}
+
 type recordingDataChannel struct {
 	text   []string
 	binary [][]byte

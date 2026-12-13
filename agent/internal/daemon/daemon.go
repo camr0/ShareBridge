@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/pion/webrtc/v4"
 	"sharebridge/agent/internal/cloudwebdav"
 	"sharebridge/agent/internal/config"
+	"sharebridge/agent/internal/directwt"
 	"sharebridge/agent/internal/immich"
 	"sharebridge/agent/internal/multilane"
 	"sharebridge/agent/internal/peer"
@@ -244,6 +246,7 @@ type Daemon struct {
 	mu        sync.RWMutex
 
 	webServer          WebServer
+	wtServer           *directwt.Server
 	startTime          time.Time
 	signalingConnected bool // true once welcome received
 	hasTURN            bool
@@ -315,6 +318,22 @@ func (d *Daemon) Start(ctx context.Context) <-chan error {
 	}
 	log.Printf("connected to signaling server at %s", d.GetConfig().SignalingURL)
 
+	// Start Tier-1 direct WebTransport (HTTP/3 QUIC) server best-effort.
+	if os.Getenv("SB_DIRECT_WT") != "0" {
+		wtSrv, err := directwt.NewServer(directwt.ServerOptions{
+			IncludeLoopback: os.Getenv("SB_ICE_INCLUDE_LOOPBACK") == "1",
+		})
+		if err != nil {
+			log.Printf("warning: direct WebTransport server unavailable: %v", err)
+		} else {
+			d.mu.Lock()
+			d.wtServer = wtSrv
+			d.mu.Unlock()
+			peer.SetDefaultWebTransportServer(wtSrv)
+			log.Printf("direct WebTransport server listening on %v", wtSrv.URLs())
+		}
+	}
+
 	// Set up message handler before starting listener
 	d.signaling.SetOnMessage(d.handleSignalingMessage)
 
@@ -365,6 +384,18 @@ func (d *Daemon) Stop() error {
 
 	for _, session := range sessions {
 		d.closeSessionResources(session)
+	}
+
+	// Stop direct WebTransport server
+	d.mu.Lock()
+	wtSrv := d.wtServer
+	d.wtServer = nil
+	d.mu.Unlock()
+	if wtSrv != nil {
+		peer.ClearDefaultWebTransportServer(wtSrv)
+		if err := wtSrv.Close(); err != nil {
+			log.Printf("stop direct WebTransport server: %v", err)
+		}
 	}
 
 	// Stop web server

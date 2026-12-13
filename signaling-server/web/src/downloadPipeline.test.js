@@ -172,10 +172,11 @@ test('zero header size remains strict when completion omits an override', async 
 test('stalled transfers fail after 60 seconds without a new chunk', async () => {
   const timers = []
   let terminal = null
+  let clock = 1000
   const pipeline = await createDownloadPipeline({
     header: { name: 'movie.mp4', size: 8, mimeType: 'video/mp4', sha1: '' },
     sinkFactory: async () => ({ append() {}, finalize() {}, abort() {} }),
-    now: () => 1000,
+    now: () => clock,
     scheduleTimeout: (fn, ms) => {
       const timer = {
         ms,
@@ -199,10 +200,16 @@ test('stalled transfers fail after 60 seconds without a new chunk', async () => 
   })
 
   assert.equal(timers[0].ms, 60_000)
+  clock = 25_000
   await pipeline.append(new Uint8Array([1, 2, 3, 4]))
-  assert.equal(timers.length, 2)
+  // Active chunks must not churn setTimeout; re-arm lazily when the initial timer fires.
+  assert.equal(timers.length, 1)
+  clock = 61_000
   await timers[0].fire()
   assert.equal(terminal, null)
+  assert.equal(timers.length, 2)
+  assert.equal(timers[1].ms, 24_000)
+  clock = 85_000
   await timers[1].fire()
   assert.equal(terminal.code, 'timeout')
 })
@@ -210,6 +217,7 @@ test('stalled transfers fail after 60 seconds without a new chunk', async () => 
 test('slow append cannot re-arm the timeout or emit downloading after timeout failure', async () => {
   const timers = []
   const states = []
+  let clock = 1000
   let resolveAppend = null
   const appendPromiseSignal = new Promise((resolve) => {
     resolveAppend = resolve
@@ -222,7 +230,7 @@ test('slow append cannot re-arm the timeout or emit downloading after timeout fa
       finalize() {},
       abort() {},
     }),
-    now: () => 1000,
+    now: () => clock,
     scheduleTimeout: (fn, ms) => {
       const timer = {
         ms,
@@ -246,14 +254,14 @@ test('slow append cannot re-arm the timeout or emit downloading after timeout fa
   })
 
   const appendPromise = pipeline.append(new Uint8Array([1, 2, 3, 4]))
-  assert.equal(timers.length, 2)
-  assert.equal(timers[0].active, false)
+  assert.equal(timers.length, 1)
 
-  await timers[1].fire()
+  clock = 61_000
+  await timers[0].fire()
   resolveAppend()
   await appendPromise
 
-  assert.equal(timers.length, 2)
+  assert.equal(timers.length, 1)
   assert.deepEqual(states.map((state) => state.phase), ['downloading'])
 })
 

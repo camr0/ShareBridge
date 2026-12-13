@@ -1,8 +1,17 @@
 // signaling-server/web/src/app.test.js
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import vm from 'node:vm'
-import { encodeChunkEnvelope, encodeThumbnailEnvelope } from './binaryEnvelope.js'
+import {
+  decodeBulkAck,
+  encodeChunkEnvelope,
+  encodeIndexedChunkEnvelope,
+  encodeThumbnailEnvelope,
+} from './binaryEnvelope.js'
+import { createDirectWebTransportClient } from './directWebTransport.js'
+import { createDownloadPipeline } from './downloadPipeline.js'
+import { createBlobSink } from './downloadSinks.js'
 import {
   installSessionMessageHandler,
   publishGlobalActions,
@@ -867,6 +876,54 @@ test('applyFinalDownloadState maps checksum-backed success to intact', () => {
   assert.equal(fileItem.querySelector('.file-hash').textContent, 'SHA-1: abc123')
 })
 
+test('updateDownloadUI throttles mid-transfer progress paints but always paints first, final, and verifying', async (t) => {
+  const realDateNow = Date.now
+  let fakeNow = 1000
+  Date.now = () => fakeNow
+  t.after(() => { Date.now = realDateNow })
+
+  let paints = 0
+  const fill = { style: {} }
+  Object.defineProperty(fill.style, 'width', {
+    get() { return this._w },
+    set(v) { paints += 1; this._w = v },
+  })
+  const progressText = { textContent: '' }
+  const statusEl = { textContent: '', className: '' }
+  const item = {
+    querySelector(sel) {
+      if (sel === '.file-progress-fill') return fill
+      if (sel === '.file-progress-text') return progressText
+      if (sel === '.file-status') return statusEl
+      throw new Error('unexpected selector: ' + sel)
+    },
+  }
+  await withMinimalDocument(async () => {
+    globalThis.document.querySelector = () => item
+    __test.setCurrentFile(null)
+    const file = { name: 'big.bin', size: 1000 }
+
+    __test.updateDownloadUI(file, { phase: 'downloading', receivedBytes: 100, receivedChunkCount: 1 })
+    assert.equal(paints, 1) // chunk 1 always paints
+
+    fakeNow = 1100
+    __test.updateDownloadUI(file, { phase: 'downloading', receivedBytes: 200, receivedChunkCount: 2 })
+    assert.equal(paints, 1) // suppressed within 250 ms
+
+    fakeNow = 1260
+    __test.updateDownloadUI(file, { phase: 'downloading', receivedBytes: 500, receivedChunkCount: 3 })
+    assert.equal(paints, 2) // painted after interval
+
+    fakeNow = 1300
+    __test.updateDownloadUI(file, { phase: 'downloading', receivedBytes: 1000, receivedChunkCount: 4 })
+    assert.equal(paints, 3) // final byte always paints even within interval
+    assert.equal(fill.style.width, '100%')
+
+    __test.updateDownloadUI(file, { phase: 'verifying', receivedBytes: 1000, receivedChunkCount: 4 })
+    assert.equal(statusEl.textContent, '… verifying') // verifying always paints
+  })
+})
+
 test('handleTransferClosure fails an active download before chunk_end', async () => {
   await withMinimalDocument(async () => {
     let failed = false
@@ -900,6 +957,63 @@ test('handleTransferMessage appends typed file chunk payload only', async () => 
   assert.deepEqual(appended, [[1, 2, 3]])
   __test.setActiveDownload(null)
   __test.setCurrentFile(null)
+})
+
+test('bulk sync fast path preserves strict ordering across async flushes and chunk_end', async () => {
+  await withMinimalDocument(async () => {
+    const order = []
+    let releaseFlush = null
+    let resolveComplete = null
+    const completed = new Promise((resolve) => { resolveComplete = resolve })
+    const endpoint = () => ({ readyState: 'open', onmessage: null, send() {}, close() {} })
+    const channels = { readyState: 'open', control: endpoint(), media: endpoint(), bulk: endpoint(), close() {} }
+
+    __test.setTransferSession({ channels, mode: 'direct' })
+    __test.attachTransferChannel({
+      channel: channels, mode: 'direct',
+      updateStatus() {}, hideSection() {}, showSection() {}, requestFileList() {},
+      applyConnectionBadge() {}, onClose() {}, isGalleryMode: () => false,
+    })
+    __test.setCurrentFile({ name: 'ordered.bin', size: 3, binary_envelope: true, operationId: '77', requestId: 'bulk-1' })
+    __test.setActiveDownload({
+      append(bytes) {
+        const value = bytes[0]
+        if (value === 2) {
+          return new Promise((resolve) => {
+            releaseFlush = () => { order.push(value); resolve() }
+          })
+        }
+        order.push(value)
+        return undefined
+      },
+      async complete({ expectedSize }) {
+        order.push(`complete:${expectedSize}`)
+        resolveComplete()
+      },
+    })
+
+    // Chunk 1 takes the synchronous fast path.
+    channels.bulk.onmessage({ data: encodeChunkEnvelope('77', 0, new Uint8Array([1])).buffer })
+    assert.deepEqual(order, [1])
+
+    // Chunk 2 suspends on an async flush; chunk 3 and chunk_end arrive behind it.
+    channels.bulk.onmessage({ data: encodeChunkEnvelope('77', 0, new Uint8Array([2])).buffer })
+    channels.bulk.onmessage({ data: encodeChunkEnvelope('77', 0, new Uint8Array([3])).buffer })
+    channels.control.onmessage({ data: JSON.stringify({
+      type: 'chunk_end', operation_id: '77', request_id: 'bulk-1', bytes_sent: '3',
+    }) })
+
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(order, [1]) // neither chunk 3 nor complete may overtake chunk 2
+
+    releaseFlush()
+    await completed
+    assert.deepEqual(order, [1, 2, 3, 'complete:3'])
+
+    __test.setActiveDownload(null)
+    __test.setCurrentFile(null)
+    __test.setTransferSession({ channels: null, mode: null })
+  })
 })
 
 test('bulk lane rejects a legacy short 0x10 frame', async () => {
@@ -2883,5 +2997,604 @@ test('transfer closure cleanup executes once even if several required lanes repo
     await Promise.all([__test.handleTransferClosure(), __test.handleTransferClosure(), __test.handleTransferClosure()])
     assert.equal(failures, 1)
     __test.setActiveDownload(null)
+  })
+})
+
+
+test('direct multi-PC indexed bulk download reassembles out-of-order chunks across stripes, waits for total_chunks, and sends bulk acks', async () => {
+  await withMinimalDocument(async () => {
+    const channels = fakeLaneSet()
+    channels.bulk.sendBinary = function (bytes) { this.sent.push(bytes) }
+    const auxPCs = []
+    const createPeerConnection = (cfg) => {
+      const pc = {
+        config: cfg,
+        connectionState: 'new',
+        onicecandidate: null,
+        ondatachannel: null,
+        onconnectionstatechange: null,
+        addedCandidates: [],
+        closed: false,
+        async setRemoteDescription(desc) { this.remoteDescription = desc },
+        async addIceCandidate(c) { this.addedCandidates.push(c) },
+        async createAnswer() { return { type: 'answer', sdp: 'v=0\r\nstripe-answer' } },
+        async setLocalDescription(desc) { this.localDescription = desc },
+        close() { this.closed = true; this.connectionState = 'closed' },
+      }
+      auxPCs.push(pc)
+      return pc
+    }
+
+    const appended = []
+    let completedSize = null
+    const completed = deferred()
+
+    __test.setTransferSession({ channels, mode: 'direct' })
+    __test.attachTransferChannel({
+      channel: channels,
+      mode: 'direct',
+      iceServers: [{ urls: ['stun:stun.example:3478'] }],
+      createPeerConnection,
+      updateStatus() {}, hideSection() {}, showSection() {}, requestFileList() {},
+      applyConnectionBadge() {}, onClose() {}, isGalleryMode: () => false,
+    })
+
+    // Opening direct transfer channel announces direct_caps
+    const caps = JSON.parse(channels.control.sent[0])
+    assert.equal(caps.type, 'direct_caps')
+    assert.equal(caps.striped_bulk, true)
+    assert.equal(caps.max_stripes, 4)
+
+    // Negotiate direct_caps_ack + auxiliary stripe 1
+    channels.control.onmessage({ data: JSON.stringify({ type: 'direct_caps_ack', ts: caps.ts }) })
+    channels.control.onmessage({ data: JSON.stringify({ type: 'stripe_offer', stripe_id: 1, sdp: 'v=0\r\nstripe-offer' }) })
+    await new Promise((resolve) => setImmediate(resolve))
+    await new Promise((resolve) => setImmediate(resolve))
+
+    const sentControlMsgs = channels.control.sent.map((raw) => JSON.parse(raw))
+    assert.ok(sentControlMsgs.some((m) => m.type === 'direct_rtt' && m.rtt_ms >= 1))
+    assert.ok(sentControlMsgs.some((m) => m.type === 'stripe_answer' && m.stripe_id === 1))
+    assert.equal(auxPCs.length, 1)
+
+    const auxDc = {
+      readyState: 'open',
+      binaryType: 'blob',
+      sent: [],
+      send(bytes) { this.sent.push(bytes) },
+      close() { this.readyState = 'closed' },
+    }
+    auxPCs[0].ondatachannel({ channel: auxDc })
+    assert.equal(__test.getTransferSession().directStripeManager.getOpenStripeCount(), 2)
+
+    // Prepare active download operation (9 chunks total to also trigger chunk-interval ack at 8)
+    const totalChunks = 10
+    const chunkSize = 4
+    const totalBytes = totalChunks * chunkSize
+    __test.setCurrentFile({ name: 'striped.bin', size: totalBytes, binary_envelope: true, operationId: '2001', requestId: 'bulk-1' })
+    __test.setActiveDownload({
+      append(bytes) {
+        appended.push([...bytes])
+      },
+      async complete({ expectedSize }) {
+        completedSize = expectedSize
+        completed.resolve()
+      },
+    })
+
+    const makeChunk = (idx) => encodeIndexedChunkEnvelope('2001', 0, idx, new Uint8Array([idx, idx + 1, idx + 2, idx + 3])).buffer
+
+    // Send chunks out of order across primary bulk and aux stripe, including a hedged duplicate of chunk 2
+    auxDc.onmessage({ data: makeChunk(2) })
+    channels.bulk.onmessage({ data: makeChunk(0) }) // sync fast path delivers 0
+    assert.deepEqual(appended, [[0, 1, 2, 3]])
+    auxDc.onmessage({ data: makeChunk(2) }) // duplicate hedged chunk ignored
+    auxDc.onmessage({ data: makeChunk(4) })
+    channels.bulk.onmessage({ data: makeChunk(1) }) // drains 1 and 2
+    assert.deepEqual(appended, [[0, 1, 2, 3], [1, 2, 3, 4], [2, 3, 4, 5]])
+
+    for (let idx = 3; idx < totalChunks - 1; idx += 1) {
+      if (idx === 4) continue
+      const target = idx % 2 === 0 ? channels.bulk : auxDc
+      target.onmessage({ data: makeChunk(idx) })
+    }
+
+    // Send chunk_end with total_chunks BEFORE the final tail chunk (index 9) arrives
+    channels.control.onmessage({
+      data: JSON.stringify({
+        type: 'chunk_end',
+        operation_id: '2001',
+        request_id: 'bulk-1',
+        bytes_sent: String(totalBytes),
+        total_chunks: totalChunks,
+      }),
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(completedSize, null) // waiting for chunk 9
+
+    // Deliver late tail chunk 9 on auxiliary stripe -> triggers completion
+    auxDc.onmessage({ data: makeChunk(9) })
+    await completed.promise
+
+    assert.equal(completedSize, totalBytes)
+    assert.equal(appended.length, totalChunks)
+    for (let i = 0; i < totalChunks; i += 1) {
+      assert.deepEqual(appended[i], [i, i + 1, i + 2, i + 3])
+    }
+
+    // Verify 0x13 bulk ack frames were sent across bulk channels
+    const acks = [...channels.bulk.sent, ...auxDc.sent].map((raw) => decodeBulkAck(raw))
+    assert.ok(acks.length >= 1)
+    assert.equal(acks.at(-1).operationId, '2001')
+    assert.equal(acks.at(-1).nextIndex, totalChunks)
+    assert.equal(acks.at(-1).uniqueBytes, totalBytes)
+
+    // Closing session cleans up aux PCs
+    channels.onclose()
+    assert.equal(auxPCs[0].closed, true)
+    assert.equal(__test.getTransferSession().directStripeManager, null)
+
+    __test.setActiveDownload(null)
+    __test.setCurrentFile(null)
+    __test.setTransferSession({ channels: null, mode: null })
+  })
+})
+
+test('disconnect aborts pending total_chunks reorder wait and relay mode does not start direct striping', async () => {
+  await withMinimalDocument(async () => {
+    // 1. Relay mode leaves directStripeManager null and sends no direct_caps
+    const relayChannels = fakeLaneSet()
+    __test.setTransferSession({ channels: relayChannels, mode: 'relay' })
+    __test.attachTransferChannel({
+      channel: relayChannels,
+      mode: 'relay',
+      updateStatus() {}, hideSection() {}, showSection() {}, requestFileList() {},
+      applyConnectionBadge() {}, onClose() {}, isGalleryMode: () => false,
+    })
+    assert.equal(__test.getTransferSession().directStripeManager, null)
+    assert.equal(relayChannels.control.sent.length, 0)
+
+    // 2. Direct mode disconnect while awaiting total_chunks aborts reorder buffer cleanly
+    const directChannels = fakeLaneSet()
+    let disconnected = false
+    __test.setTransferSession({ channels: directChannels, mode: 'direct' })
+    __test.attachTransferChannel({
+      channel: directChannels,
+      mode: 'direct',
+      updateStatus() {}, hideSection() {}, showSection() {}, requestFileList() {},
+      applyConnectionBadge() {}, onClose: __test.handleTransferClosure, isGalleryMode: () => false,
+    })
+    __test.setCurrentFile({ name: 'aborted.bin', size: 8, binary_envelope: true, operationId: '2002', requestId: 'bulk-2' })
+    __test.setActiveDownload({
+      append() {},
+      async complete() { throw new Error('should not complete after disconnect') },
+      async failForDisconnect() { disconnected = true },
+    })
+
+    directChannels.bulk.onmessage({
+      data: encodeIndexedChunkEnvelope('2002', 0, 0, new Uint8Array([1, 2, 3, 4])).buffer,
+    })
+    directChannels.control.onmessage({
+      data: JSON.stringify({
+        type: 'chunk_end',
+        operation_id: '2002',
+        request_id: 'bulk-2',
+        bytes_sent: '8',
+        total_chunks: 2,
+      }),
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+
+    await __test.handleTransferClosure()
+    assert.equal(disconnected, true)
+    assert.equal(__test.getTransferSession().directStripeManager, null)
+
+    __test.setActiveDownload(null)
+    __test.setCurrentFile(null)
+    __test.setTransferSession({ channels: null, mode: null })
+  })
+})
+
+function makeWTStreamControl() {
+  const queue = []
+  let waiter = null
+  let closed = false
+  let error = null
+  return {
+    push(value) {
+      if (closed) return
+      if (waiter) {
+        const w = waiter
+        waiter = null
+        w.resolve({ value, done: false })
+        return
+      }
+      queue.push(value)
+    },
+    end() {
+      if (closed) return
+      closed = true
+      if (waiter) {
+        const w = waiter
+        waiter = null
+        w.resolve({ value: undefined, done: true })
+      }
+    },
+    fail(err) {
+      error = err
+      if (waiter) {
+        const w = waiter
+        waiter = null
+        w.reject(err)
+      }
+    },
+    getReader() {
+      return {
+        read() {
+          if (queue.length > 0) return Promise.resolve({ value: queue.shift(), done: false })
+          if (error) {
+            const e = error
+            error = null
+            return Promise.reject(e)
+          }
+          if (closed) return Promise.resolve({ value: undefined, done: true })
+          return new Promise((resolve, reject) => { waiter = { resolve, reject } })
+        },
+        cancel() {
+          closed = true
+          if (waiter) {
+            const w = waiter
+            waiter = null
+            w.resolve({ value: undefined, done: true })
+          }
+          return Promise.resolve()
+        },
+        releaseLock() {},
+      }
+    },
+  }
+}
+
+function makeWTHeader(opId) {
+  const out = new Uint8Array(10)
+  out[0] = 0x14
+  out[1] = 0x01
+  new DataView(out.buffer).setBigUint64(2, BigInt(opId), false)
+  return out
+}
+
+function createFakeWTHarness() {
+  let wtInstance = null
+  class FakeWT {
+    constructor(url, options) {
+      this.url = url
+      this.options = options
+      this.closedCalls = 0
+      this._ready = deferred()
+      this._closed = deferred()
+      this.ready = this._ready.promise
+      this.closed = this._closed.promise
+      this.incomingUnidirectionalStreams = makeWTStreamControl()
+      this.authToken = null
+      wtInstance = this
+    }
+    async createUnidirectionalStream() {
+      return {
+        getWriter: () => ({
+          write: async (bytes) => { this.authToken = new Uint8Array(bytes) },
+          close: async () => {},
+          abort: async () => {},
+          releaseLock() {},
+        }),
+      }
+    }
+    close() {
+      this.closedCalls += 1
+      this._closed.resolve()
+      this.incomingUnidirectionalStreams.end()
+    }
+  }
+  const offer = {
+    urls: ['https://192.168.1.44:4433/sb'],
+    cert_sha256: Buffer.alloc(32, 0x33).toString('base64'),
+    token: '5a'.repeat(32),
+  }
+  return {
+    offer,
+    getInstance: () => wtInstance,
+    createWebTransportClient: (args) => createDirectWebTransportClient({ ...args, WebTransportCtor: FakeWT }),
+  }
+}
+
+function createSha1TestPipelineFactory(onTerminal) {
+  return async ({ header, onStateChange, onTerminalState }) => {
+    const saved = []
+    return createDownloadPipeline({
+      header,
+      sinkFactory: () => createBlobSink({
+        fileName: header.name,
+        mimeType: header.mimeType,
+        subtleDigest: async (alg, buf) => {
+          const digest = createHash('sha1').update(new Uint8Array(buf)).digest()
+          return digest.buffer.slice(digest.byteOffset, digest.byteOffset + digest.byteLength)
+        },
+        triggerBrowserSave: (blob, fileName) => { saved.push({ blob, fileName }) },
+      }),
+      onStateChange,
+      onTerminalState: (result) => {
+        onTerminalState(result)
+        onTerminal(result, saved)
+      },
+    })
+  }
+}
+
+test('direct WebTransport bulk download produces SHA-1 intact when WT stream finishes before AND after chunk_end, and handles early chunks before file_header', async () => {
+  await withMinimalDocument(async () => {
+    const channels = fakeLaneSet()
+    const wt = createFakeWTHarness()
+    let terminalResult = null
+    let terminalDone = deferred()
+
+    __test.setDownloadTestDependencies({
+      getSupport: async () => ({ mode: 'blob', warning: null }),
+      createPipeline: createSha1TestPipelineFactory((result) => {
+        terminalResult = result
+        terminalDone.resolve()
+      }),
+    })
+
+    __test.setTransferSession({ channels, mode: 'direct' })
+    __test.attachTransferChannel({
+      channel: channels,
+      mode: 'direct',
+      createWebTransportClient: wt.createWebTransportClient,
+      updateStatus() {}, hideSection() {}, showSection() {}, requestFileList() {},
+      applyConnectionBadge() {}, onClose() {}, isGalleryMode: () => false,
+    })
+
+    const caps = JSON.parse(channels.control.sent[0])
+    channels.control.onmessage({
+      data: JSON.stringify({ type: 'direct_caps_ack', ts: caps.ts, webtransport: wt.offer }),
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    wt.getInstance()._ready.resolve()
+    await new Promise((resolve) => setImmediate(resolve))
+    await new Promise((resolve) => setImmediate(resolve))
+
+    channels.control.onmessage({ data: JSON.stringify({ type: 'wt_ready' }) })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(__test.getTransferSession().directStripeManager.isWebTransportReady(), true)
+
+    // Case 1: WT stream finishes BEFORE chunk_end arrives
+    {
+      const payload1 = Buffer.from('hello over direct webtransport quic stream 1!')
+      const sha1 = createHash('sha1').update(payload1).digest('hex')
+      __test.requestFile('wt-before.bin')
+      const req = JSON.parse(channels.control.sent.at(-1))
+
+      channels.control.onmessage({
+        data: JSON.stringify({
+          type: 'file_header',
+          name: 'wt-before.bin',
+          size: payload1.byteLength,
+          sha1,
+          operation_id: '3001',
+          request_id: req.request_id,
+        }),
+      })
+      await new Promise((resolve) => setImmediate(resolve))
+
+      const stream = makeWTStreamControl()
+      const first = new Uint8Array(10 + 12)
+      first.set(makeWTHeader('3001'), 0)
+      first.set(payload1.subarray(0, 12), 10)
+      stream.push(first)
+      stream.push(new Uint8Array(payload1.subarray(12)))
+      stream.end()
+      wt.getInstance().incomingUnidirectionalStreams.push(stream)
+      await new Promise((resolve) => setImmediate(resolve))
+      await new Promise((resolve) => setImmediate(resolve))
+
+      channels.control.onmessage({
+        data: JSON.stringify({
+          type: 'chunk_end',
+          operation_id: '3001',
+          request_id: req.request_id,
+          bytes_sent: String(payload1.byteLength),
+          transport: 'webtransport',
+        }),
+      })
+      await terminalDone.promise
+      assert.equal(terminalResult.ok, true)
+      assert.equal(terminalResult.code, 'intact')
+      assert.equal(terminalResult.computedSha1, sha1)
+    }
+
+    // Case 2: chunk_end arrives BEFORE WT stream finishes
+    {
+      terminalResult = null
+      terminalDone = deferred()
+      const payload2 = Buffer.from('second file arriving after chunk_end over webtransport!')
+      const sha1 = createHash('sha1').update(payload2).digest('hex')
+      __test.requestFile('wt-after.bin')
+      const req = JSON.parse(channels.control.sent.at(-1))
+
+      channels.control.onmessage({
+        data: JSON.stringify({
+          type: 'file_header',
+          name: 'wt-after.bin',
+          size: payload2.byteLength,
+          sha1,
+          operation_id: '3002',
+          request_id: req.request_id,
+        }),
+      })
+      await new Promise((resolve) => setImmediate(resolve))
+
+      const stream = makeWTStreamControl()
+      stream.push(makeWTHeader('3002'))
+      stream.push(new Uint8Array(payload2.subarray(0, 20)))
+      wt.getInstance().incomingUnidirectionalStreams.push(stream)
+      await new Promise((resolve) => setImmediate(resolve))
+
+      channels.control.onmessage({
+        data: JSON.stringify({
+          type: 'chunk_end',
+          operation_id: '3002',
+          request_id: req.request_id,
+          bytes_sent: String(payload2.byteLength),
+          transport: 'webtransport',
+        }),
+      })
+      await new Promise((resolve) => setImmediate(resolve))
+      assert.equal(terminalResult, null) // still waiting for WT stream EOF
+
+      stream.push(new Uint8Array(payload2.subarray(20)))
+      stream.end()
+      await terminalDone.promise
+      assert.equal(terminalResult.ok, true)
+      assert.equal(terminalResult.code, 'intact')
+      assert.equal(terminalResult.computedSha1, sha1)
+    }
+
+    // Case 3: WT stream chunks arrive BEFORE file_header (early buffering + drain)
+    {
+      terminalResult = null
+      terminalDone = deferred()
+      const payload3 = Buffer.from('early webtransport chunks buffered before file_header arrives!')
+      const sha1 = createHash('sha1').update(payload3).digest('hex')
+      __test.requestFile('wt-early.bin')
+      const req = JSON.parse(channels.control.sent.at(-1))
+
+      const stream = makeWTStreamControl()
+      stream.push(makeWTHeader('3003'))
+      stream.push(new Uint8Array(payload3.subarray(0, 25)))
+      wt.getInstance().incomingUnidirectionalStreams.push(stream)
+      await new Promise((resolve) => setImmediate(resolve))
+      await new Promise((resolve) => setImmediate(resolve))
+
+      // Now file_header arrives after first WT chunk
+      channels.control.onmessage({
+        data: JSON.stringify({
+          type: 'file_header',
+          name: 'wt-early.bin',
+          size: payload3.byteLength,
+          sha1,
+          operation_id: '3003',
+          request_id: req.request_id,
+        }),
+      })
+      await new Promise((resolve) => setImmediate(resolve))
+
+      stream.push(new Uint8Array(payload3.subarray(25)))
+      stream.end()
+      await new Promise((resolve) => setImmediate(resolve))
+
+      channels.control.onmessage({
+        data: JSON.stringify({
+          type: 'chunk_end',
+          operation_id: '3003',
+          request_id: req.request_id,
+          bytes_sent: String(payload3.byteLength),
+          transport: 'webtransport',
+        }),
+      })
+      await terminalDone.promise
+      assert.equal(terminalResult.ok, true)
+      assert.equal(terminalResult.code, 'intact')
+      assert.equal(terminalResult.computedSha1, sha1)
+    }
+
+    channels.onclose()
+    assert.equal(wt.getInstance().closedCalls, 1)
+    __test.setDownloadTestDependencies()
+    __test.setTransferSession({ channels: null, mode: null })
+  })
+})
+
+test('WebTransport stream error and disconnect abort waiting chunk_end cleanly', async () => {
+  await withMinimalDocument(async () => {
+    const channels = fakeLaneSet()
+    const wt = createFakeWTHarness()
+    let failedCode = null
+    let disconnected = false
+    const failDone = deferred()
+
+    __test.setTransferSession({ channels, mode: 'direct' })
+    __test.attachTransferChannel({
+      channel: channels,
+      mode: 'direct',
+      createWebTransportClient: wt.createWebTransportClient,
+      updateStatus() {}, hideSection() {}, showSection() {}, requestFileList() {},
+      applyConnectionBadge() {}, onClose: __test.handleTransferClosure, isGalleryMode: () => false,
+    })
+
+    const caps = JSON.parse(channels.control.sent[0])
+    channels.control.onmessage({
+      data: JSON.stringify({ type: 'direct_caps_ack', ts: caps.ts, webtransport: wt.offer }),
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    wt.getInstance()._ready.resolve()
+    await new Promise((resolve) => setImmediate(resolve))
+    await new Promise((resolve) => setImmediate(resolve))
+
+    // 1. Mid-stream WT error while chunk_end is waiting fails active download cleanly
+    __test.setCurrentFile({ name: 'err.bin', size: 16, operationId: '3010', requestId: 'bulk-10' })
+    __test.setActiveDownload({
+      append() {},
+      async complete() { throw new Error('must not complete on WT stream error') },
+      async fail(code) {
+        failedCode = code
+        failDone.resolve()
+      },
+    })
+
+    const errStream = makeWTStreamControl()
+    errStream.push(makeWTHeader('3010'))
+    errStream.push(new Uint8Array([1, 2, 3, 4]))
+    wt.getInstance().incomingUnidirectionalStreams.push(errStream)
+    await new Promise((resolve) => setImmediate(resolve))
+
+    channels.control.onmessage({
+      data: JSON.stringify({
+        type: 'chunk_end',
+        operation_id: '3010',
+        request_id: 'bulk-10',
+        bytes_sent: '16',
+        transport: 'webtransport',
+      }),
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+
+    errStream.fail(new Error('QUIC reset'))
+    await failDone.promise
+    assert.equal(failedCode, 'transfer-error')
+
+    // 2. Disconnect while waiting for WT stream EOF aborts cleanly and closes WT client
+    __test.setCurrentFile({ name: 'disc.bin', size: 16, operationId: '3011', requestId: 'bulk-11' })
+    __test.setActiveDownload({
+      append() {},
+      async complete() { throw new Error('must not complete after disconnect') },
+      async failForDisconnect() { disconnected = true },
+    })
+
+    channels.control.onmessage({
+      data: JSON.stringify({
+        type: 'chunk_end',
+        operation_id: '3011',
+        request_id: 'bulk-11',
+        bytes_sent: '16',
+        transport: 'webtransport',
+      }),
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+
+    await __test.handleTransferClosure()
+    assert.equal(disconnected, true)
+    assert.equal(wt.getInstance().closedCalls, 1)
+
+    __test.setActiveDownload(null)
+    __test.setCurrentFile(null)
+    __test.setTransferSession({ channels: null, mode: null })
   })
 })
