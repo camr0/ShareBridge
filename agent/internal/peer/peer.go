@@ -31,6 +31,7 @@ type Peer struct {
 	iceServers []webrtc.ICEServer
 	relayOnly  bool
 	pacer      *UDPPacer
+	opts       NewOptions
 
 	mu                  sync.Mutex
 	opened              map[multilane.Lane]bool
@@ -60,21 +61,29 @@ var (
 // New creates a PeerConnection with the given ICE servers.
 // If relayOnly is true, forces ICETransportPolicyRelay to hide the agent's IP.
 func New(iceServers []webrtc.ICEServer, relayOnly bool) (*Peer, error) {
+	return NewWithOptions(iceServers, relayOnly, NewOptions{})
+}
+
+// NewWithOptions creates a PeerConnection with optional test/benchmark hooks.
+func NewWithOptions(iceServers []webrtc.ICEServer, relayOnly bool, opts NewOptions) (*Peer, error) {
 	config := webrtc.Configuration{ICEServers: iceServers}
 	if relayOnly {
 		config.ICETransportPolicy = webrtc.ICETransportPolicyRelay
 	}
 
 	var pacer *UDPPacer
-	if os.Getenv("SB_PACER") != "0" {
+	if !opts.DisablePacer && os.Getenv("SB_PACER") != "0" {
 		pacer = NewUDPPacer(PacerConfig{HighRTTMaxMbps: float64(sctpEnvUint(os.Getenv, "SB_PACER_HIGH_RTT_MBPS"))})
 	}
 
-	pc, err := newPeerConnection(config, pacer)
+	pc, err := newPeerConnectionWithOptions(config, pacer, opts)
 	if err != nil {
 		return nil, fmt.Errorf("new peer connection: %w", err)
 	}
-	wtSrv := defaultWebTransportServer.Load()
+	wtSrv := opts.WebTransportServer
+	if wtSrv == nil {
+		wtSrv = defaultWebTransportServer.Load()
+	}
 	if relayOnly || os.Getenv("SB_DIRECT_WT") == "0" {
 		wtSrv = nil
 	}
@@ -85,6 +94,7 @@ func New(iceServers []webrtc.ICEServer, relayOnly bool) (*Peer, error) {
 		iceServers: append([]webrtc.ICEServer(nil), iceServers...),
 		relayOnly:  relayOnly,
 		pacer:      pacer,
+		opts:       opts,
 		opened:     make(map[multilane.Lane]bool, len(requiredLanes)),
 		wtServer:   wtSrv,
 	}
@@ -205,9 +215,9 @@ func applySCTPTuning(se *webrtc.SettingEngine, getenv func(string) string) []str
 // without risking spurious timeouts.
 const defaultSCTPRTOMin = 350 * time.Millisecond
 
-// newPeerConnection builds a PeerConnection with configured SCTP
+// newPeerConnectionWithOptions builds a PeerConnection with configured SCTP
 // tuning, ICE interface filtering, and optional adaptive UDP pacing.
-func newPeerConnection(config webrtc.Configuration, pacer *UDPPacer) (*webrtc.PeerConnection, error) {
+func newPeerConnectionWithOptions(config webrtc.Configuration, pacer *UDPPacer, opts NewOptions) (*webrtc.PeerConnection, error) {
 	se := webrtc.SettingEngine{}
 	if os.Getenv("SB_SCTP_RTO_MIN_MS") != "0" {
 		se.SetSCTPRTOMin(defaultSCTPRTOMin)
@@ -218,7 +228,7 @@ func newPeerConnection(config webrtc.Configuration, pacer *UDPPacer) (*webrtc.Pe
 			log.Printf("peer: enabling custom SCTP tuning: %v", applied)
 		})
 	}
-	if os.Getenv("SB_ICE_INCLUDE_LOOPBACK") == "1" {
+	if opts.IncludeLoopback || os.Getenv("SB_ICE_INCLUDE_LOOPBACK") == "1" {
 		se.SetIncludeLoopbackCandidate(true)
 	} else {
 		se.SetInterfaceFilter(shouldKeepICEInterface)
