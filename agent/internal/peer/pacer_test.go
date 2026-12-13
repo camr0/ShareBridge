@@ -18,17 +18,23 @@ func TestUDPPacerUnlimitedOnLANAndAdaptsOnWAN(t *testing.T) {
 
 	// WAN (70ms RTT) starts at MinMbps and tracks delivery rate smoothly.
 	p.Activate(70 * time.Millisecond)
-	require.InDelta(t, 12.0, p.CurrentMbps(), 0.01)
+	require.InDelta(t, 24.0, p.CurrentMbps(), 0.01)
 
-	// Simulate steady 200 Mbps delivery (25 MB/s = 2.5 MB per 100ms).
+	// Simulate steady 200 Mbps payload delivery (25 MB/s = 2.5 MB per 100ms),
+	// which corresponds to ~234 Mbps wire (200 * 1.17).
 	base := time.Now()
-	for i := 1; i <= 6; i++ {
+	for i := 1; i <= 7; i++ {
 		p.OnAck(int64(i)*2500000, base.Add(time.Duration(i)*100*time.Millisecond))
 	}
-	// In steady state, pacing rate should be near steadyGain (1.12x) * 200 Mbps (~224 Mbps, or probe ~254 Mbps).
+	// In steady state, wire pacing rate stays within the BBR 0.85x..1.15x cycle around 234 Mbps (~199..269 Mbps).
 	mbps := p.CurrentMbps()
-	require.GreaterOrEqual(t, mbps, 210.0)
-	require.LessOrEqual(t, mbps, 265.0)
+	require.GreaterOrEqual(t, mbps, 195.0)
+	require.LessOrEqual(t, mbps, 275.0)
+
+	// A transient 700ms ack pause (e.g. single stripe drop or browser GC) must NOT
+	// erase the bottleneck bandwidth filter and collapse all stripes.
+	p.OnAck(7*2500000+200000, base.Add(1400*time.Millisecond))
+	require.GreaterOrEqual(t, p.CurrentMbps(), 195.0)
 
 	// Small packets (<200B) never block even when active.
 	start := time.Now()

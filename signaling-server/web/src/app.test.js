@@ -3043,7 +3043,7 @@ test('direct multi-PC indexed bulk download reassembles out-of-order chunks acro
     const caps = JSON.parse(channels.control.sent[0])
     assert.equal(caps.type, 'direct_caps')
     assert.equal(caps.striped_bulk, true)
-    assert.equal(caps.max_stripes, 4)
+    assert.equal(caps.max_stripes, 5)
 
     // Negotiate direct_caps_ack + auxiliary stripe 1
     channels.control.onmessage({ data: JSON.stringify({ type: 'direct_caps_ack', ts: caps.ts }) })

@@ -212,6 +212,9 @@ func (p *Peer) createAuxStripe(
 	onStripeClose func(stripeID int),
 ) {
 	se := webrtc.SettingEngine{}
+	if os.Getenv("SB_SCTP_RTO_MIN_MS") != "0" {
+		se.SetSCTPRTOMin(defaultSCTPRTOMin)
+	}
 	applySCTPTuning(&se, os.Getenv)
 	if ca := adaptiveCAStep(rtt, os.Getenv); ca > 0 {
 		se.SetSCTPCwndCAStep(ca)

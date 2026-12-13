@@ -10,7 +10,7 @@ export function createDirectStripeManager({
   controlChannel,
   primaryBulkChannel,
   iceServers = [],
-  maxStripes = 4,
+  maxStripes = 5,
   onBulkMessage,
   onWTStreamChunk,
   onWTStreamEnd,

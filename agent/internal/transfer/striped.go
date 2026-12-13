@@ -21,11 +21,14 @@ const (
 	indexedChunkEnvelopeSize    = 22 // kind(1) + ver(1) + opID(8) + gen(4) + chunkIdx(8)
 	bulkAckFrameSize            = 26 // kind(1) + ver(1) + opID(8) + nextIdx(8) + uniqueBytes(8)
 
-	defaultMaxDirectStripes   = 4
+	defaultMaxDirectStripes   = 5
+	lowRTTMaxAuxStripes       = 3 // keep 4 total stripes (primary + 3 aux) when RTT < 30ms
+	highRTTThreshold          = 30 * time.Millisecond
 	stripeReorderWindow       = 32 * 1024 * 1024 // 32 MiB bounded reorder window
 	minStripeHighWater        = 64 * 1024        // 64 KiB floor so slow/shallow links never over-buffer
+	initialStripeHighWater    = 512 * 1024       // 512 KiB initial send-queue cap before rate is measured
 	singleStripeHighWater     = 2 * 1024 * 1024  // 2 MiB max for N=1
-	multiStripeHighWater      = 512 * 1024       // 512 KiB max per stripe for N>=2 (~2 MiB total for N=4)
+	multiStripeHighWater      = 768 * 1024       // 768 KiB max per stripe for N>=2 (~3 MiB across 4 fast stripes)
 	bulkTransportWebTransport = int64(-2)        // sentinel totalChunks signaling direct WebTransport
 	wtWriteBufferSize         = 256 * 1024       // 256 KiB copy/write buffer for WT bulk streams
 )
@@ -220,6 +223,9 @@ func (m *Manager) handleDirectRTT(rttMs float64) {
 	}
 	m.stripes.rtt = rtt
 	auxCount := m.stripes.maxStripes - 1
+	if rtt < highRTTThreshold && auxCount > lowRTTMaxAuxStripes {
+		auxCount = lowRTTMaxAuxStripes
+	}
 	m.stripes.mu.Unlock()
 
 	if auxCount <= 0 {
@@ -312,11 +318,12 @@ type stripedTransfer struct {
 	ctx         context.Context
 	cancel      context.CancelFunc
 
-	workCh     chan int64
-	hedgeCh    chan hedgeItem
-	ackWakeCh  chan struct{}
-	doneCh     chan struct{}
-	doneOnce   sync.Once
+	workCh    chan int64
+	hedgeCh   chan hedgeItem
+	ackWakeCh chan struct{}
+	auxWakeCh chan struct{}
+	doneCh    chan struct{}
+	doneOnce  sync.Once
 
 	ackedIdx         atomic.Int64
 	ackedBytes       atomic.Int64
@@ -325,6 +332,7 @@ type stripedTransfer struct {
 	lastFrontierNano atomic.Int64
 	estRateBps       atomic.Int64 // observed delivery rate (bytes/sec), 0 until first window
 	openCount        atomic.Int32
+	auxOpenCount     atomic.Int32
 	primaryClosed    atomic.Bool
 
 	rateMu       sync.Mutex
@@ -422,8 +430,28 @@ func (t *stripedTransfer) updateRateEstimate(uniqueBytes int64, now time.Time) {
 	}
 }
 
+func (t *stripedTransfer) wakeAuxWaiters() {
+	select {
+	case t.auxWakeCh <- struct{}{}:
+	default:
+	}
+}
+
+// primaryYieldsBulk reports whether stripe 0 (primary PC, created before RTT is
+// known and therefore running stock cwndCAStep=0) should yield bulk work to the
+// faster RTT-tuned auxiliary stripes on high-RTT WANs. Keeping stripe 0 out of
+// bulk prevents it from head-of-line blocking the 32 MiB reorder window and
+// keeps control/ACK latency uncongested, while still falling back immediately
+// if auxiliary stripes drop below 2.
+func (t *stripedTransfer) primaryYieldsBulk() bool {
+	return t.rtt >= highRTTThreshold && t.auxOpenCount.Load() >= 2
+}
+
 func (t *stripedTransfer) highWaterBytes() uint64 {
 	n := t.openCount.Load()
+	if t.primaryYieldsBulk() {
+		n = t.auxOpenCount.Load()
+	}
 	if n < 1 {
 		n = 1
 	}
@@ -432,12 +460,18 @@ func (t *stripedTransfer) highWaterBytes() uint64 {
 		maxHW = singleStripeHighWater
 	}
 	rate := t.estRateBps.Load()
-	if rate <= 0 || t.rtt < 10*time.Millisecond {
+	if t.rtt < 10*time.Millisecond {
 		return maxHW
 	}
+	if rate <= 0 {
+		if n == 1 {
+			return singleStripeHighWater
+		}
+		return initialStripeHighWater
+	}
 	// Size per-stripe send buffer to ~2.5x BDP/N (clamped to [64 KiB, maxHW]) so
-	// high-BDP WANs immediately unlock full 512 KiB/stripe while constrained/policed
-	// low-BDP links stay tight instead of queuing 2 MiB into a 64 KiB buffer.
+	// high-BDP WANs unlock up to 768 KiB/stripe while constrained/policed
+	// low-BDP links stay tight instead of over-queuing into shallow buffers.
 	bdpBytes := float64(rate) * t.rtt.Seconds()
 	hw := uint64((bdpBytes * 2.5) / float64(n))
 	if hw < minStripeHighWater {
@@ -480,6 +514,10 @@ func (t *stripedTransfer) addStripe(stripe multilane.BulkStripe) {
 	}
 	t.started[id] = true
 	t.openCount.Add(1)
+	if id > 0 {
+		t.auxOpenCount.Add(1)
+		t.wakeAuxWaiters()
+	}
 	t.wg.Add(1)
 	t.workerMu.Unlock()
 
@@ -487,13 +525,17 @@ func (t *stripedTransfer) addStripe(stripe multilane.BulkStripe) {
 }
 
 func (t *stripedTransfer) runStripeWorker(stripe multilane.BulkStripe) {
+	stripeID := stripe.StripeID()
 	defer func() {
 		t.openCount.Add(-1)
-		t.noteStripeClosed(stripe.StripeID())
+		if stripeID > 0 {
+			t.auxOpenCount.Add(-1)
+			t.wakeAuxWaiters()
+		}
+		t.noteStripeClosed(stripeID)
 		t.wg.Done()
 	}()
 
-	stripeID := stripe.StripeID()
 	lowCh := make(chan struct{}, 1)
 	stripe.SetBufferedAmountLowThreshold(multiStripeHighWater)
 	stripe.OnBufferedAmountLow(func() {
@@ -510,6 +552,21 @@ func (t *stripedTransfer) runStripeWorker(stripe multilane.BulkStripe) {
 		case <-t.ctx.Done():
 			return
 		default:
+		}
+
+		// On high-RTT WANs, once >=2 fast RTT-tuned aux stripes are open, let
+		// stripe 0 stay idle for bulk so its stock cwndCAStep=0 association
+		// never HoL-blocks the reorder window or delays reverse bulk ACKs.
+		if stripeID == 0 && t.primaryYieldsBulk() {
+			select {
+			case <-t.doneCh:
+				return
+			case <-t.ctx.Done():
+				return
+			case <-t.auxWakeCh:
+			case <-time.After(50 * time.Millisecond):
+			}
+			continue
 		}
 
 		// Wait for send-buffer headroom on THIS stripe BEFORE pulling a chunk,
@@ -713,6 +770,7 @@ func (m *Manager) pumpBulkStriped(ctx context.Context, operationID uint64, produ
 		workCh:      make(chan int64, 8),
 		hedgeCh:     make(chan hedgeItem, 128),
 		ackWakeCh:   make(chan struct{}, 1),
+		auxWakeCh:   make(chan struct{}, 1),
 		doneCh:      make(chan struct{}),
 		inflight:    make(map[int64][]byte),
 		chunkOwner:  make(map[int64]int),

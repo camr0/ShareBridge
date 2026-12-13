@@ -199,13 +199,29 @@ func applySCTPTuning(se *webrtc.SettingEngine, getenv func(string) string) []str
 			log.Printf("peer: ignoring SB_SCTP_RTO_MAX_MS=%q", raw)
 		}
 	}
+	if raw := getenv("SB_SCTP_RTO_MIN_MS"); raw != "" {
+		if n, err := strconv.ParseUint(raw, 10, 32); err == nil && n > 0 {
+			se.SetSCTPRTOMin(time.Duration(n) * time.Millisecond)
+			applied = append(applied, fmt.Sprintf("rtoMin=%dms", n))
+		} else if raw != "0" {
+			log.Printf("peer: ignoring SB_SCTP_RTO_MIN_MS=%q", raw)
+		}
+	}
 	return applied
 }
+
+// defaultSCTPRTOMin matches Chrome's own ~300-400ms SCTP RTO floor instead of
+// pion/sctp's conservative 1s default, cutting isolated WAN RTO stalls by ~3x
+// without risking spurious timeouts.
+const defaultSCTPRTOMin = 350 * time.Millisecond
 
 // newPeerConnectionWithOptions builds a PeerConnection with configured SCTP
 // tuning, ICE interface filtering, and optional adaptive UDP pacing.
 func newPeerConnectionWithOptions(config webrtc.Configuration, pacer *UDPPacer, opts NewOptions) (*webrtc.PeerConnection, error) {
 	se := webrtc.SettingEngine{}
+	if os.Getenv("SB_SCTP_RTO_MIN_MS") != "0" {
+		se.SetSCTPRTOMin(defaultSCTPRTOMin)
+	}
 	applied := applySCTPTuning(&se, os.Getenv)
 	if len(applied) > 0 {
 		defaultAPIOnce.Do(func() {

@@ -22,13 +22,13 @@ import (
 )
 
 type mockBulkStripe struct {
-	id      int
-	mu      sync.Mutex
-	open    bool
-	onMsg   func([]byte)
-	onSend  func(stripeID int, frame []byte) error
-	lowFn   func()
-	bufAmt  uint64
+	id     int
+	mu     sync.Mutex
+	open   bool
+	onMsg  func([]byte)
+	onSend func(stripeID int, frame []byte) error
+	lowFn  func()
+	bufAmt uint64
 }
 
 func (s *mockBulkStripe) StripeID() int { return s.id }
@@ -96,26 +96,26 @@ func (e *stripeTestEndpoint) SendText(s string) error {
 	e.mu.Unlock()
 	return nil
 }
-func (e *stripeTestEndpoint) SendBinary([]byte) error                                  { return nil }
-func (e *stripeTestEndpoint) SendBinaryClass(multilane.TrafficClass, []byte) error     { return nil }
-func (e *stripeTestEndpoint) BufferedAmount() uint64                                   { return 0 }
-func (e *stripeTestEndpoint) SetOnMessage(fn func([]byte))                             { e.mu.Lock(); e.onMsg = fn; e.mu.Unlock() }
+func (e *stripeTestEndpoint) SendBinary([]byte) error                              { return nil }
+func (e *stripeTestEndpoint) SendBinaryClass(multilane.TrafficClass, []byte) error { return nil }
+func (e *stripeTestEndpoint) BufferedAmount() uint64                               { return 0 }
+func (e *stripeTestEndpoint) SetOnMessage(fn func([]byte))                         { e.mu.Lock(); e.onMsg = fn; e.mu.Unlock() }
 
 type mockStripeChannelSet struct {
 	control *stripeTestEndpoint
 	media   *stripeTestEndpoint
 	bulk    *stripeTestEndpoint
 
-	mu              sync.Mutex
-	primary         *mockBulkStripe
-	aux             []*mockBulkStripe
-	openAuxCount    int
-	pacerActivated  atomic.Int32
-	pacerAcks       atomic.Int64
-	pacerDeact      atomic.Int32
-	onStripeOpen    func(multilane.BulkStripe)
-	onStripeClose   func(int)
-	closeListeners  []func()
+	mu             sync.Mutex
+	primary        *mockBulkStripe
+	aux            []*mockBulkStripe
+	openAuxCount   int
+	pacerActivated atomic.Int32
+	pacerAcks      atomic.Int64
+	pacerDeact     atomic.Int32
+	onStripeOpen   func(multilane.BulkStripe)
+	onStripeClose  func(int)
+	closeListeners []func()
 }
 
 func (c *mockStripeChannelSet) Endpoint(lane multilane.Lane) multilane.Endpoint {
@@ -618,4 +618,22 @@ func TestDirectWebTransportFallbackToStripedOnOpenError(t *testing.T) {
 	}
 	controlEp.mu.Unlock()
 	require.True(t, foundEnd)
+}
+
+func TestPrimaryBulkFallbackByRTTAndAvailableStripes(t *testing.T) {
+	tr := &stripedTransfer{rtt: highRTTThreshold}
+	tr.auxOpenCount.Store(2)
+	tr.openCount.Store(3)
+	require.True(t, tr.primaryYieldsBulk())
+	require.EqualValues(t, initialStripeHighWater, tr.highWaterBytes())
+	tr.estRateBps.Store(100_000_000)
+	require.EqualValues(t, multiStripeHighWater, tr.highWaterBytes())
+	tr.rtt -= time.Millisecond
+	require.False(t, tr.primaryYieldsBulk())
+	tr.rtt = highRTTThreshold
+	tr.auxOpenCount.Store(1)
+	require.False(t, tr.primaryYieldsBulk())
+	tr.auxOpenCount.Store(0)
+	tr.openCount.Store(1)
+	require.EqualValues(t, singleStripeHighWater, tr.highWaterBytes())
 }

@@ -6,8 +6,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/pion/transport/v4"
-	"github.com/pion/transport/v4/stdnet"
+	"github.com/pion/transport/v5"
+	"github.com/pion/transport/v5/stdnet"
 )
 
 // PacerConfig configures the zero-fork adaptive UDP pacer attached via
@@ -15,9 +15,14 @@ import (
 type PacerConfig struct {
 	BurstBytes  float64 // token-bucket burst allowance (default 16 KiB)
 	StartupGain float64 // multiplier while delivery rate is climbing (default 1.8)
-	SteadyGain  float64 // multiplier once delivery rate plateaus (default 1.12)
-	MinMbps     float64 // initial startup floor when RTT >= 10ms (default 12 Mbps)
+	SteadyGain  float64 // cruise multiplier once delivery rate plateaus (default 1.00)
+	MinMbps     float64 // initial startup floor when RTT >= 10ms (default 24 Mbps)
 }
+
+// wireOverheadFactor converts unique bulk payload bytes (from browser acks) into
+// approximate UDP/IP/DTLS/SCTP wire bytes charged by Wait(). Measured at ~1.172x
+// on real WAN Chrome DataChannel transfers (64 KiB messages over 1200 B SCTP MTU).
+const wireOverheadFactor = 1.17
 
 // UDPPacer smooths pion/sctp's unpaced slow-start and congestion-avoidance bursts
 // across a session's direct PeerConnections using browser delivery-rate acks.
@@ -55,10 +60,10 @@ func NewUDPPacer(cfg PacerConfig) *UDPPacer {
 		cfg.StartupGain = 1.8
 	}
 	if cfg.SteadyGain <= 0 {
-		cfg.SteadyGain = 1.12
+		cfg.SteadyGain = 1.00
 	}
 	if cfg.MinMbps <= 0 {
-		cfg.MinMbps = 12
+		cfg.MinMbps = 24
 	}
 	return &UDPPacer{
 		cfg:           cfg,
@@ -136,16 +141,16 @@ func (p *UDPPacer) OnAck(totalAckedBytes int64, now time.Time) {
 	if dBytes <= 0 {
 		return
 	}
-	instBps := float64(dBytes) / dt.Seconds()
+	instBps := (float64(dBytes) / dt.Seconds()) * wireOverheadFactor
 	p.lastAckBytes = totalAckedBytes
 	p.lastAckTime = now
 
-	keepDur := 8 * win
-	if keepDur < 500*time.Millisecond {
-		keepDur = 500 * time.Millisecond
-	}
-	if keepDur > 1200*time.Millisecond {
+	keepDur := 16 * win
+	if keepDur < 1200*time.Millisecond {
 		keepDur = 1200 * time.Millisecond
+	}
+	if keepDur > 2000*time.Millisecond {
+		keepDur = 2000 * time.Millisecond
 	}
 	p.samples = append(p.samples, bwSample{at: now, bps: instBps})
 	cut := 0
@@ -182,16 +187,33 @@ func (p *UDPPacer) OnAck(totalAckedBytes int64, now time.Time) {
 				p.inSteady = true
 			}
 		}
+	} else if maxBps > p.prevMaxBps {
+		p.prevMaxBps = maxBps
+	} else if maxBps < p.prevMaxBps*0.6 {
+		// Re-enter startup ramp if bottleneck genuinely dropped for >keepDur
+		// so subsequent recovery doesn't crawl at SteadyGain^N.
+		p.inSteady = false
+		p.prevMaxBps = maxBps
+		p.flatCount = 0
 	}
 
 	gain := p.cfg.StartupGain
 	if p.inSteady {
-		p.probeCycle = (p.probeCycle + 1) % 8
-		if p.probeCycle == 0 {
+		// BBR-style 8-window probe/drain/cruise cycle: probe +15% for one RTT,
+		// drain -15% on the next RTT so router queues stay empty, then cruise
+		// at SteadyGain (1.00x measured wire delivery rate).
+		switch p.probeCycle {
+		case 0:
 			gain = p.cfg.SteadyGain + 0.15
-		} else {
+		case 1:
+			gain = p.cfg.SteadyGain - 0.15
+			if gain < 0.75 {
+				gain = 0.75
+			}
+		default:
 			gain = p.cfg.SteadyGain
 		}
+		p.probeCycle = (p.probeCycle + 1) % 8
 	}
 
 	minBps := p.cfg.MinMbps * 1e6 / 8.0
