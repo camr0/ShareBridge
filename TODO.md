@@ -1,42 +1,62 @@
 # ShareBridge TODO
 
-## Agent container and authentication
+[V1 is the release target](docs/V2-STATUS.md). The transport results below apply to `feat/direct-relay-parity`. Check the branch before assuming a feature has shipped.
 
-- Add a stable unauthenticated agent health endpoint and container health check.
-- Handle `SIGTERM` so container stops complete graceful daemon shutdown.
-- Pin the runtime container base image instead of using a moving `alpine:latest` tag.
-- Run the agent as a non-root user and migrate the persistent data directory ownership safely.
-- Replace the API-key/manual dashboard authentication flow with authenticated ShareBridge server login. Passwordless local UI remains allowed until that design is implemented.
+## Direct downloads
 
-## Signaling server delivery
+The [December OVH tests](docs/superpowers/spikes/2026-12-13-ovh-direct-relay.md) measured verified WebRTC downloads at 273 Mbps versus 231 Mbps through Relay at 12 ms, and 203 versus 223 Mbps at 71 ms. The longer path used a manually chosen pacing ceiling. Direct WebTransport has only been measured on loopback.
 
-- Add a private GHCR build workflow for the signaling server, following the agent image pattern.
+### Explore where Direct WebTransport works
 
-## Direct transport (v1 WebRTC + Direct WebTransport)
+The [agent](agent/internal/directwt/server.go) currently advertises IPv4 interface addresses. The [browser](signaling-server/web/src/directWebTransport.js) tries those URLs after WebRTC connects. Keep WebRTC usable while probing and retain encrypted Relay when the share allows it.
 
-- Implemented: Fixed unreachable relay fallback (`RELAY_PENDING_WAIT_WINDOW` default 7 s → 45 s), fixed the agent 3-lane WebRTC handshake race (buffered early control messages in `directEndpoint`), added virtual-interface ICE candidate filtering (`SB_ICE_FILTER=0` opt-out), landed browser receive `E1–E6` + sender coalescing `E1`/`E3`, implemented zero-fork adaptive UDP pacing (`SettingEngine.SetNet`) + RTT-gated `cwndCAStep` + up to four active WebRTC bulk stripes (on long paths a fifth connection carries control traffic) with 32 MiB bounded reorder buffer and frontier tail-hedging, and implemented Tier-1 Direct WebTransport (`quic-go` HTTP/3 + `serverCertificateHashes` + per-session token auth) for LAN/open-NAT fast path with automatic WebRTC fallback.
-- `SB_PACER_HIGH_RTT_MBPS` optionally sets a per-session UDP pacing ceiling for WebRTC bulk transfers at measured RTT ≥30 ms. Use an integer Mbps value based on the sustained upload rate of that path. The first six measurement windows start with a floor of one third of the ceiling. Unset or zero keeps adaptive pacing alone. This does not limit aggregate traffic, WebTransport, Relay, or low-RTT WebRTC.
-- Real-network validation remaining: repeat striped WebRTC with disk writes, test Direct WebTransport LAN/open-NAT (including Chrome LNA prompt and Safari/Firefox interop), `GOGC=400 GOMEMLIMIT=256MiB`, and `GOMAXPROCS` on real WAN/OVH hardware with real StreamSaver disk writes.
-- Using `pion/webrtc` v4.2.30 with a 350 ms minimum SCTP RTO (`SB_SCTP_RTO_MIN_MS=0` restores the library default). Follow up: evaluate Worker-transferred `RTCDataChannel` if 4-vCPU field runs still show main-thread contention, and delete `agent/forks/_bbr` and the pion fork remnants.
-- Fix bug 2 from `docs/superpowers/spikes/2026-09-15-v1-transport-bugs.md`: one agent connection per API key is accepted silently.
+- [ ] Test the existing path on a real LAN and a publicly reachable IPv4 host. Confirm which transport carried the file, measure time to first byte and verified throughput, and compare CPU use with WebRTC.
+- [ ] Test Chrome's local network permission prompt, including denial, and check Safari and Firefox interoperability. Verify that blocked UDP, unreachable URLs and unsupported browsers leave WebRTC downloads working.
+- [ ] Explore public IPv6 end to end, including listener binding, address selection, certificate generation, URL formatting and firewall behavior.
+- [ ] Test whether agent-side STUN on the QUIC listener's UDP socket can yield a usable public endpoint. Compare the discovered mapping with an actual browser connection from a different network. Record failures under restrictive NAT, CGNAT and mapping expiry.
+- [ ] Evaluate explicit port forwarding and optional PCP, NAT-PMP or UPnP mappings. Include lease renewal, cleanup and user control. Keep automatic router configuration optional.
+- [ ] Compare connection success rates and added startup time across these cases before changing defaults. Preserve certificate pinning and per-session authentication.
 
-## Refactor
+### Improve WebRTC and validate the full download path
 
-- Cut code size, targeting a large reduction: split `agent/internal/daemon/daemon.go` (1,650 lines) and `agent/internal/transfer/manager.go` (1,633 lines), and break up `signaling-server/web/src/app.js` (2,642 lines). Needs a real read first; the half-the-lines target is unverified.
-- Remove dead weight: `agent/cmd/benchdirect` once the investigation ends (about 1.3k non-test lines, keep the results docs), the `agent/run_*.sh` scripts and `*_results.jsonl` files, and the duplicate `signaling-server/web/sw.js` vs `web/src/sw.js` (516 lines each).
-- Review the vendored `hash-wasm` (2,672 lines) for a smaller alternative.
+- [ ] Estimate the sustainable pacing ceiling automatically on long paths. Compare against uncapped operation and a manually tuned ceiling across fast, slow, lossy and shallow-queue links. Check startup time, stalls, RTT under load and verified completion time.
+- [ ] Repeat the OVH comparison with independent verification of files saved via StreamSaver. Include concurrent users and constrained clients. Measure agent CPU and memory with and without the container GC settings, and evaluate `GOMAXPROCS` separately.
+- [ ] Profile browser main-thread work on a four-vCPU client. If it still limits throughput, test moving `RTCDataChannel` to a Worker.
+
+### Current implementation and tuning
+
+- WebRTC uses up to four active bulk stripes with a 32 MiB reorder window and retries for stalled chunks. At RTT ≥30 ms the primary yields bulk work to two or more available auxiliary connections. The branch also includes sender coalescing, browser receive optimizations, early control-message buffering and a 45 s relay pending window.
+- `SB_PACER_HIGH_RTT_MBPS` sets an optional per-session WebRTC UDP ceiling at RTT ≥30 ms. Set it in whole Mbps. The first six measurement windows use a floor of one third of that ceiling, subject to the configured minimum and ceiling. Unset or zero keeps adaptive pacing alone. The 252 Mbps OVH value was specific to that route.
+- Pion WebRTC v4.2.30 uses a 350 ms minimum SCTP retransmission timeout here. `SB_SCTP_RTO_MIN_MS=0` restores the library default. For comparisons, `SB_PACER=0`, `SB_DIRECT_WT=0` and `SB_ICE_FILTER=0` disable pacing, Direct WebTransport and ICE interface filtering respectively.
 
 ## Correctness and verification
 
-- Formally model the concurrency-heavy parts (TLA+ or Lean) and check them against the Go code: session/relay lifecycle and pending-wait timing, agent reconnect and ownership, lane scheduler backpressure, download-limit/quota accounting, and revocation drain. Start with TLA+/TLC on the relay session state machine, which has already produced real timing bugs (see `docs/superpowers/spikes/2026-09-15-v1-transport-bugs.md`).
-
-## Website
-
-- Reuse the revised [three-lane transport diagram](docs/diagrams/multilane-transport.html) on the ShareBridge website when documenting direct and relay media/download concurrency.
+- [ ] Resolve [silent replacement of an agent using the same API key](docs/superpowers/spikes/2026-09-15-v1-transport-bugs.md). Define expected reconnect behavior and test how both agents and active shares are notified.
+- [ ] Start with a TLA+ model of relay preparation, timeout, direct success, fallback and cleanup. Use TLC to check event orderings, then turn counterexamples into Go regression tests.
+- [ ] Extend formal checks to reconnect and ownership, lane backpressure, stripe failure and reordering, download quotas and revocation drain. Evaluate Lean where proofs would add value.
 
 ## Transfer roadmap
 
-- Completed: Immich `Download All` implements Immich's ordered `/api/download/info` and `/api/download/archive` ZIP flow and streams each ZIP through the serial bulk lane. A successful multi-part album batch counts as one ShareBridge download.
-- Add a serial browser download-job queue so user requests made during an active download wait in order instead of being rejected.
-- Design parallel bulk downloads later using transfer IDs and a higher bulk concurrency limit.
-- Revisit WebTransport as a relay adapter behind the three-lane API once its browser and deployment ecosystem is mature enough; retain WebRTC for direct peer-to-peer sessions.
+- [ ] Queue browser download requests in order while the bulk lane is busy. Preserve the existing Immich Download All behavior, which streams ordered ZIP parts serially and counts a successful batch as one download.
+- [ ] Design parallel file downloads using per-transfer IDs and a higher bulk concurrency limit. Current striping accelerates a single file.
+- [ ] Evaluate WebTransport between the browser and the relay as a separate experiment behind the three-lane API. Measure it against the current encrypted WebSocket relay.
+
+## Agent container and authentication
+
+- [ ] Add a stable unauthenticated agent health endpoint and container health check.
+- [ ] Handle `SIGTERM` for graceful daemon shutdown.
+- [ ] Pin the runtime image currently using `alpine:latest`.
+- [ ] Run the agent as a non-root user and safely migrate persistent data ownership.
+- [ ] Replace the API-key/manual dashboard flow with authenticated ShareBridge server login. Keep passwordless local UI available until then.
+
+## Delivery and website
+
+- [ ] Add a private GHCR build workflow for the signaling server following the agent image pattern.
+- [ ] Reuse the [three-lane transport diagram](docs/diagrams/multilane-transport.html) when documenting media and download concurrency on the website.
+
+## Refactor and cleanup
+
+- [ ] Review responsibilities in [daemon.go](agent/internal/daemon/daemon.go), [manager.go](agent/internal/transfer/manager.go) and [app.js](signaling-server/web/src/app.js). Split them along tested boundaries and assess how much duplication can be removed before setting a line-count target.
+- [ ] Audit `agent/forks/_bbr` and other Pion fork remnants for removal. Once transport investigations finish, archive reproducible results and retire unused `benchdirect` code, `agent/run_*.sh` scripts and `*_results.jsonl` files.
+- [ ] Consolidate the identical `signaling-server/web/sw.js` and `web/src/sw.js` files while preserving their deployment paths.
+- [ ] Review smaller alternatives to vendored `hash-wasm` and compare hashing speed and integrity checks.
