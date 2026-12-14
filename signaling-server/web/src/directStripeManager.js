@@ -18,6 +18,7 @@ export function createDirectStripeManager({
   createPeerConnection = (cfg) => new RTCPeerConnection(cfg),
   createWebTransportClient = createDirectWebTransportClient,
   now = defaultNow,
+  waitForIceGathering = false,
 } = {}) {
   const stripes = new Map() // stripeId -> { id, pc, dc, remoteDescSet, pendingCandidates, active }
   const openAuxChannels = new Set()
@@ -165,10 +166,24 @@ export function createDirectStripeManager({
         await pc.setLocalDescription(answer)
         if (closed || !stripe.active) return
 
+        if (waitForIceGathering && pc.iceGatheringState !== 'complete') {
+          await new Promise((resolve) => {
+            const done = () => {
+              if (pc.iceGatheringState === 'complete') {
+                pc.removeEventListener?.('icegatheringstatechange', done)
+                resolve()
+              }
+            }
+            pc.addEventListener?.('icegatheringstatechange', done)
+            setTimeout(resolve, 3000)
+          })
+          if (closed || !stripe.active) return
+        }
+
         sendControl({
           type: 'stripe_answer',
           stripe_id: stripeId,
-          sdp: answer.sdp,
+          sdp: (waitForIceGathering && pc.localDescription?.sdp) ? pc.localDescription.sdp : answer.sdp,
         })
       } catch {
         // Auxiliary stripe negotiation failure never fails the primary connection.
