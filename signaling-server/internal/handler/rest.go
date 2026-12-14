@@ -1,92 +1,88 @@
 package handler
 
 import (
+	"context"
 	"net/http"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/pocketbase/pocketbase/core"
 	"sharebridge/server/internal/hub"
 )
 
-// ServeFile returns a handler that serves a single static file.
-func ServeFile(path string) func(*core.RequestEvent) error {
-	return func(requestEvent *core.RequestEvent) error {
-		http.ServeFile(requestEvent.Response, requestEvent.Request, path)
-		return nil
-	}
+func jsonErr(e *core.RequestEvent, status int, msg string) error {
+	return e.JSON(status, map[string]string{"error": msg})
 }
 
-// ServeFileNoCache returns a handler that serves a single static file with
-// cache disabled. Use this for HTML shells and live source assets so browsers
-// pick up fresh deploys immediately.
+func sendWSError(ctx context.Context, h *hub.Hub, conn *websocket.Conn, msg string) {
+	h.SendDirect(ctx, conn, map[string]string{"type": "error", "message": msg})
+}
+
+func closeWSError(ctx context.Context, h *hub.Hub, conn *websocket.Conn, code websocket.StatusCode, msg, reason string) {
+	sendWSError(ctx, h, conn, msg)
+	conn.Close(code, reason)
+}
+
+func getSessionByCode(app core.App, code string) (*core.Record, error) {
+	records, err := app.FindRecordsByFilter("sessions", "code = {:code}", "", 1, 0, map[string]any{"code": code})
+	if err != nil || len(records) == 0 {
+		return nil, err
+	}
+	return records[0], nil
+}
+
+// ServeFileNoCache serves a single static file with Cache-Control: no-store.
 func ServeFileNoCache(path string) func(*core.RequestEvent) error {
-	return func(requestEvent *core.RequestEvent) error {
-		requestEvent.Response.Header().Set("Cache-Control", "no-store")
-		http.ServeFile(requestEvent.Response, requestEvent.Request, path)
+	return func(e *core.RequestEvent) error {
+		e.Response.Header().Set("Cache-Control", "no-store")
+		http.ServeFile(e.Response, e.Request, path)
 		return nil
 	}
 }
 
-// ServeSessionFileNoCache serves a static shell only when the route code maps
-// to an existing session. If shareType is non-empty, the session must match it.
+// ServeSessionFileNoCache serves a static shell only when routeParam maps to an
+// existing session (optionally matching shareType).
 func ServeSessionFileNoCache(app core.App, path, routeParam, shareType string) func(*core.RequestEvent) error {
-	return func(requestEvent *core.RequestEvent) error {
-		code := requestEvent.Request.PathValue(routeParam)
+	return func(e *core.RequestEvent) error {
+		code := e.Request.PathValue(routeParam)
 		if code == "" {
-			return requestEvent.NotFoundError("session not found", nil)
+			return e.NotFoundError("session not found", nil)
 		}
 
-		filter := "code = {:code}"
-		params := map[string]any{"code": code}
+		filter, params := "code = {:code}", map[string]any{"code": code}
 		if shareType != "" {
 			filter += " && share_type = {:share_type}"
 			params["share_type"] = shareType
 		}
 		records, err := app.FindRecordsByFilter("sessions", filter, "", 1, 0, params)
 		if err != nil {
-			return requestEvent.InternalServerError("failed to lookup session", err)
+			return e.InternalServerError("failed to lookup session", err)
 		}
 		if len(records) == 0 {
-			return requestEvent.NotFoundError("session not found", nil)
+			return e.NotFoundError("session not found", nil)
 		}
 
-		requestEvent.Response.Header().Set("Cache-Control", "no-store")
-		http.ServeFile(requestEvent.Response, requestEvent.Request, path)
+		e.Response.Header().Set("Cache-Control", "no-store")
+		http.ServeFile(e.Response, e.Request, path)
 		return nil
 	}
 }
 
-// ServeDir returns a handler that serves files under root using a "{path...}"
-// route wildcard. Requests attempting to escape the root are rejected.
-func ServeDir(root string) func(*core.RequestEvent) error {
-	return func(requestEvent *core.RequestEvent) error {
-		relPath := filepath.Clean(requestEvent.Request.PathValue("path"))
-		if relPath == "." || relPath == "" {
-			return requestEvent.NotFoundError("file not found", nil)
-		}
-		if strings.HasPrefix(relPath, ".."+string(filepath.Separator)) || relPath == ".." {
-			return requestEvent.NotFoundError("file not found", nil)
-		}
-		http.ServeFile(requestEvent.Response, requestEvent.Request, filepath.Join(root, relPath))
-		return nil
-	}
-}
+func ServeDir(root string) func(*core.RequestEvent) error        { return serveDir(root, false) }
+func ServeDirNoCache(root string) func(*core.RequestEvent) error { return serveDir(root, true) }
 
-// ServeDirNoCache returns a handler that serves files under root with cache
-// disabled. Use this for module trees during development-style deployments.
-func ServeDirNoCache(root string) func(*core.RequestEvent) error {
-	return func(requestEvent *core.RequestEvent) error {
-		relPath := filepath.Clean(requestEvent.Request.PathValue("path"))
-		if relPath == "." || relPath == "" {
-			return requestEvent.NotFoundError("file not found", nil)
+func serveDir(root string, noCache bool) func(*core.RequestEvent) error {
+	return func(e *core.RequestEvent) error {
+		relPath := filepath.Clean(e.Request.PathValue("path"))
+		if relPath == "." || relPath == "" || relPath == ".." || strings.HasPrefix(relPath, ".."+string(filepath.Separator)) {
+			return e.NotFoundError("file not found", nil)
 		}
-		if strings.HasPrefix(relPath, ".."+string(filepath.Separator)) || relPath == ".." {
-			return requestEvent.NotFoundError("file not found", nil)
+		if noCache {
+			e.Response.Header().Set("Cache-Control", "no-store")
 		}
-		requestEvent.Response.Header().Set("Cache-Control", "no-store")
-		http.ServeFile(requestEvent.Response, requestEvent.Request, filepath.Join(root, relPath))
+		http.ServeFile(e.Response, e.Request, filepath.Join(root, relPath))
 		return nil
 	}
 }
@@ -99,46 +95,31 @@ type SessionInfoResponse struct {
 
 // GetSessionInfo returns basic public session info by code.
 func GetSessionInfo(app core.App, sessionHub *hub.Hub) func(*core.RequestEvent) error {
-	return func(requestEvent *core.RequestEvent) error {
-		code := requestEvent.Request.PathValue("code")
+	return func(e *core.RequestEvent) error {
+		code := e.Request.PathValue("code")
 		if code == "" {
-			return requestEvent.JSON(http.StatusBadRequest, map[string]string{"error": "code required"})
+			return jsonErr(e, http.StatusBadRequest, "code required")
 		}
-
-		records, err := app.FindRecordsByFilter(
-			"sessions",
-			"code = {:code}",
-			"",
-			1,
-			0,
-			map[string]any{"code": code},
-		)
+		rec, err := getSessionByCode(app, code)
 		if err != nil {
-			return requestEvent.JSON(http.StatusInternalServerError, map[string]string{"error": "failed to lookup session"})
+			return jsonErr(e, http.StatusInternalServerError, "failed to lookup session")
 		}
-		if len(records) == 0 {
-			return requestEvent.JSON(http.StatusNotFound, map[string]string{"error": "session not found"})
+		if rec == nil {
+			return jsonErr(e, http.StatusNotFound, "session not found")
 		}
 
-		sessionRecord := records[0]
 		var expiresAtPtr *time.Time
-		isActive := true
-
-		expiresAt := sessionRecord.GetDateTime("expires_at")
-		if !expiresAt.IsZero() {
-			expiresAtTime := expiresAt.Time()
-			expiresAtPtr = &expiresAtTime
-			if expiresAtTime.Before(time.Now()) {
+		isActive := sessionHub.AgentConnected(rec.GetString("api_key_id"))
+		if dt := rec.GetDateTime("expires_at"); !dt.IsZero() {
+			t := dt.Time()
+			expiresAtPtr = &t
+			if t.Before(time.Now()) {
 				isActive = false
 			}
 		}
 
-		if !sessionHub.AgentConnected(sessionRecord.GetString("api_key_id")) {
-			isActive = false
-		}
-
-		return requestEvent.JSON(http.StatusOK, SessionInfoResponse{
-			Code:      sessionRecord.GetString("code"),
+		return e.JSON(http.StatusOK, SessionInfoResponse{
+			Code:      rec.GetString("code"),
 			ExpiresAt: expiresAtPtr,
 			IsActive:  isActive,
 		})

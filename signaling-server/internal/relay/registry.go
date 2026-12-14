@@ -83,50 +83,12 @@ func (r *Registry) BindBrowserSocket(sid, jti string, conn *websocket.Conn, now 
 	}
 	r.spentJTI[jti] = now
 	entry.browserSocket = conn
-	select {
-	case <-entry.browserReady:
-	default:
-		close(entry.browserReady)
-	}
-	select {
-	case <-entry.agentReady:
+	closeOnce(entry.browserReady)
+	if isClosed(entry.agentReady) {
 		entry.active = true
 		return entry.agentSocket, StateActive, nil
-	default:
 	}
 	return nil, StatePendingBrowser, nil
-}
-
-func (r *Registry) WaitForAgent(sid string, now time.Time) (*websocket.Conn, error) {
-	r.mu.Lock()
-	entry, ok := r.sessions[sid]
-	if !ok {
-		r.mu.Unlock()
-		return nil, ErrUnknownSID
-	}
-	deadline := now.Add(r.pendingWindow)
-	if entry.session.ExpiresAt.Before(deadline) {
-		deadline = entry.session.ExpiresAt
-	}
-	ready := entry.agentReady
-	r.mu.Unlock()
-
-	select {
-	case <-ready:
-	case <-time.After(time.Until(deadline)):
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		r.cleanupSessionLocked(sid)
-		return nil, errors.New("relay: pending wait window exceeded")
-	}
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	entry, ok = r.sessions[sid]
-	if !ok {
-		return nil, ErrUnknownSID
-	}
-	return entry.agentSocket, nil
 }
 
 func (r *Registry) BindAgentSocket(sid, agentID string, conn *websocket.Conn, now time.Time) (*websocket.Conn, SessionState, error) {
@@ -140,21 +102,23 @@ func (r *Registry) BindAgentSocket(sid, agentID string, conn *websocket.Conn, no
 		return nil, "", ErrUnknownSID
 	}
 	entry.agentSocket = conn
-	select {
-	case <-entry.agentReady:
-	default:
-		close(entry.agentReady)
-	}
-	select {
-	case <-entry.browserReady:
+	closeOnce(entry.agentReady)
+	if isClosed(entry.browserReady) {
 		entry.active = true
 		return entry.browserSocket, StateActive, nil
-	default:
 	}
 	return nil, StatePendingAgent, nil
 }
 
+func (r *Registry) WaitForAgent(sid string, now time.Time) (*websocket.Conn, error) {
+	return r.waitForPeer(sid, now, true)
+}
+
 func (r *Registry) WaitForBrowser(sid string, now time.Time) (*websocket.Conn, error) {
+	return r.waitForPeer(sid, now, false)
+}
+
+func (r *Registry) waitForPeer(sid string, now time.Time, waitForAgent bool) (*websocket.Conn, error) {
 	r.mu.Lock()
 	entry, ok := r.sessions[sid]
 	if !ok {
@@ -166,6 +130,9 @@ func (r *Registry) WaitForBrowser(sid string, now time.Time) (*websocket.Conn, e
 		deadline = entry.session.ExpiresAt
 	}
 	ready := entry.browserReady
+	if waitForAgent {
+		ready = entry.agentReady
+	}
 	r.mu.Unlock()
 
 	select {
@@ -182,6 +149,9 @@ func (r *Registry) WaitForBrowser(sid string, now time.Time) (*websocket.Conn, e
 	entry, ok = r.sessions[sid]
 	if !ok {
 		return nil, ErrUnknownSID
+	}
+	if waitForAgent {
+		return entry.agentSocket, nil
 	}
 	return entry.browserSocket, nil
 }
@@ -227,8 +197,7 @@ func (r *Registry) CloseSession(sid string) (string, int64, error) {
 	if !ok {
 		return "", 0, ErrUnknownSID
 	}
-	accountID := entry.session.AccountID
-	bytes := entry.forwardedBytes
+	accountID, bytes := entry.session.AccountID, entry.forwardedBytes
 	r.cleanupSessionLocked(sid)
 	return accountID, bytes, nil
 }
@@ -248,13 +217,26 @@ func (r *Registry) cleanupSessionLocked(sid string) {
 	if !ok {
 		return
 	}
-	for _, ch := range []chan struct{}{entry.agentReady, entry.browserReady, entry.done} {
-		select {
-		case <-ch:
-		default:
-			close(ch)
-		}
-	}
+	closeOnce(entry.agentReady)
+	closeOnce(entry.browserReady)
+	closeOnce(entry.done)
 	delete(r.sessions, sid)
 	delete(r.spentJTI, entry.session.JTI)
+}
+
+func closeOnce(ch chan struct{}) {
+	select {
+	case <-ch:
+	default:
+		close(ch)
+	}
+}
+
+func isClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
 }

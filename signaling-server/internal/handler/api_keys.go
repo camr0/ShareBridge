@@ -14,12 +14,6 @@ import (
 	"sharebridge/server/internal/hub"
 )
 
-// CreateAPIKeyRequest represents the request body for creating an API key
-type CreateAPIKeyRequest struct {
-	Label string `json:"label"`
-}
-
-// CreateAPIKeyResponse represents the response for creating an API key
 type CreateAPIKeyResponse struct {
 	ID        string    `json:"id"`
 	Key       string    `json:"key"`
@@ -27,7 +21,6 @@ type CreateAPIKeyResponse struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// APIKeyListItem represents a single API key in the list response
 type APIKeyListItem struct {
 	ID         string     `json:"id"`
 	Label      string     `json:"label"`
@@ -36,201 +29,141 @@ type APIKeyListItem struct {
 	CreatedAt  time.Time  `json:"created_at"`
 }
 
-// CreateAPIKey creates a new API key for the authenticated user.
-// POST /api/keys
+// CreateAPIKey creates a new API key for the authenticated user (POST /api/keys).
 func CreateAPIKey(app core.App) func(*core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
-		authRecord := e.Auth
-		if authRecord == nil {
-			return e.JSON(http.StatusUnauthorized, map[string]string{"error": "authentication required"})
+		if e.Auth == nil {
+			return jsonErr(e, http.StatusUnauthorized, "authentication required")
 		}
-
-		var req CreateAPIKeyRequest
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
-			// Body is optional, continue with empty label.
+		var req struct {
+			Label string `json:"label"`
 		}
+		_ = json.NewDecoder(e.Request.Body).Decode(&req)
 
-		record, fullKey, createdAt, err := createAPIKeyRecord(app, authRecord.Id, req.Label)
+		record, fullKey, createdAt, err := createAPIKeyRecord(app, e.Auth.Id, req.Label)
 		if err != nil {
-			return e.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return jsonErr(e, http.StatusInternalServerError, err.Error())
 		}
-
 		return e.JSON(http.StatusCreated, CreateAPIKeyResponse{
-			ID:        record.Id,
-			Key:       fullKey,
-			Label:     req.Label,
-			CreatedAt: createdAt,
+			ID: record.Id, Key: fullKey, Label: req.Label, CreatedAt: createdAt,
 		})
 	}
 }
 
-// RotateAPIKey creates a replacement key, transfers all sessions from the old
-// key to the new key, immediately revokes the old key, and disconnects any
-// live agent using it.
+// RotateAPIKey replaces an active key, moves its sessions, revokes it, and disconnects its agent.
 func RotateAPIKey(app core.App, sessionHub *hub.Hub) func(*core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
-		authRecord := e.Auth
-		if authRecord == nil {
-			return e.JSON(http.StatusUnauthorized, map[string]string{"error": "authentication required"})
-		}
-		accountID := authRecord.Id
-
-		oldKeyID := e.Request.PathValue("id")
-		if oldKeyID == "" {
-			return e.JSON(http.StatusBadRequest, map[string]string{"error": "key id required"})
-		}
-
-		oldKeyRecord, err := app.FindRecordById("api_keys", oldKeyID)
-		if err != nil {
-			return e.JSON(http.StatusNotFound, map[string]string{"error": "key not found"})
-		}
-		if !ownsAPIKey(oldKeyRecord, accountID) {
-			return e.JSON(http.StatusForbidden, map[string]string{"error": "access denied"})
+		oldKeyRecord, errResp, handled := loadOwnedAPIKey(app, e)
+		if handled {
+			return errResp
 		}
 		if !oldKeyRecord.GetBool("is_active") {
-			return e.JSON(http.StatusBadRequest, map[string]string{"error": "key is already revoked"})
+			return jsonErr(e, http.StatusBadRequest, "key is already revoked")
 		}
 
-		newLabel := oldKeyRecord.GetString("label")
+		oldKeyID, newLabel := oldKeyRecord.Id, oldKeyRecord.GetString("label")
+		var (
+			newRecord  *core.Record
+			newFullKey string
+			createdAt  time.Time
+		)
 
-		var newRecord *core.Record
-		var newFullKey string
-		var createdAt time.Time
-
-		err = app.RunInTransaction(func(txApp core.App) error {
-			var createErr error
-			newRecord, newFullKey, createdAt, createErr = createAPIKeyRecord(txApp, accountID, newLabel)
-			if createErr != nil {
-				return createErr
+		err := app.RunInTransaction(func(txApp core.App) error {
+			var err error
+			if newRecord, newFullKey, createdAt, err = createAPIKeyRecord(txApp, e.Auth.Id, newLabel); err != nil {
+				return err
 			}
-
-			_, updateErr := txApp.DB().
+			_, err = txApp.DB().
 				NewQuery(`UPDATE sessions SET api_key_id = {:newKeyID} WHERE api_key_id = {:oldKeyID}`).
-				Bind(dbx.Params{
-					"newKeyID": newRecord.Id,
-					"oldKeyID": oldKeyID,
-				}).
+				Bind(dbx.Params{"newKeyID": newRecord.Id, "oldKeyID": oldKeyID}).
 				Execute()
-			if updateErr != nil {
-				return updateErr
+			if err != nil {
+				return err
 			}
-
-			oldKeyTxRecord, findErr := txApp.FindRecordById("api_keys", oldKeyID)
-			if findErr != nil {
-				return findErr
+			oldTx, err := txApp.FindRecordById("api_keys", oldKeyID)
+			if err != nil {
+				return err
 			}
-			oldKeyTxRecord.Set("is_active", false)
-			if saveErr := txApp.Save(oldKeyTxRecord); saveErr != nil {
-				return saveErr
-			}
-
-			return nil
+			oldTx.Set("is_active", false)
+			return txApp.Save(oldTx)
 		})
 		if err != nil {
-			return e.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return jsonErr(e, http.StatusInternalServerError, err.Error())
 		}
 
 		sessionHub.CloseAgent(oldKeyID)
-
 		return e.JSON(http.StatusCreated, CreateAPIKeyResponse{
-			ID:        newRecord.Id,
-			Key:       newFullKey,
-			Label:     newLabel,
-			CreatedAt: createdAt,
+			ID: newRecord.Id, Key: newFullKey, Label: newLabel, CreatedAt: createdAt,
 		})
 	}
 }
 
-// ListAPIKeys returns all API keys for the authenticated user.
-// GET /api/keys
+// ListAPIKeys returns all API keys for the authenticated user (GET /api/keys).
 func ListAPIKeys(app core.App) func(*core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
-		// Extract account_id from authenticated user context
-		authRecord := e.Auth
-		if authRecord == nil {
-			return e.JSON(http.StatusUnauthorized, map[string]string{"error": "authentication required"})
+		if e.Auth == nil {
+			return jsonErr(e, http.StatusUnauthorized, "authentication required")
 		}
-		accountID := authRecord.Id
-
-		// Query all keys for this account, excluding key_hash
 		records, err := app.FindRecordsByFilter(
-			"api_keys",
-			"account_id.id = {:accountID}",
-			"-created", // sort by created desc
-			100,        // limit
-			0,          // offset
-			map[string]any{"accountID": accountID},
+			"api_keys", "account_id.id = {:accountID}", "-created", 100, 0,
+			map[string]any{"accountID": e.Auth.Id},
 		)
 		if err != nil {
-			return e.JSON(http.StatusInternalServerError, map[string]string{"error": "failed to list keys"})
+			return jsonErr(e, http.StatusInternalServerError, "failed to list keys")
 		}
 
-		// Build response (excluding key_hash)
 		keys := make([]APIKeyListItem, 0, len(records))
-		for _, record := range records {
+		for _, rec := range records {
 			item := APIKeyListItem{
-				ID:       record.Id,
-				Label:    record.GetString("label"),
-				IsActive: record.GetBool("is_active"),
+				ID:       rec.Id,
+				Label:    rec.GetString("label"),
+				IsActive: rec.GetBool("is_active"),
 			}
-
-			// Parse created timestamp
-			createdAt := record.GetDateTime("created")
-			if !createdAt.IsZero() {
-				item.CreatedAt = createdAt.Time()
+			if dt := rec.GetDateTime("created"); !dt.IsZero() {
+				item.CreatedAt = dt.Time()
 			}
-
-			// Parse last_used_at (optional)
-			lastUsedAt := record.GetDateTime("last_used_at")
-			if !lastUsedAt.IsZero() {
-				t := lastUsedAt.Time()
+			if dt := rec.GetDateTime("last_used_at"); !dt.IsZero() {
+				t := dt.Time()
 				item.LastUsedAt = &t
 			}
-
 			keys = append(keys, item)
 		}
-
 		return e.JSON(http.StatusOK, keys)
 	}
 }
 
-// RevokeAPIKey marks an API key as inactive and disconnects any connected agent.
-// DELETE /api/keys/:id
+// RevokeAPIKey marks an API key as inactive and disconnects any connected agent (DELETE /api/keys/:id).
 func RevokeAPIKey(app core.App, h *hub.Hub) func(*core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
-		authRecord := e.Auth
-		if authRecord == nil {
-			return e.JSON(http.StatusUnauthorized, map[string]string{"error": "authentication required"})
+		record, errResp, handled := loadOwnedAPIKey(app, e)
+		if handled {
+			return errResp
 		}
-		accountID := authRecord.Id
-
-		// Get the key ID from URL parameter
-		keyID := e.Request.PathValue("id")
-		if keyID == "" {
-			return e.JSON(http.StatusBadRequest, map[string]string{"error": "key id required"})
-		}
-
-		// Find the key record
-		record, err := app.FindRecordById("api_keys", keyID)
-		if err != nil {
-			return e.JSON(http.StatusNotFound, map[string]string{"error": "key not found"})
-		}
-
-		if !ownsAPIKey(record, accountID) {
-			return e.JSON(http.StatusForbidden, map[string]string{"error": "access denied"})
-		}
-
-		// Mark key as inactive
 		record.Set("is_active", false)
 		if err := app.Save(record); err != nil {
-			return e.JSON(http.StatusInternalServerError, map[string]string{"error": "failed to revoke key"})
+			return jsonErr(e, http.StatusInternalServerError, "failed to revoke key")
 		}
-
-		// Immediately disconnect any agent using this API key
-		h.CloseAgent(keyID)
-
+		h.CloseAgent(record.Id)
 		return e.JSON(http.StatusOK, map[string]string{"message": "key revoked"})
 	}
+}
+
+func loadOwnedAPIKey(app core.App, e *core.RequestEvent) (*core.Record, error, bool) {
+	if e.Auth == nil {
+		return nil, jsonErr(e, http.StatusUnauthorized, "authentication required"), true
+	}
+	keyID := e.Request.PathValue("id")
+	if keyID == "" {
+		return nil, jsonErr(e, http.StatusBadRequest, "key id required"), true
+	}
+	record, err := app.FindRecordById("api_keys", keyID)
+	if err != nil {
+		return nil, jsonErr(e, http.StatusNotFound, "key not found"), true
+	}
+	if !ownsAPIKey(record, e.Auth.Id) {
+		return nil, jsonErr(e, http.StatusForbidden, "access denied"), true
+	}
+	return record, nil, false
 }
 
 func createAPIKeyRecord(app core.App, accountID, label string) (*core.Record, string, time.Time, error) {
@@ -247,40 +180,39 @@ func createAPIKeyRecord(app core.App, accountID, label string) (*core.Record, st
 		return nil, "", time.Time{}, errors.New("failed to create key")
 	}
 
+	ok := false
+	defer func() {
+		if !ok {
+			_ = app.Delete(record)
+		}
+	}()
+
 	secretBytes := make([]byte, 32)
 	if _, err := rand.Read(secretBytes); err != nil {
-		_ = app.Delete(record)
 		return nil, "", time.Time{}, errors.New("failed to generate secret")
 	}
-	secret := base64.RawURLEncoding.EncodeToString(secretBytes)
-
-	fullKey := record.Id + "." + secret
+	fullKey := record.Id + "." + base64.RawURLEncoding.EncodeToString(secretBytes)
 	hash, err := bcrypt.GenerateFromPassword([]byte(fullKey), bcrypt.DefaultCost)
 	if err != nil {
-		_ = app.Delete(record)
 		return nil, "", time.Time{}, errors.New("failed to hash key")
 	}
 
 	record.Set("key_hash", string(hash))
 	if err := app.Save(record); err != nil {
-		_ = app.Delete(record)
 		return nil, "", time.Time{}, errors.New("failed to save key hash")
 	}
+	ok = true
 
 	createdAt := time.Now()
 	if created := record.GetDateTime("created"); !created.IsZero() {
 		createdAt = created.Time()
 	}
-
 	return record, fullKey, createdAt, nil
 }
 
 func ownsAPIKey(record *core.Record, accountID string) bool {
-	keyAccountID := ""
-	if relRecord := record.ExpandedOne("account_id"); relRecord != nil {
-		keyAccountID = relRecord.Id
-	} else {
-		keyAccountID = record.GetString("account_id")
+	if rel := record.ExpandedOne("account_id"); rel != nil {
+		return rel.Id == accountID
 	}
-	return keyAccountID == accountID
+	return record.GetString("account_id") == accountID
 }
