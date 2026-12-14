@@ -7,7 +7,6 @@ import (
 	"time"
 )
 
-// v1ShareResponse is the JSON representation of a ShareBridge session for the extension API.
 type v1ShareResponse struct {
 	Code         string    `json:"code"`
 	PublicURL    string    `json:"public_url"`
@@ -47,135 +46,123 @@ type v1ErrorResponse struct {
 	Code  string `json:"code"`
 }
 
-// writeJSON writes v as JSON with the given HTTP status code.
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(v)
 }
 
-// v1ListSharesHandler returns all active sessions as JSON.
-// Optional ?file_id= query param filters by oc:fileid.
-func (ws *WebServer) v1ListSharesHandler(w http.ResponseWriter, r *http.Request) {
+func writeV1Error(w http.ResponseWriter, status int, msg, code string) {
+	writeJSON(w, status, v1ErrorResponse{Error: msg, Code: code})
+}
+
+func (ws *WebServer) requireDaemonV1(w http.ResponseWriter) bool {
 	if ws.daemon == nil {
-		writeJSON(w, http.StatusServiceUnavailable, v1ErrorResponse{"Service unavailable", "UNAVAILABLE"})
+		writeV1Error(w, http.StatusServiceUnavailable, "Service unavailable", "UNAVAILABLE")
+		return false
+	}
+	return true
+}
+
+func (ws *WebServer) v1ListSharesHandler(w http.ResponseWriter, r *http.Request) {
+	if !ws.requireDaemonV1(w) {
 		return
 	}
-
 	fileID := r.URL.Query().Get("file_id")
-	cfg := ws.daemon.GetConfig()
-
+	sigURL := ws.daemon.GetConfig().SignalingURL
 	shares := []v1ShareResponse{}
-	for _, session := range ws.daemon.ListSessions() {
-		if fileID != "" && session.FileID != fileID {
+	for _, s := range ws.daemon.ListSessions() {
+		if fileID != "" && s.FileID != fileID {
 			continue
 		}
 		shares = append(shares, v1ShareResponse{
-			Code:         session.Code,
-			PublicURL:    derivePublicURL(cfg.SignalingURL, session.Code, session.ShareType),
-			ShareURL:     session.ShareURL,
-			FileID:       session.FileID,
-			Downloads:    session.Downloads,
-			MaxDownloads: session.MaxDownloads,
-			RelayOnly:    session.RelayOnly,
-			ExpiresAt:    session.ExpiresAt,
-			CreatedAt:    session.CreatedAt,
+			Code:         s.Code,
+			PublicURL:    derivePublicURL(sigURL, s.Code, s.ShareType),
+			ShareURL:     s.ShareURL,
+			FileID:       s.FileID,
+			Downloads:    s.Downloads,
+			MaxDownloads: s.MaxDownloads,
+			RelayOnly:    s.RelayOnly,
+			ExpiresAt:    s.ExpiresAt,
+			CreatedAt:    s.CreatedAt,
 		})
 	}
-
 	writeJSON(w, http.StatusOK, shares)
 }
 
-// v1CreateShareHandler creates a new ShareBridge share from a JSON request body.
 func (ws *WebServer) v1CreateShareHandler(w http.ResponseWriter, r *http.Request) {
-	if ws.daemon == nil {
-		writeJSON(w, http.StatusServiceUnavailable, v1ErrorResponse{"Service unavailable", "UNAVAILABLE"})
+	if !ws.requireDaemonV1(w) {
 		return
 	}
-
 	var req v1CreateShareRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, v1ErrorResponse{"Invalid request body", "BAD_REQUEST"})
+		writeV1Error(w, http.StatusBadRequest, "Invalid request body", "BAD_REQUEST")
 		return
 	}
 	if req.ShareURL == "" {
-		writeJSON(w, http.StatusBadRequest, v1ErrorResponse{"share_url is required", "BAD_REQUEST"})
+		writeV1Error(w, http.StatusBadRequest, "share_url is required", "BAD_REQUEST")
 		return
 	}
 	if req.ShareType == "" {
-		writeJSON(w, http.StatusBadRequest, v1ErrorResponse{"share_type is required", "BAD_REQUEST"})
+		writeV1Error(w, http.StatusBadRequest, "share_type is required", "BAD_REQUEST")
 		return
 	}
-	if err := validateShareType(req.ShareType, ws.daemon.GetConfig()); err != nil {
-		writeJSON(w, http.StatusBadRequest, v1ErrorResponse{err.Error(), "BAD_REQUEST"})
+	cfg := ws.daemon.GetConfig()
+	if err := validateShareType(req.ShareType, cfg); err != nil {
+		writeV1Error(w, http.StatusBadRequest, err.Error(), "BAD_REQUEST")
 		return
 	}
 
 	expiryHours := req.ExpiryHours
 	if expiryHours <= 0 {
-		expiryHours = ws.daemon.GetConfig().DefaultExpiry
+		expiryHours = cfg.DefaultExpiry
 	}
-
 	code, err := ws.daemon.CreateSession(
-		r.Context(),
-		req.ShareURL,
-		req.ShareType,
-		req.Password,
-		time.Duration(expiryHours)*time.Hour,
-		req.MaxDownloads,
-		req.RelayOnly,
+		r.Context(), req.ShareURL, req.ShareType, req.Password,
+		time.Duration(expiryHours)*time.Hour, req.MaxDownloads, req.RelayOnly,
 	)
 	if err != nil {
 		if isValidationError(err) {
-			writeJSON(w, http.StatusBadRequest, v1ErrorResponse{err.Error(), "BAD_REQUEST"})
+			writeV1Error(w, http.StatusBadRequest, err.Error(), "BAD_REQUEST")
 			return
 		}
 		log.Printf("ERROR v1CreateShare: shareURL=%q shareType=%q err=%v", req.ShareURL, req.ShareType, err)
-		writeJSON(w, http.StatusInternalServerError, v1ErrorResponse{err.Error(), "INTERNAL_ERROR"})
+		writeV1Error(w, http.StatusInternalServerError, err.Error(), "INTERNAL_ERROR")
 		return
 	}
 
 	session := ws.daemon.GetSession(code)
 	if session == nil {
-		writeJSON(w, http.StatusInternalServerError, v1ErrorResponse{"Session not found after creation", "INTERNAL_ERROR"})
+		writeV1Error(w, http.StatusInternalServerError, "Session not found after creation", "INTERNAL_ERROR")
 		return
 	}
-
 	writeJSON(w, http.StatusCreated, v1CreateShareResponse{
 		Code:      session.Code,
-		PublicURL: derivePublicURL(ws.daemon.GetConfig().SignalingURL, session.Code, session.ShareType),
+		PublicURL: derivePublicURL(cfg.SignalingURL, session.Code, session.ShareType),
 		ExpiresAt: session.ExpiresAt,
 	})
 }
 
-// v1RevokeShareHandler revokes a share by code, returning 204 on success.
 func (ws *WebServer) v1RevokeShareHandler(w http.ResponseWriter, r *http.Request) {
-	if ws.daemon == nil {
-		writeJSON(w, http.StatusServiceUnavailable, v1ErrorResponse{"Service unavailable", "UNAVAILABLE"})
+	if !ws.requireDaemonV1(w) {
 		return
 	}
-
 	code := r.PathValue("code")
 	if code == "" {
-		writeJSON(w, http.StatusBadRequest, v1ErrorResponse{"Missing share code", "BAD_REQUEST"})
+		writeV1Error(w, http.StatusBadRequest, "Missing share code", "BAD_REQUEST")
 		return
 	}
-
 	if err := ws.daemon.RevokeSession(code); err != nil {
-		writeJSON(w, http.StatusNotFound, v1ErrorResponse{"Share not found", "NOT_FOUND"})
+		writeV1Error(w, http.StatusNotFound, "Share not found", "NOT_FOUND")
 		return
 	}
-
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// v1SettingsHandler returns the agent's default share configuration for the extension form.
 func (ws *WebServer) v1SettingsHandler(w http.ResponseWriter, r *http.Request) {
-	if ws.daemon == nil {
-		writeJSON(w, http.StatusServiceUnavailable, v1ErrorResponse{"Service unavailable", "UNAVAILABLE"})
+	if !ws.requireDaemonV1(w) {
 		return
 	}
-
 	cfg := ws.daemon.GetConfig()
 	writeJSON(w, http.StatusOK, v1SettingsResponse{
 		DefaultExpiryHours:  cfg.DefaultExpiry,

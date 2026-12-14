@@ -19,8 +19,9 @@ import (
 //go:embed static/* templates/*
 var embeddedFS embed.FS
 
+var fragmentTemplates = template.Must(template.ParseFS(embeddedFS, "templates/share-card.html", "templates/share-form.html"))
+
 // daemonProvider is the set of Daemon methods used by web handlers.
-// Using an interface allows web package tests to inject a mock.
 type daemonProvider interface {
 	ListSessions() []*daemon.Session
 	GetSession(code string) *daemon.Session
@@ -35,35 +36,26 @@ type daemonProvider interface {
 }
 
 // WebServer provides the HTTP server for the agent admin UI.
-// It serves embedded static assets and templates, with CSRF protection
-// and optional basic auth.
 type WebServer struct {
 	daemon     daemonProvider
 	addr       string
 	port       int
 	password   string
 	server     *http.Server
-	layoutTmpl *template.Template // Base layout, cloned per request
+	layoutTmpl *template.Template
 	staticFS   http.FileSystem
 }
 
 // NewWebServer creates a new web server instance.
-// It parses the layout template and creates a static file sub-filesystem.
-// The daemon reference may be nil initially and set later via SetDaemon.
-// addr is the bind address (e.g. "127.0.0.1" or "0.0.0.0").
 func NewWebServer(d daemonProvider, addr string, port int, password string) (*WebServer, error) {
-	// Parse the layout template
 	layoutTmpl, err := template.ParseFS(embeddedFS, "templates/layout.html")
 	if err != nil {
 		return nil, fmt.Errorf("parse layout template: %w", err)
 	}
-
-	// Create sub-filesystem for static files
 	staticSubFS, err := fs.Sub(embeddedFS, "static")
 	if err != nil {
 		return nil, fmt.Errorf("create static sub-filesystem: %w", err)
 	}
-
 	return &WebServer{
 		daemon:     d,
 		addr:       addr,
@@ -74,23 +66,14 @@ func NewWebServer(d daemonProvider, addr string, port int, password string) (*We
 	}, nil
 }
 
-// SetDaemon sets the daemon reference. This is used to resolve circular
-// import issues - the daemon creates the web server, then calls SetDaemon
-// to complete the reference cycle.
-func (ws *WebServer) SetDaemon(d *daemon.Daemon) {
-	ws.daemon = d
-}
+// SetDaemon sets the daemon reference to resolve circular initialization.
+func (ws *WebServer) SetDaemon(d *daemon.Daemon) { ws.daemon = d }
 
-// Start registers routes and starts the HTTP server.
-// The server runs until the context is cancelled or Stop is called.
+// Start registers routes and starts the HTTP server until ctx is cancelled or Stop is called.
 func (ws *WebServer) Start(ctx context.Context) error {
-	// Create HTTP server with auth middleware if password is set
 	mux := http.NewServeMux()
-
-	// Register routes
 	ws.registerRoutes(mux)
 
-	// Apply auth middleware if password configured
 	var handler http.Handler = mux
 	if ws.password != "" {
 		handler = ws.authMiddleware(handler)
@@ -104,7 +87,6 @@ func (ws *WebServer) Start(ctx context.Context) error {
 		WriteTimeout: 10 * time.Second,
 	}
 
-	// Start server in background
 	errChan := make(chan error, 1)
 	go func() {
 		log.Printf("web server starting on http://%s", listenAddr)
@@ -113,7 +95,6 @@ func (ws *WebServer) Start(ctx context.Context) error {
 		}
 	}()
 
-	// Wait for either server error or context cancellation
 	select {
 	case err := <-errChan:
 		return fmt.Errorf("web server error: %w", err)
@@ -128,54 +109,33 @@ func (ws *WebServer) Stop() error {
 	if ws.server == nil {
 		return nil
 	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-
 	if err := ws.server.Shutdown(ctx); err != nil {
 		return fmt.Errorf("web server shutdown: %w", err)
 	}
-
 	log.Println("web server stopped")
 	return nil
 }
 
-// registerRoutes sets up all HTTP routes for the web server.
 func (ws *WebServer) registerRoutes(mux *http.ServeMux) {
-	// Static files - no CSRF needed
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(ws.staticFS)))
 
-	// Page routes - GET only, no CSRF needed
-	mux.HandleFunc("GET /", ws.dashboardHandler)
+	mux.HandleFunc("GET /", ws.pageHandler("Dashboard", "dashboard", "dashboard.html"))
 	mux.HandleFunc("GET /settings", ws.settingsHandler)
-	mux.HandleFunc("GET /history", ws.historyHandler)
+	mux.HandleFunc("GET /history", ws.pageHandler("History", "history", "history.html"))
 
-	// API routes - require CSRF for non-GET methods
-	// Shares
 	mux.HandleFunc("GET /api/shares", ws.csrfMiddleware(ws.listSharesHandler))
 	mux.HandleFunc("POST /api/shares", ws.csrfMiddleware(ws.createShareHandler))
 	mux.HandleFunc("DELETE /api/shares/{code}", ws.csrfMiddleware(ws.revokeShareHandler))
-
-	// Share form modal
 	mux.HandleFunc("GET /api/share-form", ws.shareFormHandler)
-
-	// Status endpoints
 	mux.HandleFunc("GET /api/status", ws.statusHandler)
 	mux.HandleFunc("GET /api/turn-status", ws.turnStatusHandler)
-
-	// Settings
 	mux.HandleFunc("PUT /api/settings", ws.csrfMiddleware(ws.saveSettingsHandler))
-
-	// Relay quota endpoint
 	mux.HandleFunc("GET /api/relay-quota", ws.relayQuotaHandler)
-
-	// Quota widget for dashboard (returns HTML)
 	mux.HandleFunc("GET /api/quota-widget", ws.quotaWidgetHandler)
-
-	// Inline quota for share form (returns HTML, same style)
 	mux.HandleFunc("GET /api/quota-inline", ws.quotaInlineHandler)
 
-	// v1 JSON API — CORS headers + API key auth on every request
 	v1 := func(h http.HandlerFunc) http.HandlerFunc {
 		return ws.corsMiddleware(ws.apiKeyMiddleware(h))
 	}
@@ -183,21 +143,16 @@ func (ws *WebServer) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/shares", v1(ws.v1CreateShareHandler))
 	mux.HandleFunc("DELETE /api/v1/shares/{code}", v1(ws.v1RevokeShareHandler))
 	mux.HandleFunc("GET /api/v1/settings", v1(ws.v1SettingsHandler))
-	// OPTIONS preflight — CORS only, no auth (browsers don't send auth on preflight)
 	mux.HandleFunc("OPTIONS /api/v1/{path...}", ws.corsMiddleware(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 }
 
-// csrfMiddleware verifies a browser-set request header on non-GET requests.
-// Accepts HX-Request (sent by HTMX) or X-Requested-With (sent by XHR/jQuery/CLI client).
-// Either header proves the request came from JS, not a cross-origin form POST.
+// csrfMiddleware verifies HX-Request or X-Requested-With on non-GET/HEAD requests.
 func (ws *WebServer) csrfMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "GET" && r.Method != "HEAD" {
-			htmxRequest := r.Header.Get("HX-Request") == "true"
-			xhrRequest := r.Header.Get("X-Requested-With") == "XMLHttpRequest"
-			if !htmxRequest && !xhrRequest {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if r.Header.Get("HX-Request") != "true" && r.Header.Get("X-Requested-With") != "XMLHttpRequest" {
 				http.Error(w, "Forbidden - CSRF check failed", http.StatusForbidden)
 				return
 			}
@@ -206,52 +161,34 @@ func (ws *WebServer) csrfMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// authMiddleware provides optional basic auth protection.
-// If a password is configured, all requests require authentication.
 func (ws *WebServer) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Skip auth for static files (they contain no sensitive data)
 		if strings.HasPrefix(r.URL.Path, "/static/") {
 			next.ServeHTTP(w, r)
 			return
 		}
-
 		_, password, ok := r.BasicAuth()
 		if !ok || subtle.ConstantTimeCompare([]byte(password), []byte(ws.password)) != 1 {
 			w.Header().Set("WWW-Authenticate", `Basic realm="ShareBridge Agent"`)
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
 		}
-
-		// Password validated - username ignored
 		next.ServeHTTP(w, r)
 	})
 }
 
-// corsMiddleware sets CORS headers for /api/v1/ endpoints.
-// The Origin request header is matched against AllowedHost (OpenCloud) and NCAllowedHost (Nextcloud);
-// the matching origin is reflected back. Returns 503 if AllowedHost is not configured.
-// Handles OPTIONS preflight by returning 204 without calling next.
 func (ws *WebServer) corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if ws.daemon == nil {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			w.Write([]byte(`{"error":"Service unavailable","code":"UNAVAILABLE"}`))
+		if !ws.requireDaemonV1(w) {
 			return
 		}
 		cfg := ws.daemon.GetConfig()
 		if cfg.AllowedHost == "" {
-			// Without AllowedHost we cannot set a safe CORS origin.
-			// Reject rather than use a wildcard.
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			w.Write([]byte(`{"error":"AllowedHost not configured","code":"MISCONFIGURED"}`))
+			writeV1Error(w, http.StatusServiceUnavailable, "AllowedHost not configured", "MISCONFIGURED")
 			return
 		}
-		// Match incoming Origin against each configured host.
 		origin := r.Header.Get("Origin")
-		allowedOrigin := "https://" + cfg.AllowedHost // default to first configured host
+		allowedOrigin := "https://" + cfg.AllowedHost
 		for _, host := range []string{cfg.AllowedHost, cfg.NCAllowedHost} {
 			if host != "" && origin == "https://"+host {
 				allowedOrigin = origin
@@ -269,22 +206,14 @@ func (ws *WebServer) corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// apiKeyMiddleware checks X-API-Key against AgentAPIKey in config.
-// Returns 401 JSON on mismatch; 503 JSON if daemon is not ready.
 func (ws *WebServer) apiKeyMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if ws.daemon == nil {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			w.Write([]byte(`{"error":"Service unavailable","code":"UNAVAILABLE"}`))
+		if !ws.requireDaemonV1(w) {
 			return
 		}
-		cfg := ws.daemon.GetConfig()
 		provided := r.Header.Get("X-API-Key")
-		if provided == "" || subtle.ConstantTimeCompare([]byte(provided), []byte(cfg.AgentAPIKey)) != 1 {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusUnauthorized)
-			w.Write([]byte(`{"error":"Invalid API key","code":"UNAUTHORIZED"}`))
+		if provided == "" || subtle.ConstantTimeCompare([]byte(provided), []byte(ws.daemon.GetConfig().AgentAPIKey)) != 1 {
+			writeV1Error(w, http.StatusUnauthorized, "Invalid API key", "UNAUTHORIZED")
 			return
 		}
 		next(w, r)
