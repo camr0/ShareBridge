@@ -22,7 +22,7 @@ async function loadServiceWorker() {
     },
   }
 
-  const source = await readFile(new URL('./sw.js', import.meta.url), 'utf8')
+  const source = await readFile(new URL('../sw.js', import.meta.url), 'utf8')
   vm.runInNewContext(source, {
     self,
     URL,
@@ -68,12 +68,6 @@ async function readChunk(reader) {
     value: value ? [...value] : value,
   }
 }
-
-test('served root Service Worker stays in sync with the tested source worker', async () => {
-  const servedWorker = await readFile(new URL('../sw.js', import.meta.url), 'utf8')
-  const sourceWorker = await readFile(new URL('./sw.js', import.meta.url), 'utf8')
-  assert.equal(servedWorker, sourceWorker)
-})
 
 test("reports Chrome's exact nonzero Range for the active seek generation", async () => {
   const sw = await loadServiceWorker()
