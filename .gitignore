@@ -27,3 +27,7 @@ agent/forks/sctp-pristine/
 
 # local-only notes (never commit: infra details, IPs, hostnames)
 *.local.md
+
+# Local agent logs and benchmark run outputs
+agent/*.log
+agent/*.jsonl
