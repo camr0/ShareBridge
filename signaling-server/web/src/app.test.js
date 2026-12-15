@@ -493,6 +493,129 @@ test('recipient challenges keep agent and per-share passwords separate', async (
   assert.deepEqual(sent, [{ type: 'join', hmac: '' }])
 })
 
+function installFakeLocalStorage(t) {
+  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const store = new Map()
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    writable: true,
+    value: {
+      getItem: key => (store.has(key) ? store.get(key) : null),
+      setItem: (key, value) => store.set(key, String(value)),
+      removeItem: key => store.delete(key),
+    },
+  })
+  t.after(() => {
+    if (previousStorage) Object.defineProperty(globalThis, 'localStorage', previousStorage)
+    else delete globalThis.localStorage
+  })
+  return store
+}
+
+function installPasswordFieldStub(t) {
+  const originalDocument = globalThis.document
+  const fields = {}
+  const field = id => fields[id] ??= { value: '', focus() {}, classList: { add() {}, remove() {} } }
+  globalThis.document = { getElementById: field, querySelectorAll: () => [] }
+  t.after(() => {
+    globalThis.document = originalDocument
+    __test.setGallerySession({ galleryMode: false, sessionCode: '', socket: null })
+  })
+  return { fields, field }
+}
+
+test('remembers a verified agent password key and reuses it on later challenges', async (t) => {
+  const store = installFakeLocalStorage(t)
+  const { fields, field } = installPasswordFieldStub(t)
+  const sent = []
+  const socket = { send: payload => sent.push(JSON.parse(payload)) }
+  const salt = '01'.repeat(16)
+  const nonce = { type: 'nonce', value: 'example', agent_salt: salt }
+  const proof = 'f798c6809f4e6dce1fc5a9c76559173469f973b8db4a659dcdc7346c27a15ee4'
+
+  __test.setGallerySession({ galleryMode: false, sessionCode: 'file-code', socket })
+  await __test.handleAccessMessage(nonce)
+  assert.equal(field('agent-password').required, true)
+  field('agent-password').value = 'test shared phrase'
+  await __test.submitPassword()
+  assert.equal(sent.pop().agent_proof, proof)
+  assert.equal(store.has('sharebridge.agentKeys.v1'), false, 'must not store a key before the agent accepts it')
+
+  const controller = installSessionMessageHandler({
+    updateStatus: () => {},
+    connectTransferChannel: async () => { throw new Error('stop after auth') },
+    requestFileList: () => {},
+    applyConnectionBadge: () => {},
+    decodeRelayPolicyToken: () => ({ relayOnly: true, relayAllowed: true, expectedStaticPubHex: '00' }),
+    hideSection: () => {},
+  })
+  await assert.rejects(() => controller.handleMessage({ type: 'relay_policy', token: 'jwt', relay_allowed: true, relay_only: true }))
+  const stored = JSON.parse(store.get('sharebridge.agentKeys.v1'))
+  assert.match(stored[salt], /^[0-9a-f]{64}$/)
+  assert.equal(JSON.stringify(stored).includes('test shared phrase'), false)
+
+  // A later visit with the same agent salt auto-submits without asking again.
+  __test.setGallerySession({ galleryMode: false, sessionCode: 'other-file-code', socket })
+  fields['agent-password'].required = false
+  await __test.handleAccessMessage(nonce)
+  assert.deepEqual(sent.pop(), { type: 'join', hmac: '', agent_proof: proof })
+  assert.equal(fields['agent-password'].required, false)
+
+  // A share password still prompts, but the ShareBridge password field stays hidden.
+  __test.setGallerySession({ galleryMode: false, sessionCode: 'file-code', socket })
+  await __test.handleAccessMessage({ ...nonce, has_password: true })
+  assert.equal(field('agent-password-label').hidden, true)
+  assert.equal(field('agent-password').required, false)
+  assert.equal(field('password-input').required, true)
+  assert.equal(field('access-title').textContent, 'Password required')
+  assert.match(field('access-help').textContent, /file share password/)
+  field('password-input').value = 'file password'
+  await __test.submitPassword()
+  const join = sent.pop()
+  assert.equal(join.agent_proof, proof)
+  assert.match(join.hmac, /^[0-9a-f]{64}$/)
+
+  // Immich two-password unlock with a saved ShareBridge key asks only for the Immich password.
+  __test.setGallerySession({ galleryMode: true, sessionCode: 'immich-code', socket })
+  await __test.handleAccessMessage({ type: 'password_required' })
+  assert.deepEqual(sent.pop(), { type: 'password_challenge' })
+  await __test.handleAccessMessage(nonce)
+  assert.equal(field('agent-password-label').hidden, true)
+  assert.equal(field('password-input').required, true)
+  assert.match(field('access-help').textContent, /Immich password/)
+  assert.doesNotMatch(field('access-help').textContent, /ShareBridge password/)
+  field('password-input').value = 'album secret'
+  await __test.submitPassword()
+  assert.deepEqual(sent.pop(), { type: 'password_submit', code: 'immich-code', password: 'album secret', agent_proof: proof })
+})
+
+test('forgets a rejected remembered agent key and prompts for the password again', async (t) => {
+  const store = installFakeLocalStorage(t)
+  const { fields, field } = installPasswordFieldStub(t)
+  const sent = []
+  const socket = { send: payload => sent.push(JSON.parse(payload)) }
+  const salt = '02'.repeat(16)
+  store.set('sharebridge.agentKeys.v1', JSON.stringify({ [salt]: 'ab'.repeat(32) }))
+
+  __test.setGallerySession({ galleryMode: false, sessionCode: 'file-code', socket })
+  await __test.handleAccessMessage({ type: 'nonce', value: 'retry-nonce', agent_salt: salt })
+  assert.equal(sent.length, 1, 'a stored key auto-submits')
+
+  await __test.handleAccessMessage({ type: 'auth_failed', attempts_remaining: 2 })
+  assert.deepEqual(JSON.parse(store.get('sharebridge.agentKeys.v1')), {})
+  await __test.handleAccessMessage({ type: 'nonce', value: 'retry-nonce', agent_salt: salt })
+  assert.equal(field('agent-password').required, true)
+  assert.equal(field('agent-password-label').hidden, false)
+
+  // A different agent salt (rotated password) also asks for the password.
+  store.set('sharebridge.agentKeys.v1', JSON.stringify({ [salt]: 'cd'.repeat(32) }))
+  fields['agent-password'].required = false
+  __test.setGallerySession({ galleryMode: false, sessionCode: 'file-code', socket })
+  await __test.handleAccessMessage({ type: 'nonce', value: 'rotated', agent_salt: '03'.repeat(16) })
+  assert.equal(field('agent-password').required, true)
+  assert.equal(field('agent-password-label').hidden, false)
+})
+
 test('handleTransferMessage routes thumbnail_list to the gallery controller', async () => {
   const lists = []
   __test.setGalleryController({

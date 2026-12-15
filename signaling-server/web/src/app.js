@@ -200,6 +200,8 @@ let sessionPassword = '' // Optional per-file password from the link fragment.
 // HMAC pre-challenge state
 let challenge = null
 let immichPasswordRequired = false
+// The last agent-password attempt, kept until the agent accepts or rejects it.
+let lastAgentAttempt = null // { salt, key, remembered, needShare }
 
 export function detectPathMode(pathname = window.location.pathname) {
   const [, prefix, ...rest] = pathname.split('/')
@@ -341,6 +343,7 @@ export function installSessionMessageHandler({
     async handleMessage(msg) {
       switch (msg.type) {
         case 'relay_policy': {
+          rememberAcceptedAgentKey()
           updateStatus('Connecting to agent...')
           const relayPolicy = decodeToken(msg.token)
           // Use server's authoritative relay_only / relay_allowed values, not token defaults.
@@ -624,14 +627,73 @@ async function computeHMAC(password, nonce) {
   return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, '0')).join('')
 }
 
-async function agentProof(password, salt, nonce) {
+const AGENT_KEY_STORAGE = 'sharebridge.agentKeys.v1'
+const AGENT_KEY_LIMIT = 8
+
+function readRememberedAgentKeys() {
+  try {
+    if (typeof localStorage === 'undefined') return {}
+    const parsed = JSON.parse(localStorage.getItem(AGENT_KEY_STORAGE) || '{}')
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeRememberedAgentKeys(keys) {
+  try {
+    if (typeof localStorage === 'undefined') return
+    localStorage.setItem(AGENT_KEY_STORAGE, JSON.stringify(keys))
+  } catch {
+    // Storage can be unavailable (private mode); unlocking still works without memory.
+  }
+}
+
+function rememberedAgentKey(salt) {
+  if (!/^[0-9a-f]{32}$/i.test(salt || '')) return ''
+  const key = readRememberedAgentKeys()[salt.toLowerCase()]
+  return /^[0-9a-f]{64}$/i.test(key || '') ? key : ''
+}
+
+function rememberAgentKey(salt, key) {
+  if (!/^[0-9a-f]{32}$/i.test(salt || '') || !/^[0-9a-f]{64}$/i.test(key || '')) return
+  const keys = readRememberedAgentKeys()
+  const id = salt.toLowerCase()
+  delete keys[id]
+  keys[id] = key.toLowerCase()
+  while (Object.keys(keys).length > AGENT_KEY_LIMIT) delete keys[Object.keys(keys)[0]]
+  writeRememberedAgentKeys(keys)
+}
+
+function forgetAgentKey(salt) {
+  if (!salt) return
+  const keys = readRememberedAgentKeys()
+  const id = salt.toLowerCase()
+  if (id in keys) {
+    delete keys[id]
+    writeRememberedAgentKeys(keys)
+  }
+}
+
+// Store a derived key only after the agent accepts it, never a rejected one.
+function rememberAcceptedAgentKey() {
+  const attempt = lastAgentAttempt
+  lastAgentAttempt = null
+  if (attempt && !attempt.remembered && attempt.key) rememberAgentKey(attempt.salt, attempt.key)
+}
+
+async function deriveAgentKey(password, salt) {
   if (!/^[0-9a-f]{32}$/i.test(salt)) throw new Error('Invalid password challenge')
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits'])
   const bits = await crypto.subtle.deriveBits({
     name: 'PBKDF2', hash: 'SHA-256', iterations: 600000,
     salt: Uint8Array.from(salt.match(/../g), pair => parseInt(pair, 16)),
   }, key, 256)
-  return computeHMAC(bits, 'ShareBridge:agent:v1:' + nonce)
+  return Array.from(new Uint8Array(bits), (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+async function agentProofFromKey(keyHex, nonce) {
+  return computeHMAC(Uint8Array.from(keyHex.match(/../g), pair => parseInt(pair, 16)), 'ShareBridge:agent:v1:' + nonce)
 }
 
 async function handleAccessMessage(msg) {
@@ -641,6 +703,10 @@ async function handleAccessMessage(msg) {
     return
   }
   if (msg.type === 'auth_failed' || msg.type === 'auth_fail') {
+    const attempt = lastAgentAttempt
+    lastAgentAttempt = null
+    // Blame a remembered key only when it was the sole credential tried.
+    if (attempt?.remembered && !attempt.needShare) forgetAgentKey(attempt.salt)
     sessionPassword = ''
     $('password-error').textContent = `Could not open this share. ${msg.attempts_remaining} attempts remaining.`
     ws.send(JSON.stringify({ type: immichPasswordRequired ? 'password_challenge' : 'knock' }))
@@ -648,25 +714,28 @@ async function handleAccessMessage(msg) {
   }
 
   const needShare = immichPasswordRequired || (msg.has_password && !sessionPassword)
-  challenge = { nonce: msg.value, salt: msg.agent_salt, needShare }
-  if (!needShare && !msg.agent_salt) return submitPassword()
+  const salt = msg.agent_salt || ''
+  const savedKey = salt ? rememberedAgentKey(salt) : ''
+  challenge = { nonce: msg.value, salt, needShare, savedKey }
+  if (!needShare && (!salt || savedKey)) return submitPassword()
 
   hideSection('join-section')
   showSection('password-section')
-  const both = needShare && msg.agent_salt
+  const needAgent = Boolean(salt) && !savedKey
+  const both = needShare && needAgent
   const source = immichPasswordRequired ? 'Immich' : 'file share'
   $('access-title').textContent = both ? 'Two passwords required' : 'Password required'
   $('access-help').textContent = both
     ? `Enter the ShareBridge password and the separate ${source} password.`
-    : `Enter the ${msg.agent_salt ? 'ShareBridge' : source} password the sender gave you.`
+    : `Enter the ${needAgent ? 'ShareBridge' : source} password the sender gave you.`
   updateStatus('')
-  $('agent-password-label').hidden = !msg.agent_salt
-  $('agent-password').required = Boolean(msg.agent_salt)
+  $('agent-password-label').hidden = !needAgent
+  $('agent-password').required = needAgent
   $('share-password-label').hidden = !needShare
   $('password-input').required = needShare
   $('share-password-title').textContent = immichPasswordRequired ? 'Immich password' : 'Share password'
   $('unlock').disabled = false
-  $(msg.agent_salt ? 'agent-password' : 'password-input').focus()
+  $(needAgent ? 'agent-password' : 'password-input').focus()
 }
 
 async function handleControlMessage(event, { isCurrentSession = () => true } = {}) {
@@ -1736,16 +1805,20 @@ async function submitPassword() {
   const pending = challenge
   const socket = ws
   const password = pending.needShare ? $('password-input').value : sessionPassword
-  const shared = pending.salt ? $('agent-password').value : ''
   const button = $('unlock')
   button.disabled = true
   $('password-error').textContent = ''
   try {
+    let agentKey = pending.savedKey || ''
+    if (pending.salt && !agentKey) agentKey = await deriveAgentKey($('agent-password').value, pending.salt)
     const message = immichPasswordRequired
       ? { type: 'password_submit', code: sessionCode, password }
       : { type: 'join', hmac: password ? await computeHMAC(password, pending.nonce) : '' }
-    if (pending.salt) message.agent_proof = await agentProof(shared, pending.salt, pending.nonce)
+    if (pending.salt) message.agent_proof = await agentProofFromKey(agentKey, pending.nonce)
     if (socket !== ws || challenge !== pending) return
+    lastAgentAttempt = pending.salt
+      ? { salt: pending.salt, key: agentKey, remembered: Boolean(pending.savedKey), needShare: pending.needShare }
+      : null
     socket.send(JSON.stringify(message))
     challenge = null
     sessionPassword = ''
@@ -1957,6 +2030,7 @@ function resetUI() {
   resetDownloadCounters()
   challenge = null
   immichPasswordRequired = false
+  lastAgentAttempt = null
   $('agent-password').value = ''
   currentPath = []
   sessionPassword = ''
@@ -2420,6 +2494,7 @@ export const __test = {
   setGallerySession({ galleryMode: nextGalleryMode, sessionCode: nextSessionCode, socket }) {
     immichPasswordRequired = false
     challenge = null
+    lastAgentAttempt = null
     galleryMode = nextGalleryMode
     sessionCode = nextSessionCode
     ws = socket
