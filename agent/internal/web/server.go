@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"sharebridge/agent/internal/config"
@@ -37,6 +38,7 @@ type daemonProvider interface {
 
 // WebServer provides the HTTP server for the agent admin UI.
 type WebServer struct {
+	settingsMu sync.Mutex
 	daemon     daemonProvider
 	addr       string
 	port       int
@@ -131,7 +133,7 @@ func (ws *WebServer) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/share-form", ws.shareFormHandler)
 	mux.HandleFunc("GET /api/status", ws.statusHandler)
 	mux.HandleFunc("GET /api/turn-status", ws.turnStatusHandler)
-	mux.HandleFunc("PUT /api/settings", ws.csrfMiddleware(ws.saveSettingsHandler))
+	mux.Handle("PUT /api/settings", http.NewCrossOriginProtection().Handler(ws.csrfMiddleware(ws.saveSettingsHandler)))
 	mux.HandleFunc("GET /api/relay-quota", ws.relayQuotaHandler)
 	mux.HandleFunc("GET /api/quota-widget", ws.quotaWidgetHandler)
 	mux.HandleFunc("GET /api/quota-inline", ws.quotaInlineHandler)

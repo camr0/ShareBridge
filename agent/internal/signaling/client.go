@@ -29,6 +29,7 @@ type Message struct {
 	Err         string          `json:"message,omitempty"`
 	Code        string          `json:"code,omitempty"`
 	ConnID      string          `json:"conn_id,omitempty"`
+	AgentProof  string          `json:"agent_proof,omitempty"`
 	HMAC        string          `json:"hmac,omitempty"`
 	Password    string          `json:"password,omitempty"`
 	Reconnected bool            `json:"reconnected,omitempty"`

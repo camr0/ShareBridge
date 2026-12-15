@@ -26,6 +26,7 @@ import (
 	"sharebridge/agent/internal/config"
 	"sharebridge/agent/internal/daemon"
 	"sharebridge/agent/internal/peer"
+	"sharebridge/agent/internal/shareauth"
 	"sharebridge/agent/internal/signaling"
 	"sharebridge/agent/internal/store"
 	"sharebridge/agent/internal/transfer"
@@ -219,7 +220,11 @@ func extractCodeFromHTML(html string) string {
 }
 
 func runShareSingle(shareURL string) error {
-	cfg := config.Load()
+	mgr, err := config.NewManager()
+	if err != nil {
+		return err
+	}
+	cfg := mgr.Get()
 	cfg.Password = password
 	cfg.MaxDownloads = maxDownloads
 	if cfg.APIKey == "" {
@@ -277,6 +282,10 @@ func runSession(ctx context.Context, cfg *config.Config, webdavClient *cloudwebd
 		return "", fmt.Errorf("relay-only mode requires daemon mode")
 	}
 
+	salt, err := shareauth.Salt(cfg.SharePassword)
+	if err != nil {
+		return "", err
+	}
 	sig := signaling.New(cfg.SignalingURL, cfg.APIKey, agentID)
 	if err := sig.Connect(ctx); err != nil {
 		return "", fmt.Errorf("connect to signaling server: %w", err)
@@ -331,7 +340,7 @@ func runSession(ctx context.Context, cfg *config.Config, webdavClient *cloudwebd
 		p, ok := peers[id]
 		return p, ok
 	}
-	verifyJoin := func(connID, receivedHMAC string) bool {
+	verifyJoin := func(connID, receivedHMAC, proof string) bool {
 		noncesMu.Lock()
 		entry, found := nonces[connID]
 		delete(nonces, connID)
@@ -339,6 +348,9 @@ func runSession(ctx context.Context, cfg *config.Config, webdavClient *cloudwebd
 
 		if !found || time.Now().After(entry.expiresAt) {
 			log.Printf("join with expired/missing nonce: conn %s", connID)
+			return false
+		}
+		if !shareauth.Verify(cfg.SharePassword, entry.nonce, proof) {
 			return false
 		}
 		if password != "" {
@@ -377,12 +389,12 @@ func runSession(ctx context.Context, cfg *config.Config, webdavClient *cloudwebd
 			noncesMu.Unlock()
 
 			send("nonce", map[string]any{
-				"type": "nonce", "conn_id": msg.ConnID, "value": nonce, "has_password": password != "",
+				"type": "nonce", "conn_id": msg.ConnID, "value": nonce, "has_password": password != "", "agent_salt": salt,
 			})
 
 		case "join":
 			connID, sessionCode := msg.ConnID, msg.Code
-			if !verifyJoin(connID, msg.HMAC) {
+			if !verifyJoin(connID, msg.HMAC, msg.AgentProof) {
 				send("auth_failed", map[string]any{"type": "auth_failed", "conn_id": connID})
 				return
 			}

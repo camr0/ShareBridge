@@ -195,10 +195,11 @@ let currentVideoPreview = null
 // { id, mediaId, generation, totalSize, streamStartOffset, totalBytesReceived, seekTimer, seekListener, seeking, awaitingSeekPlayback, resumePlaybackTimer }
 
 let globalGeneration = 0  // uint32, never reset, unique across all previews
-let sessionPassword = '' // set from URL hash on load, or from password input
+let sessionPassword = '' // Optional per-file password from the link fragment.
 
 // HMAC pre-challenge state
-let pendingNonce = null // nonce received from agent, consumed on join
+let challenge = null
+let immichPasswordRequired = false
 
 export function detectPathMode(pathname = window.location.pathname) {
   const [, prefix, ...rest] = pathname.split('/')
@@ -339,15 +340,6 @@ export function installSessionMessageHandler({
   return {
     async handleMessage(msg) {
       switch (msg.type) {
-        case 'password_required':
-          hideSection('join-section')
-          showSection('password-section')
-          updateStatus('This Immich share is password protected.')
-          break
-        case 'auth_fail':
-          showSection('password-section')
-          updateStatus(`Incorrect password. ${msg.attempts_remaining ?? 0} attempts remaining.`)
-          break
         case 'relay_policy': {
           updateStatus('Connecting to agent...')
           const relayPolicy = decodeToken(msg.token)
@@ -527,6 +519,7 @@ function join() {
 
   const code = $('code').value.trim()
   if (!code) return
+  sessionCode = code
   debugLog('join invoked', { code })
   updateStatus('Connecting...')
 
@@ -578,35 +571,12 @@ function join() {
           })
           break
 
-        case 'nonce':
-          pendingNonce = msg.value
-          if (msg.has_password && !sessionPassword) {
-            showSection('password-section')
-            $('password-input').focus()
-          } else {
-            sendJoin()
-          }
-          break
-
-        case 'auth_failed': {
-          const errorDiv = $('password-error')
-          const input = $('password-input')
-          const attemptsRemaining = msg.attempts_remaining || 0
-          if (attemptsRemaining <= 0) {
-            errorDiv.textContent = 'Too many incorrect attempts. Connection closed.'
-            input.disabled = true
-            document.querySelector('#password-section button').disabled = true
-          } else {
-            errorDiv.textContent = `Incorrect password. ${attemptsRemaining} attempt${attemptsRemaining === 1 ? '' : 's'} remaining.`
-            input.value = ''
-            input.focus()
-            ws.send(JSON.stringify({ type: 'knock' }))
-          }
-          break
-        }
-
         case 'password_required':
+        case 'nonce':
+        case 'auth_failed':
         case 'auth_fail':
+          await handleAccessMessage(msg)
+          break
         case 'relay_policy':
           await sessionHandler.handleMessage(msg)
           break
@@ -630,6 +600,7 @@ function join() {
           break
 
         case 'error':
+          $('password-error').textContent = msg.message
           updateStatus('Error: ' + msg.message)
           break
       }
@@ -648,16 +619,54 @@ function join() {
 
 async function computeHMAC(password, nonce) {
   const encoder = new TextEncoder()
-  const key = await crypto.subtle.importKey('raw', encoder.encode(password), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+  const key = await crypto.subtle.importKey('raw', typeof password === 'string' ? encoder.encode(password) : password, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
   const sig = await crypto.subtle.sign('HMAC', key, encoder.encode(nonce))
   return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, '0')).join('')
 }
 
-async function sendJoin() {
-  if (!pendingNonce) return
-  const hmac = sessionPassword ? await computeHMAC(sessionPassword, pendingNonce) : ''
-  ws.send(JSON.stringify({ type: 'join', hmac }))
-  pendingNonce = null
+async function agentProof(password, salt, nonce) {
+  if (!/^[0-9a-f]{32}$/i.test(salt)) throw new Error('Invalid password challenge')
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits'])
+  const bits = await crypto.subtle.deriveBits({
+    name: 'PBKDF2', hash: 'SHA-256', iterations: 600000,
+    salt: Uint8Array.from(salt.match(/../g), pair => parseInt(pair, 16)),
+  }, key, 256)
+  return computeHMAC(bits, 'ShareBridge:agent:v1:' + nonce)
+}
+
+async function handleAccessMessage(msg) {
+  if (msg.type === 'password_required') {
+    immichPasswordRequired = true
+    ws.send(JSON.stringify({ type: 'password_challenge' }))
+    return
+  }
+  if (msg.type === 'auth_failed' || msg.type === 'auth_fail') {
+    sessionPassword = ''
+    $('password-error').textContent = `Could not open this share. ${msg.attempts_remaining} attempts remaining.`
+    ws.send(JSON.stringify({ type: immichPasswordRequired ? 'password_challenge' : 'knock' }))
+    return
+  }
+
+  const needShare = immichPasswordRequired || (msg.has_password && !sessionPassword)
+  challenge = { nonce: msg.value, salt: msg.agent_salt, needShare }
+  if (!needShare && !msg.agent_salt) return submitPassword()
+
+  hideSection('join-section')
+  showSection('password-section')
+  const both = needShare && msg.agent_salt
+  const source = immichPasswordRequired ? 'Immich' : 'file share'
+  $('access-title').textContent = both ? 'Two passwords required' : 'Password required'
+  $('access-help').textContent = both
+    ? `Enter the ShareBridge password and the separate ${source} password.`
+    : `Enter the ${msg.agent_salt ? 'ShareBridge' : source} password the sender gave you.`
+  updateStatus('')
+  $('agent-password-label').hidden = !msg.agent_salt
+  $('agent-password').required = Boolean(msg.agent_salt)
+  $('share-password-label').hidden = !needShare
+  $('password-input').required = needShare
+  $('share-password-title').textContent = immichPasswordRequired ? 'Immich password' : 'Share password'
+  $('unlock').disabled = false
+  $(msg.agent_salt ? 'agent-password' : 'password-input').focus()
 }
 
 async function handleControlMessage(event, { isCurrentSession = () => true } = {}) {
@@ -1722,13 +1731,35 @@ function requestFileList(channel, subpath) {
   channel.send(JSON.stringify({ type: 'list_request', path: subpath }))
 }
 
-function submitPassword() {
-  sessionPassword = $('password-input').value
-  if (galleryMode) {
-    ws.send(JSON.stringify({ type: 'password_submit', code: sessionCode, password: sessionPassword }))
-    return
+async function submitPassword() {
+  if (!challenge) return
+  const pending = challenge
+  const socket = ws
+  const password = pending.needShare ? $('password-input').value : sessionPassword
+  const shared = pending.salt ? $('agent-password').value : ''
+  const button = $('unlock')
+  button.disabled = true
+  $('password-error').textContent = ''
+  try {
+    const message = immichPasswordRequired
+      ? { type: 'password_submit', code: sessionCode, password }
+      : { type: 'join', hmac: password ? await computeHMAC(password, pending.nonce) : '' }
+    if (pending.salt) message.agent_proof = await agentProof(shared, pending.salt, pending.nonce)
+    if (socket !== ws || challenge !== pending) return
+    socket.send(JSON.stringify(message))
+    challenge = null
+    sessionPassword = ''
+    $('password-input').value = ''
+    $('agent-password').value = ''
+    for (const button of document.querySelectorAll('.access-field button')) {
+      $(button.getAttribute('aria-controls')).type = 'password'
+      button.setAttribute('aria-pressed', 'false')
+    }
+  } catch {
+    if (socket !== ws || challenge !== pending) return
+    button.disabled = false
+    $('password-error').textContent = 'Could not unlock this share. Reload and try again over HTTPS.'
   }
-  sendJoin()
 }
 
 async function handleError(msg) {
@@ -1918,13 +1949,15 @@ function resetUI() {
   const passwordInput = $('password-input')
   passwordInput.value = ''
   passwordInput.disabled = false
-  document.querySelector('#password-section button').disabled = false
+  $('unlock').disabled = false
   renderDownloadWarning(null)
   clearClosedTransferSession()
   activeDownload = null
   currentFile = null
   resetDownloadCounters()
-  pendingNonce = null
+  challenge = null
+  immichPasswordRequired = false
+  $('agent-password').value = ''
   currentPath = []
   sessionPassword = ''
   galleryController?.destroy()
@@ -2323,6 +2356,14 @@ function initFromURL() {
 if (typeof window !== 'undefined') {
   publishGlobalActions(window, { join, submitPassword, navigateTo })
   document.addEventListener('DOMContentLoaded', () => {
+    for (const button of document.querySelectorAll('.access-field button')) {
+      const input = $(button.getAttribute('aria-controls'))
+      button.addEventListener('click', () => {
+        const show = input.type === 'password'
+        input.type = show ? 'text' : 'password'
+        button.setAttribute('aria-pressed', String(show))
+      })
+    }
     initFromURL()
     if ($('code').value) join()
   })
@@ -2377,6 +2418,8 @@ export const __test = {
     }
   },
   setGallerySession({ galleryMode: nextGalleryMode, sessionCode: nextSessionCode, socket }) {
+    immichPasswordRequired = false
+    challenge = null
     galleryMode = nextGalleryMode
     sessionCode = nextSessionCode
     ws = socket
@@ -2399,6 +2442,7 @@ export const __test = {
   handleBulkMessage,
   requestFile,
   submitPassword,
+  handleAccessMessage,
   handleTransferClosure,
   handleError,
   requestThumbnailBatch,

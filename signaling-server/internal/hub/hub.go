@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/coder/websocket"
 )
@@ -23,6 +24,7 @@ type browserOwner struct {
 
 type Hub struct {
 	mu              sync.RWMutex
+	authBudget      map[string]time.Time
 	agents          map[string]*websocket.Conn // apiKey → conn
 	codes           map[string]string          // code → apiKey
 	pairs           map[string]*pair           // sessionID → pair
@@ -35,6 +37,7 @@ type Hub struct {
 
 func New() *Hub {
 	return &Hub{
+		authBudget:      make(map[string]time.Time),
 		agents:          make(map[string]*websocket.Conn),
 		codes:           make(map[string]string),
 		pairs:           make(map[string]*pair),
@@ -74,6 +77,7 @@ func (h *Hub) UnregisterAgent(apiKey string, expected *websocket.Conn) {
 	delete(h.connWrites, expected)
 	if h.agents[apiKey] == expected {
 		delete(h.agents, apiKey)
+		delete(h.authBudget, apiKey)
 	}
 }
 
@@ -217,6 +221,7 @@ func (h *Hub) CloseAgent(apiKeyID string) {
 	h.mu.Lock()
 	conn := h.agents[apiKeyID]
 	delete(h.agents, apiKeyID)
+	delete(h.authBudget, apiKeyID)
 	delete(h.connWrites, conn)
 
 	var browserConns []*websocket.Conn
@@ -292,4 +297,23 @@ func (h *Hub) CloseBrowserConnWithError(ctx context.Context, apiKeyID string, ag
 	}
 	h.send(ctx, conn, map[string]string{"type": "error", "message": message})
 	conn.Close(websocket.StatusNormalClosure, message)
+}
+
+// AllowAuthMessage limits challenges and submissions across all connections to an agent.
+// Each message reserves half a second, with room for 60 messages at once.
+func (h *Hub) AllowAuthMessage(apiKey string, now time.Time) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.agents[apiKey] == nil {
+		return false
+	}
+	next := h.authBudget[apiKey]
+	if next.Before(now) {
+		next = now
+	}
+	if !next.Before(now.Add(30 * time.Second)) {
+		return false
+	}
+	h.authBudget[apiKey] = next.Add(500 * time.Millisecond)
+	return true
 }

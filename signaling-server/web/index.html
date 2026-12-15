@@ -20,9 +20,29 @@
     button:disabled { opacity: 0.5; cursor: not-allowed; }
 
     #status { margin: 16px 0; color: #a1a1aa; font-size: 0.9rem; min-height: 1.2em; }
-    #password-section { margin-top: 16px; }
-    #password-section p { margin-bottom: 8px; color: #d4d4d8; }
-    #password-error { color: #f38ba8; margin-top: 8px; font-size: 0.9rem; min-height: 1.2em; }
+    #password-section {
+      position: fixed; inset: 0; z-index: 10; overflow: auto; padding: 70px 16px 40px;
+      background: radial-gradient(ellipse at 50% 10%, #222b48, #10131f 70%); color: #f4f6ff;
+    }
+    #password-section:not(.hidden) { display: flex; }
+    #password-section svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .access-brand { position: absolute; top: 20px; left: 24px; display: flex; align-items: center; gap: 8px; letter-spacing: -.65px; }
+    .access-brand svg { color: #a9c9ff; }
+    .access-card {
+      width: 100%; max-width: 362px; margin: auto; border: 1px solid #343c54; border-radius: 22px;
+      background: #1b2031; padding: clamp(18px, 6vw, 29px); text-align: center; box-shadow: 0 24px 50px #0002;
+    }
+    .access-icon { display: grid; place-items: center; width: 50px; height: 50px; margin: 0 auto 18px; border-radius: 17px; background: #a9c9ff17; color: #a9c9ff; border: 1px solid #a9c9ff33; }
+    .access-card h1 { font-size: 25px; line-height: 1.16; letter-spacing: -.9px; }
+    .access-card p { margin: 9px auto 22px; font-size: 14px; line-height: 1.45; max-width: 265px; color: #afb9cf; }
+    .access-field { text-align: left; margin-top: 14px; position: relative; }
+    .access-field label { font-weight: 600; font-size: 13px; }
+    .access-field input { margin-top: 7px; height: 46px; border-radius: 11px; background: #131825; border-color: #343c54; padding-right: 46px; }
+    .access-field input:focus { border-color: #a9c9ff; }
+    .access-field button { position: absolute; bottom: 1px; right: 1px; width: 44px; height: 44px; display: grid; place-items: center; background: transparent; color: #afb9cf; padding: 0; }
+    .access-field button[aria-pressed=true] { color: #a9c9ff; background: #a9c9ff17; }
+    #unlock { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; height: 45px; margin-top: 14px; background: #a9c9ff; color: #101a35; font-weight: 600; border-radius: 11px; }
+    #password-error:not(:empty) { color: #ffb4c7; margin-top: 12px; font-size: 14px; }
     #file-list { margin-top: 8px; }
 
     .file-item { padding: 12px 14px; background: #27272a; border-radius: 8px; margin: 6px 0; cursor: pointer; border-left: 3px solid #3f3f46; transition: border-color 0.2s; }
@@ -116,12 +136,26 @@
   <script>if (/^\/[is]\/.+/.test(location.pathname)) document.getElementById('code').disabled = true</script>
   <div id="status"></div>
   <div id="download-warning" class="download-warning hidden" role="status" aria-live="polite"></div>
-  <div id="password-section" class="hidden">
-    <p>This share is password protected.</p>
-    <input id="password-input" type="password" placeholder="Enter password" />
-    <button onclick="submitPassword()">Unlock</button>
-    <div id="password-error"></div>
-  </div>
+  <form id="password-section" class="hidden" onsubmit="event.preventDefault(); submitPassword()">
+    <strong class="access-brand"><svg aria-hidden="true" width="26" height="24" viewBox="0 0 28 24"><path d="M2 18h24M7 22V3m14 19V3M2 13q4-2 5-8c4 11 10 11 14 0q1 6 5 8M11 12v5m6-5v5"/></svg>ShareBridge</strong>
+    <div class="access-card">
+      <div class="access-icon"><svg aria-hidden="true" width="25" height="25" viewBox="0 0 24 24"><rect x="4.5" y="10" width="15" height="11.5" rx="3"/><path d="M7.5 10V7a4.5 4.5 0 0 1 9 0v3M12 15v2"/></svg></div>
+      <h1 id="access-title"></h1>
+      <p id="access-help"></p>
+      <div class="access-field" id="agent-password-label" hidden>
+        <label for="agent-password">ShareBridge password</label>
+        <input id="agent-password" type="password" autocomplete="off" placeholder="Enter password" />
+        <button type="button" aria-label="Show ShareBridge password" aria-controls="agent-password" aria-pressed="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M2 12Q12-3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3.3"/></svg></button>
+      </div>
+      <div class="access-field" id="share-password-label" hidden>
+        <label for="password-input" id="share-password-title">Share password</label>
+        <input id="password-input" type="password" autocomplete="off" placeholder="Enter password" />
+        <button type="button" aria-label="Show share password" aria-controls="password-input" aria-pressed="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M2 12Q12-3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3.3"/></svg></button>
+      </div>
+      <button id="unlock" type="submit">Open share <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button>
+      <div id="password-error" role="alert"></div>
+    </div>
+  </form>
   <div id="connection-status" class="hidden">
     <span id="connection-type" class="connection-badge">● Connected</span>
   </div>

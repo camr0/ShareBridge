@@ -337,9 +337,9 @@ func (m *mockSignalingClient) unregisteredCode(code string) bool {
 func newTestDaemon(t *testing.T) (*Daemon, *mockSignalingClient) {
 	t.Helper()
 	cfg := &config.Config{
-		SignalingURL:      "ws://localhost:8080",
-		APIKey:            "test-key",
-		DefaultRelayOnly:  true,
+		SignalingURL:     "ws://localhost:8080",
+		APIKey:           "test-key",
+		DefaultRelayOnly: true,
 	}
 	cfgMgr := &mockConfigManager{cfg: cfg}
 	st := newMockStore()
@@ -1347,6 +1347,7 @@ func TestHandleJoin_SendsAuthOKAfterHMACVerification(t *testing.T) {
 	}
 
 	d.nonces["conn-1"] = nonceEntry{
+		code:      "SHARE123",
 		nonce:     "abc123",
 		expiresAt: time.Now().Add(time.Minute),
 	}
@@ -1355,7 +1356,7 @@ func TestHandleJoin_SendsAuthOKAfterHMACVerification(t *testing.T) {
 	mac.Write([]byte("abc123"))
 	joinedHMAC := hex.EncodeToString(mac.Sum(nil))
 
-	d.handleJoin("conn-1", "SHARE123", joinedHMAC)
+	d.handleJoin("conn-1", "SHARE123", joinedHMAC, "")
 
 	// Check that auth_ok was sent with correct fields
 	if !sig.hasSentMessage("auth_ok", map[string]any{
@@ -1387,6 +1388,7 @@ func TestHandleJoin_RelayOnlySkipsDirectPeerCreation(t *testing.T) {
 	d.sessions["SHARE123"] = session
 
 	d.nonces["conn-1"] = nonceEntry{
+		code:      "SHARE123",
 		nonce:     "abc123",
 		expiresAt: time.Now().Add(time.Minute),
 	}
@@ -1395,7 +1397,7 @@ func TestHandleJoin_RelayOnlySkipsDirectPeerCreation(t *testing.T) {
 	mac.Write([]byte("abc123"))
 	joinedHMAC := hex.EncodeToString(mac.Sum(nil))
 
-	d.handleJoin("conn-1", "SHARE123", joinedHMAC)
+	d.handleJoin("conn-1", "SHARE123", joinedHMAC, "")
 	time.Sleep(100 * time.Millisecond)
 
 	if !sig.hasSentMessage("auth_ok", map[string]any{
@@ -1418,9 +1420,9 @@ func TestHandleJoin_ImmichUnprotectedRequiresNonceButSkipsHMAC(t *testing.T) {
 		Code: "IMMICHOPEN1", ShareType: "immich", RelayOnly: true,
 		peers: map[string]*peer.Peer{}, relayChannels: map[string]relayTransferChannel{},
 	}
-	d.nonces["conn1"] = nonceEntry{nonce: "abc123", expiresAt: time.Now().Add(time.Minute)}
+	d.nonces["conn1"] = nonceEntry{code: "IMMICHOPEN1", nonce: "abc123", expiresAt: time.Now().Add(time.Minute)}
 
-	d.handleJoin("conn1", "IMMICHOPEN1", "")
+	d.handleJoin("conn1", "IMMICHOPEN1", "", "")
 
 	require.True(t, sig.sentContains(`"type":"auth_ok"`))
 	require.True(t, sig.sentContains(`"code":"IMMICHOPEN1"`))
@@ -1432,9 +1434,9 @@ func TestHandleJoin_ImmichProtectedRejectsNonceJoin(t *testing.T) {
 		Code: "IMMICHPROTECTED1", ShareType: "immich", IsPasswordProtected: true, RelayOnly: true,
 		peers: map[string]*peer.Peer{}, relayChannels: map[string]relayTransferChannel{},
 	}
-	d.nonces["conn1"] = nonceEntry{nonce: "abc123", expiresAt: time.Now().Add(time.Minute)}
+	d.nonces["conn1"] = nonceEntry{code: "IMMICHPROTECTED1", nonce: "abc123", expiresAt: time.Now().Add(time.Minute)}
 
-	d.handleJoin("conn1", "IMMICHPROTECTED1", "")
+	d.handleJoin("conn1", "IMMICHPROTECTED1", "", "")
 
 	require.True(t, sig.sentContains(`"type":"auth_failed"`))
 	require.False(t, sig.sentContains(`"type":"auth_ok"`))
@@ -1449,7 +1451,7 @@ func TestHandlePasswordSubmit_ImmichValidatesWithClientBeforeAuthOK(t *testing.T
 		peers:        map[string]*peer.Peer{}, relayChannels: map[string]relayTransferChannel{},
 	}
 
-	d.handlePasswordSubmit("conn1", "IMMICHPASS1", "secret")
+	d.handlePasswordSubmit("conn1", "IMMICHPASS1", "secret", "")
 
 	require.Equal(t, "secret", fake.gotPassword)
 	require.True(t, sig.sentContains(`"type":"auth_ok"`))
@@ -1463,7 +1465,7 @@ func TestHandlePasswordSubmit_ImmichInvalidPasswordSendsAuthFail(t *testing.T) {
 		peers:        map[string]*peer.Peer{}, relayChannels: map[string]relayTransferChannel{},
 	}
 
-	d.handlePasswordSubmit("conn1", "IMMICHPASS1", "wrong")
+	d.handlePasswordSubmit("conn1", "IMMICHPASS1", "wrong", "")
 
 	require.True(t, sig.sentContains(`"type":"auth_fail"`))
 	require.False(t, sig.sentContains(`"type":"auth_ok"`))
@@ -1476,7 +1478,7 @@ func TestHandlePasswordSubmit_NonImmichSendsAuthFail(t *testing.T) {
 		peers: map[string]*peer.Peer{}, relayChannels: map[string]relayTransferChannel{},
 	}
 
-	d.handlePasswordSubmit("conn1", "WEBDAVPASS1", "secret")
+	d.handlePasswordSubmit("conn1", "WEBDAVPASS1", "secret", "")
 
 	require.True(t, sig.sentContains(`"type":"auth_fail"`))
 	require.False(t, sig.sentContains(`"type":"auth_ok"`))
@@ -2201,4 +2203,69 @@ func TestHandleRelayPrepare_RelayOnlySessionDoesNotCreateDirectPeer(t *testing.T
 		defer session.mu.Unlock()
 		return session.relayChannels["sid-relayonly"] != nil
 	}, 2*time.Second, time.Millisecond, "relay channel should be added to session")
+}
+
+func TestSharedPasswordRequiredOnEveryJoin(t *testing.T) {
+	const verifier = "01010101010101010101010101010101:086dc7c305a4a3d4215932976a60865521039eea9c1d5d6f1b3939cba07aa67c"
+	const proof = "f798c6809f4e6dce1fc5a9c76559173469f973b8db4a659dcdc7346c27a15ee4"
+	for _, kind := range []string{"file", "album", "protected album", "protected file"} {
+		t.Run(kind, func(t *testing.T) {
+			d, sig := newTestDaemon(t)
+			fake := &fakeImmichAuth{ok: true}
+			session := &Session{Code: "ABC12345", RelayOnly: true}
+			if kind == "album" || kind == "protected album" {
+				session.ShareType = "immich"
+				session.immichClient = fake
+				session.IsPasswordProtected = kind == "protected album"
+			}
+			var fileProof string
+			if kind == "protected file" {
+				session.Password = "file pass"
+				mac := hmac.New(sha256.New, []byte(session.Password))
+				mac.Write([]byte("example"))
+				fileProof = hex.EncodeToString(mac.Sum(nil))
+			}
+			d.sessions[session.Code] = session
+			cfg := *d.GetConfig()
+			cfg.SharePassword = verifier
+			require.NoError(t, d.SaveConfig(&cfg))
+			d.handleKnock("client", session.Code)
+			require.Equal(t, verifier[:32], sig.messagesSnapshot()[0]["agent_salt"])
+			issue := func() {
+				d.nonces["client"] = nonceEntry{code: session.Code, nonce: "example", expiresAt: time.Now().Add(time.Minute)}
+			}
+			submit := func(p string) string {
+				if session.IsPasswordProtected {
+					d.handlePasswordSubmit("client", session.Code, "album pass", p)
+				} else {
+					d.handleJoin("client", session.Code, fileProof, p)
+				}
+				msgs := sig.messagesSnapshot()
+				return msgs[len(msgs)-1]["type"].(string)
+			}
+			require.NotEqual(t, "auth_ok", submit(""))
+			issue()
+			require.NotEqual(t, "auth_ok", submit("wrong"))
+			require.Empty(t, fake.gotPassword)
+			issue()
+			if session.Password != "" {
+				d.handleJoin("client", session.Code, "", proof)
+				require.False(t, sig.sentContains(`"type":"auth_ok"`))
+				issue()
+			}
+			if session.IsPasswordProtected {
+				fake.ok = false
+				require.Equal(t, "auth_fail", submit(proof))
+				fake.ok = true
+				issue()
+			}
+			require.Equal(t, "auth_ok", submit(proof))
+			require.NotEqual(t, "auth_ok", submit(proof))
+			issue()
+			rotated := cfg
+			rotated.SharePassword = verifier[:33] + strings.Repeat("0", 64)
+			require.NoError(t, d.SaveConfig(&rotated))
+			require.NotEqual(t, "auth_ok", submit(proof))
+		})
+	}
 }

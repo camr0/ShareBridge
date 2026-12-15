@@ -184,27 +184,53 @@ func (ws *WebServer) saveSettingsHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	cfg := ws.daemon.GetConfig()
-	for _, field := range []struct {
-		env, key string
-		dst      *string
-	}{
-		{"SIGNALING_SERVER", "signaling_url", &cfg.SignalingURL},
-		{"SHAREBRIDGE_API_KEY", "api_key", &cfg.APIKey},
-		{"ALLOWED_SHAREBRIDGE_HOST", "allowed_host", &cfg.AllowedHost},
-		{"NC_ALLOWED_SHAREBRIDGE_HOST", "nc_allowed_host", &cfg.NCAllowedHost},
-	} {
-		if os.Getenv(field.env) == "" {
-			*field.dst = r.FormValue(field.key)
-		}
+	password := r.PostFormValue("share_password")
+	clearPassword := r.PostFormValue("clear_share_password") == "true"
+	if clearPassword && password != "" {
+		http.Error(w, "Choose either a new password or removal.", http.StatusBadRequest)
+		return
 	}
-	cfg.DefaultExpiry = parseFormInt(r, "default_expiry_hours", cfg.DefaultExpiry, 1)
-	cfg.DefaultMaxDownloads = parseFormInt(r, "default_max_downloads", cfg.DefaultMaxDownloads, 0)
-	cfg.DefaultRelayOnly = r.FormValue("default_relay_only") == "true"
-
-	if err := ws.daemon.SaveConfig(cfg); err != nil {
+	ws.settingsMu.Lock()
+	defer ws.settingsMu.Unlock()
+	cfg := *ws.daemon.GetConfig()
+	if clearPassword {
+		cfg.SharePassword = ""
+	} else if password != "" {
+		verifier, err := config.HashSharePassword(password)
+		if errors.Is(err, config.ErrSharePasswordLength) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err != nil {
+			http.Error(w, "Could not set the shared password.", http.StatusInternalServerError)
+			return
+		}
+		cfg.SharePassword = verifier
+	}
+	if r.PostFormValue("settings_scope") != "access" {
+		for _, field := range []struct {
+			env, key string
+			dst      *string
+		}{
+			{"SIGNALING_SERVER", "signaling_url", &cfg.SignalingURL},
+			{"SHAREBRIDGE_API_KEY", "api_key", &cfg.APIKey},
+			{"ALLOWED_SHAREBRIDGE_HOST", "allowed_host", &cfg.AllowedHost},
+			{"NC_ALLOWED_SHAREBRIDGE_HOST", "nc_allowed_host", &cfg.NCAllowedHost},
+		} {
+			if os.Getenv(field.env) == "" {
+				*field.dst = r.FormValue(field.key)
+			}
+		}
+		cfg.DefaultExpiry = parseFormInt(r, "default_expiry_hours", cfg.DefaultExpiry, 1)
+		cfg.DefaultMaxDownloads = parseFormInt(r, "default_max_downloads", cfg.DefaultMaxDownloads, 0)
+		cfg.DefaultRelayOnly = r.FormValue("default_relay_only") == "true"
+	}
+	if err := ws.daemon.SaveConfig(&cfg); err != nil {
 		http.Error(w, fmt.Sprintf("save config: %v", err), http.StatusInternalServerError)
 		return
+	}
+	if clearPassword || password != "" {
+		w.Header().Set("HX-Refresh", "true")
 	}
 	writeHTML(w, `<div class="success"><p>Settings saved successfully!</p></div>`)
 }

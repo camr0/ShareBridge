@@ -31,6 +31,7 @@ type Config struct {
 	DefaultRelayOnly    bool   `json:"default_relay_only"`
 	UIPort              int    `json:"ui_port"`           // default: 7878
 	UIAddr              string `json:"ui_addr,omitempty"` // default: 0.0.0.0
+	SharePassword       string `json:"share_password,omitempty"`
 	UIPassword          string `json:"ui_password,omitempty"`
 
 	// Legacy fields for backward compatibility
@@ -81,7 +82,7 @@ func NewManager() (*Manager, error) {
 		needsSave = true
 	}
 	if needsSave {
-		if err := m.save(); err != nil {
+		if err := m.save(*m.config); err != nil {
 			log.Printf("warning: could not persist updated agent config: %v", err)
 		}
 	}
@@ -102,8 +103,16 @@ func (m *Manager) FilePath() string {
 // Save persists the configuration to the config file.
 func (m *Manager) Save(cfg *Config) error {
 	cfg.ConfigVersion = currentConfigVersion
+	if cfg.SharePassword != "" {
+		if _, _, err := ParseSharePassword(cfg.SharePassword); err != nil {
+			return err
+		}
+	}
+	if err := m.save(*cfg); err != nil {
+		return err
+	}
 	m.config = cfg
-	return m.save()
+	return nil
 }
 
 // load reads config from file and then applies any explicit environment
@@ -132,10 +141,16 @@ func (m *Manager) load() (*Config, error) {
 		}
 
 		var metadata struct {
-			ConfigVersion int `json:"config_version"`
+			ConfigVersion int             `json:"config_version"`
+			SharePassword json.RawMessage `json:"share_password"`
 		}
 		if err := json.Unmarshal(data, &metadata); err != nil {
 			return nil, fmt.Errorf("read config version: %w", err)
+		}
+		if metadata.SharePassword != nil {
+			if _, _, err := ParseSharePassword(cfg.SharePassword); err != nil {
+				return nil, err
+			}
 		}
 		if metadata.ConfigVersion < currentConfigVersion {
 			cfg.ConfigVersion = currentConfigVersion
@@ -202,15 +217,12 @@ func (m *Manager) load() (*Config, error) {
 }
 
 // save atomically writes the configuration to the config file.
-func (m *Manager) save() error {
+func (m *Manager) save(cfg Config) error {
 	// Ensure directory exists
 	dir := filepath.Dir(m.filePath)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-
-	// Copy config to avoid modifying the in-memory value
-	cfg := *m.config
 
 	// Don't persist AgentAPIKey if it came from env var (allows temporary overrides)
 	if m.agentAPIKeyFromEnv {

@@ -376,3 +376,17 @@ func TestSendToAgent_NotConnected(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "agent not connected")
 }
+
+func TestAgentAuthBudget(t *testing.T) {
+	h := New()
+	h.RegisterAgent("first", &websocket.Conn{})
+	h.RegisterAgent("second", &websocket.Conn{})
+	now := time.Now()
+	for range 60 {
+		require.True(t, h.AllowAuthMessage("first", now))
+	}
+	require.False(t, h.AllowAuthMessage("first", now))
+	require.True(t, h.AllowAuthMessage("second", now))
+	require.True(t, h.AllowAuthMessage("first", now.Add(500*time.Millisecond)))
+	require.False(t, h.AllowAuthMessage("first", now.Add(500*time.Millisecond)))
+}

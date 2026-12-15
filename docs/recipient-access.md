@@ -1,10 +1,24 @@
 # Recipient access rules
 
-Proposed behavior for ShareBridge links. Owners choose a default once so they can keep using **Share** in Immich without configuring each link.
+## Set a ShareBridge password
+
+In the agent dashboard, open **Settings** and turn on **Shared password** under **Share access**. Enter a unique passphrase of at least 12 characters and save. Send the password separately from the link. Use a trusted connection to the agent dashboard and restrict who can change its settings.
+
+New connections to existing and future links require the password, including Immich quick shares. If Immich or a file share requires another password, both checks must pass. Rotating the password affects the next connection. It does not end open transfers. Standalone CLI shares read the setting at startup.
+
+Leave the field blank to keep the current password. Turn off the switch and save to remove only the ShareBridge password. The agent dashboard password is independent.
+
+## How verification works
+
+The agent stores a salted PBKDF2-SHA256 key with 600,000 iterations. Treat the agent configuration as a secret. The browser derives the key locally and sends a one-time HMAC proof. The signaling server forwards the proof and limits authentication messages across connections to each agent. This reduces repeated requests. It cannot stop all traffic, and heavy use can delay other recipients.
+
+The signaling service still delivers the browser code. A captured challenge and proof can be used to check password guesses offline. Choose a strong passphrase. The existing Immich password submission still travels through signaling, so use different passwords for the two checks.
+
+Deploy the signaling server and browser together before enabling the setting on an updated agent. Older clients cannot open a share that requires the new proof.
 
 ## Who can open a link?
 
-Every mode requires an active link. The table describes the additional checks ShareBridge would make.
+Every mode requires an active link. Approved accounts and Owner approval are planned. The table describes the additional checks ShareBridge would make.
 
 | Mode | Who gets in | What happens if a recipient forwards the link? |
 | --- | --- | --- |
@@ -17,7 +31,7 @@ Every mode requires an active link. The table describes the additional checks Sh
 
 **Owner approval** adds an email check to the same sign-in flow. The owner can invite any email address in advance. They do not have to approve each visit. For example, an invitation to Lee's work address works with any supported account that verifies that address. Lee's personal Gmail account alone would not qualify.
 
-## Setup and existing shares
+## Proposed setup and existing shares
 
 - Ask new owners to choose a mode during setup. Explain what a forwarded link reveals before they confirm.
 - Preserve existing installations on upgrade. Show the current mode and offer to protect existing shares when the owner changes the default.
@@ -27,7 +41,7 @@ Every mode requires an active link. The table describes the additional checks Sh
 
 ## Delivery order and acceptance tests
 
-1. **Link and shared password.** Create a quick share without an Immich password. Confirm the agent policy alone determines whether the recipient sees a prompt. Test a separate Immich password too. Let owners rotate the shared password and invalidate remembered access. Limit repeated guesses.
+1. **Link and shared password.** The agent-wide setting is available. Remembered access is future work. Create a quick share without an Immich password. Confirm the agent policy alone determines whether the recipient sees a prompt. Test a separate Immich password too. Let owners rotate the shared password and invalidate remembered access. Limit repeated guesses.
 2. **Approved accounts.** Offer Google, GitHub, and ShareBridge sign-in. Require a verified email. If the provider supplies none, offer email verification. Test a signed-out visitor, an unverified address, and two unrelated verified accounts. Both verified accounts should get in.
 3. **Owner approval.** Reuse sign-in and match a verified address against the current invite list. Test a forwarded link, a removed recipient, and an empty list. A typed address alone never proves ownership.
 4. **Immich integration.** Check whether Immich exposes the intended recipients, their verified addresses, and membership changes. Test removal and loss of sync before enabling imports. Keep manual invitations available. Never interpret missing data as permission to open a share.

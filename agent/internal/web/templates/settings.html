@@ -1,5 +1,30 @@
 {{define "env-note"}}{{if .Var}}<small id="{{.ID}}" class="env-managed-note">Managed by environment variable <code>{{.Var}}</code>. Remove it to edit this in the UI.</small>{{end}}{{end}}
 {{define "content"}}
+<section class="access-stage">
+    <form class="access-settings" method="post" hx-put="/api/settings" hx-target="#access-result"
+        hx-on::response-error="document.getElementById('access-result').textContent = event.detail.xhr.responseText">
+        <input type="hidden" name="settings_scope" value="access">
+        <h2>Share access</h2>
+        <p>Require the same ShareBridge password for all shares on this agent.</p>
+        <label class="access-switch" for="access-enabled">Shared password
+            <input type="checkbox" role="switch" id="access-enabled" {{if .Config.SharePassword}}checked{{end}}
+                onchange="document.getElementById('access-fields').hidden = !this.checked; document.getElementById('share-password').disabled = !this.checked; document.getElementById('remove-password').disabled = this.checked">
+        </label>
+        <input id="remove-password" type="hidden" name="clear_share_password" value="true" {{if .Config.SharePassword}}disabled{{end}}>
+        <div id="access-fields" {{if not .Config.SharePassword}}hidden{{end}}>
+            <label for="share-password">{{if .Config.SharePassword}}New ShareBridge password{{else}}ShareBridge password{{end}}</label>
+            <input type="password" id="share-password" name="share_password" minlength="12" {{if not .Config.SharePassword}}disabled required{{end}}
+                autocomplete="new-password" aria-describedby="share-password-help"
+                placeholder="{{if .Config.SharePassword}}Leave blank to keep current password{{else}}At least 12 characters{{end}}">
+            <small id="share-password-help">Use at least 12 characters. If a share has its own password, recipients will need both.</small>
+        </div>
+        {{if .Config.SharePassword}}<small class="remove-warning">Saving will remove the ShareBridge password from all links. Individual share passwords still apply.</small>{{end}}
+        <small>Changes apply to new connections on existing and future links. Your dashboard password stays separate.</small>
+        <button type="submit">Save access settings →</button>
+        <div id="access-result" role="status"></div>
+    </form>
+</section>
+
 <article>
     <header>
         <hgroup>
@@ -8,7 +33,8 @@
         </hgroup>
     </header>
 
-    <form hx-put="/api/settings" hx-target="#settings-result">
+    <form method="post" hx-put="/api/settings" hx-target="#settings-result"
+        hx-on::response-error="document.getElementById('settings-result').textContent = event.detail.xhr.responseText">
         <fieldset>
             <legend>Signaling Server</legend>
             <div class="grid">
@@ -93,7 +119,7 @@
             <button type="reset">Reset</button>
         </div>
 
-        <div id="settings-result"></div>
+        <div id="settings-result" role="status"></div>
     </form>
 </article>
 

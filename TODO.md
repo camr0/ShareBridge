@@ -45,7 +45,8 @@ The [agent](agent/internal/directwt/server.go) currently advertises IPv4 interfa
 
 See [Recipient access rules](docs/recipient-access.md) for the proposed setup flow, examples, and acceptance tests. These policies govern people opening links. Agent dashboard login is separate.
 
-- [ ] Let owners choose an agent default at setup. Start with **Anyone with the link** and **Shared password**. Apply the choice to quick shares from Immich.
+- [x] Add an optional **Shared password** in agent settings for new connections to all shares, including Immich quick shares. Keep **Anyone with the link** as the default when the source has no password.
+- [ ] Offer the policy choice during initial setup. Show the effective policy on each link and explain when two passwords are required.
 - [ ] Add **Approved accounts**. Anyone with the link and a verified Google, GitHub, or ShareBridge identity can open it.
 - [ ] Build **Owner approval** on Approved accounts. Require a verified email address on the owner's invite list.
 - [ ] Investigate whether Immich exposes explicit recipients and revocations that ShareBridge can keep in sync.

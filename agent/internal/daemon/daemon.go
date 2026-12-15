@@ -25,12 +25,14 @@ import (
 	"sharebridge/agent/internal/multilane"
 	"sharebridge/agent/internal/peer"
 	"sharebridge/agent/internal/relaychannel"
+	"sharebridge/agent/internal/shareauth"
 	"sharebridge/agent/internal/signaling"
 	"sharebridge/agent/internal/store"
 	"sharebridge/agent/internal/transfer"
 )
 
 type nonceEntry struct {
+	code      string
 	nonce     string
 	expiresAt time.Time
 }
@@ -317,7 +319,7 @@ func (d *Daemon) Start(ctx context.Context) <-chan error {
 
 	d.loadSessionsFromStore(ctx)
 
-	if d.config.ImmichURL != "" && d.config.ImmichAPIKey != "" {
+	if cfg := d.GetConfig(); cfg.ImmichURL != "" && cfg.ImmichAPIKey != "" {
 		go d.runImmichPoller(ctx)
 	}
 	go runEvery(ctx, time.Minute, d.pruneExpiredSessions)
@@ -521,9 +523,9 @@ func (d *Daemon) handleSignalingMessage(msg signaling.Message) {
 	case "knock":
 		go d.handleKnock(msg.ConnID, msg.Code)
 	case "join":
-		go d.handleJoin(msg.ConnID, msg.Code, msg.HMAC)
+		go d.handleJoin(msg.ConnID, msg.Code, msg.HMAC, msg.AgentProof)
 	case "password_submit":
-		go d.handlePasswordSubmit(msg.ConnID, msg.Code, msg.Password)
+		go d.handlePasswordSubmit(msg.ConnID, msg.Code, msg.Password, msg.AgentProof)
 	case "answer":
 		d.handleAnswer(msg.PeerID, msg.SDP)
 	case "ice_candidate":
@@ -542,6 +544,11 @@ func (d *Daemon) handleKnock(connID, sessionCode string) {
 		return
 	}
 
+	salt, err := shareauth.Salt(d.GetConfig().SharePassword)
+	if err != nil {
+		d.sendSignal(map[string]any{"type": "auth_failed", "conn_id": connID})
+		return
+	}
 	nonceBytes := make([]byte, 32)
 	if _, err := rand.Read(nonceBytes); err != nil {
 		log.Printf("generate nonce for session %s: %v", sessionCode, err)
@@ -556,7 +563,7 @@ func (d *Daemon) handleKnock(connID, sessionCode string) {
 			delete(d.nonces, id)
 		}
 	}
-	d.nonces[connID] = nonceEntry{nonce: nonce, expiresAt: now.Add(60 * time.Second)}
+	d.nonces[connID] = nonceEntry{code: sessionCode, nonce: nonce, expiresAt: now.Add(2 * time.Minute)}
 	d.noncesMu.Unlock()
 
 	d.sendSignal(map[string]any{
@@ -564,25 +571,28 @@ func (d *Daemon) handleKnock(connID, sessionCode string) {
 		"conn_id":      connID,
 		"value":        nonce,
 		"has_password": session.Password != "",
+		"agent_salt":   salt,
 	})
 	log.Printf("nonce sent for session %s conn %s", sessionCode, connID)
 }
 
-func (d *Daemon) handleJoin(connID, sessionCode, receivedHMAC string) {
+func (d *Daemon) takeChallenge(connID, code string) (string, bool) {
+	d.noncesMu.Lock()
+	defer d.noncesMu.Unlock()
+	entry, found := d.nonces[connID]
+	delete(d.nonces, connID)
+	return entry.nonce, found && entry.code == code && time.Now().Before(entry.expiresAt)
+}
+
+func (d *Daemon) handleJoin(connID, sessionCode, receivedHMAC, proof string) {
 	session := d.GetSession(sessionCode)
 	if session == nil {
 		log.Printf("join for unknown session %s", sessionCode)
 		return
 	}
 
-	// Atomically consume nonce before verifying so concurrent joins cannot reuse it.
-	d.noncesMu.Lock()
-	entry, found := d.nonces[connID]
-	delete(d.nonces, connID)
-	d.noncesMu.Unlock()
-
-	if !found || time.Now().After(entry.expiresAt) {
-		log.Printf("join with expired/missing nonce: session %s conn %s", sessionCode, connID)
+	nonce, valid := d.takeChallenge(connID, sessionCode)
+	if !valid || !shareauth.Verify(d.GetConfig().SharePassword, nonce, proof) {
 		d.sendSignal(map[string]any{"type": "auth_failed", "conn_id": connID})
 		return
 	}
@@ -595,7 +605,7 @@ func (d *Daemon) handleJoin(connID, sessionCode, receivedHMAC string) {
 
 	if session.Password != "" && session.ShareType != "immich" {
 		mac := hmac.New(sha256.New, []byte(session.Password))
-		mac.Write([]byte(entry.nonce))
+		mac.Write([]byte(nonce))
 		receivedBytes, err := hex.DecodeString(receivedHMAC)
 		if err != nil || !hmac.Equal(mac.Sum(nil), receivedBytes) {
 			log.Printf("HMAC mismatch for session %s conn %s", sessionCode, connID)
@@ -614,11 +624,17 @@ func (d *Daemon) handleJoin(connID, sessionCode, receivedHMAC string) {
 	go d.createPeer(connID, sessionCode)
 }
 
-func (d *Daemon) handlePasswordSubmit(connID, sessionCode, password string) {
+func (d *Daemon) handlePasswordSubmit(connID, sessionCode, password, proof string) {
+	nonce, valid := d.takeChallenge(connID, sessionCode)
+	verifier := d.GetConfig().SharePassword
+	if verifier != "" && (!valid || !shareauth.Verify(verifier, nonce, proof)) {
+		d.sendSignal(map[string]any{"type": "auth_fail", "conn_id": connID, "code": sessionCode})
+		return
+	}
 	session := d.GetSession(sessionCode)
 	msgType := "auth_fail"
 	if session != nil && session.ShareType == "immich" && session.immichClient != nil {
-		if ok, err := session.immichClient.ValidatePassword(context.Background(), password); err == nil && ok {
+		if ok, err := session.immichClient.ValidatePassword(context.Background(), password); err == nil && ok && d.GetConfig().SharePassword == verifier {
 			msgType = "auth_ok"
 		}
 	}
@@ -848,7 +864,7 @@ func (d *Daemon) handleRelayPrepare(msg signaling.Message) {
 		return
 	}
 
-	relayURL := signaling.RelayWebSocketURL(d.config.SignalingURL)
+	relayURL := signaling.RelayWebSocketURL(d.GetConfig().SignalingURL)
 	var channel relayTransferChannel
 	if d.newRelayChannel != nil {
 		channel, err = d.newRelayChannel(relayChannelConfig{
@@ -985,7 +1001,7 @@ func (d *Daemon) runImmichPoller(ctx context.Context) {
 		}
 	}
 	sync()
-	interval := time.Duration(d.config.ImmichPollInterval) * time.Second
+	interval := time.Duration(d.GetConfig().ImmichPollInterval) * time.Second
 	if interval <= 0 {
 		interval = 30 * time.Second
 	}
@@ -1048,10 +1064,11 @@ func (d *Daemon) syncImmichShares(ctx context.Context) error {
 }
 
 func (d *Daemon) immichConfig(shareKey string) immich.Config {
+	cfg := d.GetConfig()
 	return immich.Config{
-		BaseURL:     d.config.ImmichURL,
-		AllowedHost: d.config.ImmichAllowedHost,
-		APIKey:      d.config.ImmichAPIKey,
+		BaseURL:     cfg.ImmichURL,
+		AllowedHost: cfg.ImmichAllowedHost,
+		APIKey:      cfg.ImmichAPIKey,
 		ShareKey:    shareKey,
 	}
 }
@@ -1250,11 +1267,13 @@ func (d *Daemon) GetConfigPath() string {
 // SaveConfig updates and persists the configuration.
 func (d *Daemon) SaveConfig(cfg *config.Config) error {
 	d.mu.Lock()
-	d.config = cfg
-	d.mu.Unlock()
+	defer d.mu.Unlock()
 	if mgr, ok := d.configMgr.(*config.Manager); ok {
-		return mgr.Save(cfg)
+		if err := mgr.Save(cfg); err != nil {
+			return err
+		}
 	}
+	d.config = cfg
 	return nil
 }
 

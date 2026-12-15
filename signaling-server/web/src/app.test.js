@@ -437,72 +437,60 @@ test('relay_policy in gallery mode does not request the file list on channel ope
   assert.equal(statuses.at(-1), 'Loading gallery...')
 })
 
-test('password_required shows the Immich password form', async () => {
-  const statuses = []
-  const shown = []
-  const hidden = []
-
-  const controller = installSessionMessageHandler({
-    updateStatus: (msg) => statuses.push(msg),
-    connectTransferChannel: async () => { throw new Error('unexpected connect') },
-    requestFileList: () => {},
-    applyConnectionBadge: () => {},
-    decodeRelayPolicyToken: () => ({}),
-    hideSection: (id) => hidden.push(id),
-    showSection: (id) => shown.push(id),
-  })
-
-  await controller.handleMessage({ type: 'password_required' })
-
-  assert.deepEqual(hidden, ['join-section'])
-  assert.deepEqual(shown, ['password-section'])
-  assert.equal(statuses.at(-1), 'This Immich share is password protected.')
-})
-
-test('auth_fail keeps the password form visible with remaining attempts', async () => {
-  const statuses = []
-  const shown = []
-
-  const controller = installSessionMessageHandler({
-    updateStatus: (msg) => statuses.push(msg),
-    connectTransferChannel: async () => { throw new Error('unexpected connect') },
-    requestFileList: () => {},
-    applyConnectionBadge: () => {},
-    decodeRelayPolicyToken: () => ({}),
-    hideSection: () => {},
-    showSection: (id) => shown.push(id),
-  })
-
-  await controller.handleMessage({ type: 'auth_fail', attempts_remaining: 2 })
-
-  assert.deepEqual(shown, ['password-section'])
-  assert.equal(statuses.at(-1), 'Incorrect password. 2 attempts remaining.')
-})
-
-test('submitPassword in gallery mode sends password_submit instead of join', () => {
-  const sent = []
+test('recipient challenges keep agent and per-share passwords separate', async (t) => {
   const originalDocument = globalThis.document
-  globalThis.document = {
-    getElementById(id) {
-      assert.equal(id, 'password-input')
-      return { value: 'secret' }
-    },
-  }
-
-  try {
-    __test.setGallerySession({
-      galleryMode: true,
-      sessionCode: 'immich-code',
-      socket: { send: (payload) => sent.push(JSON.parse(payload)) },
-    })
-
-    __test.submitPassword()
-
-    assert.deepEqual(sent, [{ type: 'password_submit', code: 'immich-code', password: 'secret' }])
-  } finally {
+  const sent = []
+  const fields = {}
+  const field = id => fields[id] ??= { value: '', focus() {}, classList: { add() {}, remove() {} } }
+  globalThis.document = { getElementById: field, querySelectorAll: () => [] }
+  t.after(() => {
     globalThis.document = originalDocument
     __test.setGallerySession({ galleryMode: false, sessionCode: '', socket: null })
-  }
+  })
+  const socket = { send: payload => sent.push(JSON.parse(payload)) }
+  const nonce = { type: 'nonce', value: 'example', agent_salt: '01'.repeat(16) }
+  const proof = 'f798c6809f4e6dce1fc5a9c76559173469f973b8db4a659dcdc7346c27a15ee4'
+  __test.setGallerySession({ galleryMode: true, sessionCode: 'immich-code', socket })
+  await __test.handleAccessMessage(nonce)
+  assert.equal(field('share-password-label').hidden, true)
+  assert.equal(field('agent-password').required, true)
+  field('agent-password').value = 'test shared phrase'
+  await __test.submitPassword()
+  assert.deepEqual(sent.pop(), { type: 'join', hmac: '', agent_proof: proof })
+  assert.equal(field('agent-password').value, '')
+  await __test.handleAccessMessage({ type: 'auth_failed', attempts_remaining: 2 })
+  assert.match(field('password-error').textContent, /2 attempts/)
+  assert.deepEqual(sent.pop(), { type: 'knock' })
+
+  await __test.handleAccessMessage({ type: 'password_required' })
+  assert.deepEqual(sent.pop(), { type: 'password_challenge' })
+  await __test.handleAccessMessage(nonce)
+  assert.equal(field('password-input').required, true)
+  assert.equal(field('access-title').textContent, 'Two passwords required')
+  assert.match(field('access-help').textContent, /ShareBridge password and the separate Immich password/)
+  field('agent-password').value = 'test shared phrase'
+  field('password-input').value = 'album secret'
+  await __test.submitPassword()
+  assert.deepEqual(sent.pop(), { type: 'password_submit', code: 'immich-code', password: 'album secret', agent_proof: proof })
+  await __test.handleAccessMessage({ type: 'auth_fail', attempts_remaining: 4 })
+  assert.deepEqual(sent.pop(), { type: 'password_challenge' })
+  await __test.handleAccessMessage({ type: 'nonce', value: 'example' })
+  assert.equal(field('agent-password-label').hidden, true)
+  field('password-input').value = 'album secret'
+  await __test.submitPassword()
+  assert.deepEqual(sent.pop(), { type: 'password_submit', code: 'immich-code', password: 'album secret' })
+
+  __test.setGallerySession({ galleryMode: false, sessionCode: 'file-code', socket })
+  await __test.handleAccessMessage({ ...nonce, has_password: true })
+  field('agent-password').value = 'test shared phrase'
+  field('password-input').value = 'file password'
+  await __test.submitPassword()
+  const join = sent.pop()
+  assert.equal(join.agent_proof, proof)
+  assert.match(join.hmac, /^[0-9a-f]{64}$/)
+  assert.equal(join.password, undefined)
+  await __test.handleAccessMessage({ type: 'nonce', value: 'auto' })
+  assert.deepEqual(sent, [{ type: 'join', hmac: '' }])
 })
 
 test('handleTransferMessage routes thumbnail_list to the gallery controller', async () => {
@@ -671,6 +659,8 @@ test('gallery mode recreates its controller after reset before handling thumbnai
     'breadcrumb',
     'password-error',
     'password-input',
+    'agent-password',
+    'unlock',
     'download-warning',
     'gallery-root',
   ]) {
