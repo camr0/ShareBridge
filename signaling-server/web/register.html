@@ -129,7 +129,7 @@
       <div id="auth-divider" class="auth-divider" hidden>or sign up with email</div>
       <div id="no-methods" class="empty-methods" hidden>No sign-in methods are configured on this server.</div>
       <div id="auth-methods-error" class="auth-methods-error" hidden>
-        <span id="auth-methods-error-text"></span>
+        <span>Unable to load sign-in methods. Check your connection and try again.</span>
         <button type="button" id="auth-methods-retry">Retry</button>
       </div>
 
@@ -161,8 +161,7 @@
   </main>
 
   <script type="module">
-    import { signInWithOAuth } from '/src/oauth.js';
-    import { accessPageViewState } from '/src/signInMethods.js';
+    import { initAccessPage } from '/src/accessPage.js';
 
     const $ = (id) => document.getElementById(id);
     const form = $('register-form');
@@ -175,81 +174,8 @@
     const passwordError = $('password-error');
     const confirmError = $('confirm-password-error');
     const passwordRequirements = $('password-requirements');
-    const oauthStack = $('oauth-stack');
-    const authLoading = $('auth-loading');
-    const authDivider = $('auth-divider');
-    const noMethods = $('no-methods');
-    const authMethodsError = $('auth-methods-error');
-    const authMethodsErrorText = $('auth-methods-error-text');
-    const authMethodsRetry = $('auth-methods-retry');
+
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-    const PROVIDER_ICONS = {
-      google: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.5 12.3c0-.9-.1-1.5-.3-2.3H12v4.4h6.5c-.1 1.1-.8 2.7-2.4 3.8l3.7 2.9c2.2-2.1 3.7-5.1 3.7-8.8Z"/><path fill="#34A853" d="M12 24c3.2 0 5.9-1.1 7.9-2.9l-3.7-2.9c-1 .7-2.4 1.2-4.2 1.2-3.2 0-5.9-2.1-6.9-5l-3.9 3C3.2 21.3 7.3 24 12 24Z"/><path fill="#FBBC05" d="M5.1 14.4c-.3-.8-.4-1.6-.4-2.4s.1-1.7.4-2.4l-3.9-3C.4 8.2 0 10 0 12s.4 3.7 1.2 5.4l3.9-3Z"/><path fill="#EA4335" d="M12 4.7c2.3 0 3.8 1 4.7 1.8l3.4-3.3C18 1.2 15.2 0 12 0 7.3 0 3.2 2.7 1.2 6.6l3.9 3c1-2.9 3.7-4.9 6.9-4.9Z"/></svg>',
-      github: '<svg class="fill" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .5a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2c-3.3.7-4-1.6-4-1.6-.6-1.4-1.4-1.8-1.4-1.8-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1.1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-5.9 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.2 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0c2.3-1.5 3.3-1.2 3.3-1.2.6 1.7.2 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0 0 12 .5Z"/></svg>',
-    };
-
-    let oauthInFlight = false;
-
-    function renderAuthView(view) {
-      oauthStack.replaceChildren();
-      view.oauthProviders.forEach((provider) => {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'oauth-btn';
-        button.dataset.provider = provider.provider;
-        button.innerHTML = `${PROVIDER_ICONS[provider.provider] || ''}<span></span>`;
-        button.querySelector('span').textContent = provider.buttonLabel;
-        button.addEventListener('click', () => startOAuth(provider.provider));
-        oauthStack.appendChild(button);
-      });
-      form.hidden = !view.passwordVisible;
-      authLoading.hidden = !view.showLoading;
-      authLoading.textContent = view.loadingMessage;
-      authDivider.hidden = !view.showDivider;
-      authDivider.textContent = view.dividerText;
-      noMethods.hidden = !view.showNoMethods;
-      noMethods.textContent = view.emptyMessage;
-      authMethodsError.hidden = !view.showError;
-      authMethodsErrorText.textContent = view.errorMessage;
-      authMethodsRetry.hidden = !view.showRetry;
-    }
-
-    async function startOAuth(provider) {
-      if (oauthInFlight) return;
-      setNotice();
-      oauthInFlight = true;
-      const buttons = [...oauthStack.querySelectorAll('button')];
-      buttons.forEach((button) => { button.disabled = true; });
-      try {
-        const result = await signInWithOAuth({ provider });
-        if (result.token) localStorage.setItem('pb_token', result.token);
-        window.location.href = '/account';
-      } catch (error) {
-        setNotice('error', error.message || 'Sign-up failed. Please try again.');
-        buttons.forEach((button) => { button.disabled = false; });
-        oauthInFlight = false;
-      }
-    }
-
-    async function loadAuthMethods() {
-      renderAuthView(accessPageViewState({ mode: 'sign-up', status: 'loading' }));
-      try {
-        const response = await fetch('/api/collections/users/auth-methods', {
-          headers: { Accept: 'application/json' },
-        });
-        if (!response.ok) throw new Error('Failed to load sign-in methods.');
-        renderAuthView(accessPageViewState({
-          mode: 'sign-up',
-          status: 'ready',
-          authMethods: await response.json(),
-        }));
-      } catch {
-        renderAuthView(accessPageViewState({ mode: 'sign-up', status: 'error' }));
-      }
-    }
-
-    authMethodsRetry.addEventListener('click', loadAuthMethods);
 
     function setFieldError(input, errorEl, message = '') {
       input.classList.toggle('error', Boolean(message));
@@ -337,7 +263,7 @@
       }
     });
 
-    loadAuthMethods();
+    initAccessPage(form, 'sign-up', message => setNotice(message ? 'error' : '', message));
   </script>
 </body>
 </html>

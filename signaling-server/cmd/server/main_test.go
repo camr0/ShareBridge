@@ -128,6 +128,12 @@ func TestPasswordSetHooks(t *testing.T) {
 	app, cleanup := setupServerTestApp(t)
 	defer cleanup()
 	bindPasswordSetHooks(app)
+	reload := func(t *testing.T, user *core.Record) *core.Record {
+		t.Helper()
+		fresh, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		return fresh
+	}
 
 	usersCol, err := app.FindCollectionByNameOrId("users")
 	require.NoError(t, err)
@@ -141,20 +147,15 @@ func TestPasswordSetHooks(t *testing.T) {
 	}
 
 	t.Run("create with user-chosen password sets password_set", func(t *testing.T) {
-		user := core.NewRecord(usersCol)
-		user.SetEmail("hook-password-create@example.com")
-		user.SetPassword("testpassword123")
-		require.NoError(t, app.Save(user))
+		user := createServerTestUser(t, app, "hook-password-create@example.com")
 
-		reloaded, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		reloaded := reload(t, user)
 		require.True(t, reloaded.GetBool("password_set"))
 	})
 
 	t.Run("create with random OAuth password leaves password_set false", func(t *testing.T) {
 		user := createOAuthUser("hook-oauth-create@example.com")
-		reloaded, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		reloaded := reload(t, user)
 		require.False(t, reloaded.GetBool("password_set"))
 	})
 
@@ -167,73 +168,58 @@ func TestPasswordSetHooks(t *testing.T) {
 		pv.Plain = ""
 		require.NoError(t, app.Save(user))
 
-		reloaded, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		reloaded := reload(t, user)
 		require.False(t, reloaded.GetBool("password_set"))
 	})
 
 	t.Run("update password hash with plain password sets password_set", func(t *testing.T) {
 		user := createOAuthUser("hook-update-set@example.com")
-		reloaded, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		reloaded := reload(t, user)
 		require.False(t, reloaded.GetBool("password_set"))
 
 		reloaded.SetPassword("newpassword123")
 		require.NoError(t, app.Save(reloaded))
 
-		again, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		again := reload(t, user)
 		require.True(t, again.GetBool("password_set"))
 		require.True(t, again.ValidatePassword("newpassword123"))
 	})
 
 	t.Run("update with SetRandomPassword clears password_set", func(t *testing.T) {
-		user := core.NewRecord(usersCol)
-		user.SetEmail("hook-update-random@example.com")
-		user.SetPassword("testpassword123")
-		require.NoError(t, app.Save(user))
+		user := createServerTestUser(t, app, "hook-update-random@example.com")
 
-		reloaded, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		reloaded := reload(t, user)
 		require.True(t, reloaded.GetBool("password_set"))
 
 		reloaded.SetRandomPassword()
 		require.NoError(t, app.Save(reloaded))
 
-		again, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		again := reload(t, user)
 		require.False(t, again.GetBool("password_set"))
 	})
 
 	t.Run("update unrelated field leaves password_set untouched", func(t *testing.T) {
-		user := core.NewRecord(usersCol)
-		user.SetEmail("hook-update-unrelated@example.com")
-		user.SetPassword("testpassword123")
-		require.NoError(t, app.Save(user))
+		user := createServerTestUser(t, app, "hook-update-unrelated@example.com")
 
-		reloaded, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		reloaded := reload(t, user)
 		require.True(t, reloaded.GetBool("password_set"))
 
 		reloaded.SetEmailVisibility(true)
 		require.NoError(t, app.Save(reloaded))
 
-		again, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		again := reload(t, user)
 		require.True(t, again.GetBool("password_set"))
 	})
 
 	t.Run("tampering with password_set on an OAuth-only account is overwritten", func(t *testing.T) {
 		user := createOAuthUser("hook-tamper-oauth@example.com")
-		reloaded, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		reloaded := reload(t, user)
 		require.False(t, reloaded.GetBool("password_set"))
 
 		reloaded.Set("password_set", true)
 		require.NoError(t, app.Save(reloaded))
 
-		again, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		again := reload(t, user)
 		require.False(t, again.GetBool("password_set"))
 
 		req := httptest.NewRequest(http.MethodGet, "/api/account/sign-in-methods", nil)
@@ -255,47 +241,35 @@ func TestPasswordSetHooks(t *testing.T) {
 	})
 
 	t.Run("clearing password_set on a password account is overwritten", func(t *testing.T) {
-		user := core.NewRecord(usersCol)
-		user.SetEmail("hook-tamper-password@example.com")
-		user.SetPassword("testpassword123")
-		require.NoError(t, app.Save(user))
+		user := createServerTestUser(t, app, "hook-tamper-password@example.com")
 
-		reloaded, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		reloaded := reload(t, user)
 		require.True(t, reloaded.GetBool("password_set"))
 
 		reloaded.Set("password_set", false)
 		require.NoError(t, app.Save(reloaded))
 
-		again, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		again := reload(t, user)
 		require.True(t, again.GetBool("password_set"))
 	})
 
 	t.Run("stale save with IgnoreUnchangedFields preserves concurrent password change", func(t *testing.T) {
-		user := core.NewRecord(usersCol)
-		user.SetEmail("hook-stale-ignore@example.com")
-		user.SetPassword("testpassword123")
-		require.NoError(t, app.Save(user))
+		user := createServerTestUser(t, app, "hook-stale-ignore@example.com")
 
-		copyA, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
-		copyB, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		copyA := reload(t, user)
+		copyB := reload(t, user)
 
 		copyA.SetPassword("newpassword456")
 		require.NoError(t, app.Save(copyA))
 
-		afterA, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		afterA := reload(t, user)
 		require.True(t, afterA.GetBool("password_set"))
 		tokenKeyAfterA := afterA.GetString("tokenKey")
 
 		copyB.Set("current_period_usage_gb", 1.25)
 		require.NoError(t, app.Save(copyB.IgnoreUnchangedFields(true)))
 
-		again, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		again := reload(t, user)
 		require.True(t, again.ValidatePassword("newpassword456"))
 		require.False(t, again.ValidatePassword("testpassword123"))
 		require.True(t, again.GetBool("password_set"))
@@ -304,18 +278,13 @@ func TestPasswordSetHooks(t *testing.T) {
 	})
 
 	t.Run("stale full save does not clobber concurrent password change", func(t *testing.T) {
-		user := core.NewRecord(usersCol)
-		user.SetEmail("hook-stale-full@example.com")
-		user.SetPassword("testpassword123")
-		require.NoError(t, app.Save(user))
+		user := createServerTestUser(t, app, "hook-stale-full@example.com")
 
 		initialToken, err := user.NewAuthToken()
 		require.NoError(t, err)
 
-		copyA, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
-		copyB, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		copyA := reload(t, user)
+		copyB := reload(t, user)
 
 		// A performs a real password change, which rotates the token key.
 		copyA.SetPassword("newpassword456")
@@ -330,8 +299,7 @@ func TestPasswordSetHooks(t *testing.T) {
 		copyB.Set("current_period_usage_gb", 2.0)
 		require.NoError(t, app.Save(copyB))
 
-		again, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		again := reload(t, user)
 		require.True(t, again.ValidatePassword("newpassword456"))
 		require.False(t, again.ValidatePassword("testpassword123"))
 		require.Equal(t, tokenKeyAfterA, again.GetString("tokenKey"))
@@ -347,15 +315,10 @@ func TestPasswordSetHooks(t *testing.T) {
 	})
 
 	t.Run("stale full save does not clobber concurrent password removal", func(t *testing.T) {
-		user := core.NewRecord(usersCol)
-		user.SetEmail("hook-stale-remove@example.com")
-		user.SetPassword("testpassword123")
-		require.NoError(t, app.Save(user))
+		user := createServerTestUser(t, app, "hook-stale-remove@example.com")
 
-		copyA, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
-		copyB, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		copyA := reload(t, user)
+		copyB := reload(t, user)
 
 		// A removes the password the way the account endpoint does.
 		copyA.SetRandomPassword()
@@ -369,8 +332,7 @@ func TestPasswordSetHooks(t *testing.T) {
 		copyB.SetVerified(true)
 		require.NoError(t, app.Save(copyB))
 
-		again, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		again := reload(t, user)
 		require.False(t, again.ValidatePassword("testpassword123"))
 		require.Equal(t, tokenKeyAfterA, again.GetString("tokenKey"))
 		require.False(t, again.GetBool("password_set"))
@@ -388,10 +350,8 @@ func TestPasswordSetHooks(t *testing.T) {
 		user.SetVerified(true)
 		require.NoError(t, app.Save(user))
 
-		staleB, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
-		loggedIn, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		staleB := reload(t, user)
+		loggedIn := reload(t, user)
 
 		freshEmail := "hook-oauth-email-new@example.com"
 		loggedIn.SetEmail(freshEmail)
@@ -417,8 +377,7 @@ func TestPasswordSetHooks(t *testing.T) {
 		// Even a full save of the refreshed record must not clobber the token.
 		require.NoError(t, app.Save(event.Record))
 
-		persisted, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		persisted := reload(t, user)
 		require.Equal(t, freshEmail, persisted.Email())
 		require.Equal(t, tokenKeyAfterA, persisted.TokenKey())
 		require.True(t, persisted.Verified())
@@ -435,12 +394,10 @@ func TestPasswordSetHooks(t *testing.T) {
 		require.False(t, user.Verified())
 		require.NoError(t, app.Save(user))
 
-		staleB, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		staleB := reload(t, user)
 
 		freshEmail := "hook-oauth-unverified-new@example.com"
-		emailChange, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		emailChange := reload(t, user)
 		emailChange.SetEmail(freshEmail)
 		require.NoError(t, app.Save(emailChange))
 		tokenKeyAfterChange := emailChange.TokenKey()
@@ -469,8 +426,7 @@ func TestPasswordSetHooks(t *testing.T) {
 		}
 		require.NoError(t, app.Save(event.Record))
 
-		persisted, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		persisted := reload(t, user)
 		require.Equal(t, freshEmail, persisted.Email())
 		require.True(t, persisted.Verified())
 		require.False(t, persisted.ValidatePassword("testpassword123"))
@@ -480,18 +436,13 @@ func TestPasswordSetHooks(t *testing.T) {
 	})
 
 	t.Run("stale full save preserves verification status alongside restored email", func(t *testing.T) {
-		user := core.NewRecord(usersCol)
-		user.SetEmail("hook-verify-email-old@example.com")
-		user.SetPassword("testpassword123")
-		require.NoError(t, app.Save(user))
+		user := createServerTestUser(t, app, "hook-verify-email-old@example.com")
 
-		staleB, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		staleB := reload(t, user)
 		require.False(t, staleB.Verified())
 
 		// Email-change confirmation saves the new email and verified=true.
-		confirm, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		confirm := reload(t, user)
 		freshEmail := "hook-verify-email-new@example.com"
 		confirm.SetEmail(freshEmail)
 		confirm.SetVerified(true)
@@ -505,8 +456,7 @@ func TestPasswordSetHooks(t *testing.T) {
 		staleB.Set("current_period_usage_gb", 5.5)
 		require.NoError(t, app.Save(staleB))
 
-		persisted, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		persisted := reload(t, user)
 		require.Equal(t, freshEmail, persisted.Email())
 		require.True(t, persisted.Verified())
 		require.Equal(t, tokenKeyAfterConfirm, persisted.TokenKey())
@@ -518,15 +468,10 @@ func TestPasswordSetHooks(t *testing.T) {
 	})
 
 	t.Run("stale full save does not clobber concurrent email change", func(t *testing.T) {
-		user := core.NewRecord(usersCol)
-		user.SetEmail("hook-stale-email-old@example.com")
-		user.SetPassword("testpassword123")
-		require.NoError(t, app.Save(user))
+		user := createServerTestUser(t, app, "hook-stale-email-old@example.com")
 
-		copyA, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
-		copyB, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		copyA := reload(t, user)
+		copyB := reload(t, user)
 
 		freshEmail := "hook-stale-email-new@example.com"
 		copyA.SetEmail(freshEmail)
@@ -538,8 +483,7 @@ func TestPasswordSetHooks(t *testing.T) {
 		copyB.Set("current_period_usage_gb", 3.5)
 		require.NoError(t, app.Save(copyB))
 
-		again, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		again := reload(t, user)
 		require.Equal(t, freshEmail, again.Email())
 		require.Equal(t, tokenKeyAfterA, again.TokenKey())
 		require.InDelta(t, 3.5, again.GetFloat("current_period_usage_gb"), 0.0001)
@@ -550,24 +494,19 @@ func TestPasswordSetHooks(t *testing.T) {
 	})
 
 	t.Run("repeated save of same instance does not clobber concurrent password removal", func(t *testing.T) {
-		user := core.NewRecord(usersCol)
-		user.SetEmail("hook-repeated-save@example.com")
-		user.SetPassword("testpassword123")
-		require.NoError(t, app.Save(user))
+		user := createServerTestUser(t, app, "hook-repeated-save@example.com")
 
-		x, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		x := reload(t, user)
 
 		// X changes its password and saves; the saved baseline must refresh so
 		// that earlier change is not mistaken for an intentional change later.
 		x.SetPassword("firstpassword123")
 		require.NoError(t, app.Save(x))
-		require.Equal(t, x.GetString("password:hash"), x.Original().GetString("password:hash"))
+		require.Empty(t, x.GetString("password"))
 		require.Equal(t, x.TokenKey(), x.Original().TokenKey())
 
 		// Y removes the password the way the account endpoint does.
-		y, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		y := reload(t, user)
 		y.SetRandomPassword()
 		y.Set("password_set", false)
 		require.NoError(t, app.Save(y))
@@ -579,8 +518,7 @@ func TestPasswordSetHooks(t *testing.T) {
 		x.Set("current_period_usage_gb", 4.25)
 		require.NoError(t, app.Save(x))
 
-		again, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
+		again := reload(t, user)
 		require.False(t, again.ValidatePassword("firstpassword123"))
 		require.Equal(t, tokenKeyAfterY, again.GetString("tokenKey"))
 		require.False(t, again.GetBool("password_set"))

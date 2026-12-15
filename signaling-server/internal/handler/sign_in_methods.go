@@ -49,272 +49,167 @@ func writeHandlerError(e *core.RequestEvent, err error, fallbackStatus int, fall
 // account with no usable sign-in method. Rejection happens iff the removed
 // method is usable (available and linked) and it is the only usable method.
 func IsLastUsableSignInMethod(methods []SignInMethod, provider string) bool {
-	var target SignInMethod
-	found := false
-	usable := 0
 	for _, m := range methods {
-		if m.Provider == provider {
-			target = m
-			found = true
-		}
-		if m.Available && m.Linked {
-			usable++
-		}
-	}
-	return found && target.Available && target.Linked && usable == 1
-}
-
-func loadSignInMethods(app core.App, user *core.Record) ([]SignInMethod, error) {
-	usersCol, err := app.FindCollectionByNameOrId("users")
-	if err != nil {
-		return nil, err
-	}
-
-	externalAuths, err := app.FindAllExternalAuthsByRecord(user)
-	if err != nil {
-		return nil, err
-	}
-	linkedProviders := make(map[string]bool, len(externalAuths))
-	for _, ea := range externalAuths {
-		linkedProviders[ea.Provider()] = true
-	}
-
-	// PocketBase stores a random hashed password for OAuth2-created accounts,
-	// so the explicit password_set flag (backed by a non-empty hash safety
-	// belt) is the source of truth.
-	passwordLinked := false
-	if user.GetBool("password_set") {
-		if pv, ok := user.GetRaw("password").(*core.PasswordFieldValue); ok && pv.Hash != "" {
-			passwordLinked = true
-		}
-	}
-
-	providerAvailable := func(name string) bool {
-		if !usersCol.OAuth2.Enabled {
+		if m.Available && m.Linked && m.Provider != provider {
 			return false
 		}
-		_, exists := usersCol.OAuth2.GetProviderConfig(name)
-		return exists
 	}
-
-	return []SignInMethod{
-		{Provider: providerPassword, Available: usersCol.PasswordAuth.Enabled, Linked: passwordLinked},
-		{Provider: providerGoogle, Available: providerAvailable(providerGoogle), Linked: linkedProviders[providerGoogle]},
-		{Provider: providerGitHub, Available: providerAvailable(providerGitHub), Linked: linkedProviders[providerGitHub]},
-	}, nil
+	target := methodByProvider(methods, provider)
+	return target.Available && target.Linked
 }
 
-func authUserOrErr(app core.App, e *core.RequestEvent) (*core.Record, error, bool) {
-	if e.Auth == nil {
-		return nil, jsonErr(e, http.StatusUnauthorized, "authentication required"), true
+func signInMethods(user *core.Record, links []*core.ExternalAuth) []SignInMethod {
+	col := user.Collection()
+	methods := []SignInMethod{{
+		Provider: providerPassword, Available: col.PasswordAuth.Enabled,
+		Linked: user.GetBool("password_set") && user.GetString("password:hash") != "",
+	}}
+	for _, provider := range []string{providerGoogle, providerGitHub} {
+		_, configured := col.OAuth2.GetProviderConfig(provider)
+		method := SignInMethod{Provider: provider, Available: col.OAuth2.Enabled && configured}
+		for _, link := range links {
+			if link.Provider() == provider {
+				method.Linked = true
+				break
+			}
+		}
+		methods = append(methods, method)
 	}
-	user, err := app.FindRecordById("users", e.Auth.Id)
-	if err != nil {
-		return nil, jsonErr(e, http.StatusNotFound, "account not found"), true
-	}
-	return user, nil, false
+	return methods
 }
 
-func respondWithMethods(e *core.RequestEvent, app core.App, user *core.Record, token string) error {
-	methods, err := loadSignInMethods(app, user)
-	if err != nil {
-		return jsonErr(e, http.StatusInternalServerError, "failed to load sign-in methods")
-	}
-	return e.JSON(http.StatusOK, SignInMethodsResponse{Methods: methods, Token: token})
-}
-
-// GetSignInMethods lists the sign-in methods and their linked state (GET /api/account/sign-in-methods).
 func GetSignInMethods(app core.App) func(*core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
-		user, errResp, handled := authUserOrErr(app, e)
-		if handled {
-			return errResp
+		if e.Auth == nil {
+			return jsonErr(e, http.StatusUnauthorized, "authentication required")
 		}
-		return respondWithMethods(e, app, user, "")
+		links, err := app.FindAllExternalAuthsByRecord(e.Auth)
+		if err != nil {
+			return jsonErr(e, http.StatusInternalServerError, "failed to load sign-in methods")
+		}
+		return e.JSON(http.StatusOK, SignInMethodsResponse{Methods: signInMethods(e.Auth, links)})
 	}
 }
 
-// SetSignInMethodPassword sets or changes the account password (POST /api/account/sign-in-methods/password).
+type passwordRequest struct {
+	CurrentPassword string `json:"current_password"`
+	NewPassword     string `json:"new_password"`
+}
+
 func SetSignInMethodPassword(app core.App) func(*core.RequestEvent) error {
-	return func(e *core.RequestEvent) error {
-		authUser, errResp, handled := authUserOrErr(app, e)
-		if handled {
-			return errResp
-		}
-
-		var req struct {
-			CurrentPassword string `json:"current_password"`
-			NewPassword     string `json:"new_password"`
-		}
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
-			return jsonErr(e, http.StatusBadRequest, "invalid request body")
-		}
-
-		var resp SignInMethodsResponse
-		err := app.RunInTransaction(func(txApp core.App) error {
-			user, err := txApp.FindRecordById("users", authUser.Id)
-			if err != nil {
-				return newHandlerError(http.StatusNotFound, "account not found")
-			}
-			methods, err := loadSignInMethods(txApp, user)
-			if err != nil {
-				return newHandlerError(http.StatusInternalServerError, "failed to load sign-in methods")
-			}
-			passwordMethod := methodByProvider(methods, providerPassword)
-			if !passwordMethod.Available {
-				return newHandlerError(http.StatusForbidden, "Password sign-in is disabled.")
-			}
-			if passwordMethod.Linked {
-				if req.CurrentPassword == "" || !user.ValidatePassword(req.CurrentPassword) {
-					return newHandlerError(http.StatusBadRequest, "Current password is incorrect.")
-				}
-			}
-			if req.NewPassword == "" {
-				return newHandlerError(http.StatusBadRequest, "New password is required.")
-			}
-
-			user.SetPassword(req.NewPassword)
-			user.Set("password_set", true)
-			if err := txApp.Save(user); err != nil {
-				return newHandlerError(http.StatusBadRequest, passwordSaveErrorMessage(err))
-			}
-
-			token, err := user.NewAuthToken()
-			if err != nil {
-				return newHandlerError(http.StatusInternalServerError, "failed to issue auth token")
-			}
-			updatedMethods, err := loadSignInMethods(txApp, user)
-			if err != nil {
-				return newHandlerError(http.StatusInternalServerError, "failed to load sign-in methods")
-			}
-			resp = SignInMethodsResponse{Methods: updatedMethods, Token: token}
-			return nil
-		})
-		if err != nil {
-			return writeHandlerError(e, err, http.StatusInternalServerError, "failed to update password")
-		}
-		return e.JSON(http.StatusOK, resp)
-	}
+	return changeSignInMethod(app, providerPassword, false)
 }
 
-// DeleteSignInMethodPassword removes password sign-in (DELETE /api/account/sign-in-methods/password).
 func DeleteSignInMethodPassword(app core.App) func(*core.RequestEvent) error {
-	return func(e *core.RequestEvent) error {
-		authUser, errResp, handled := authUserOrErr(app, e)
-		if handled {
-			return errResp
-		}
-
-		var req struct {
-			CurrentPassword string `json:"current_password"`
-		}
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
-			return jsonErr(e, http.StatusBadRequest, "invalid request body")
-		}
-
-		var resp SignInMethodsResponse
-		err := app.RunInTransaction(func(txApp core.App) error {
-			user, err := txApp.FindRecordById("users", authUser.Id)
-			if err != nil {
-				return newHandlerError(http.StatusNotFound, "account not found")
-			}
-			methods, err := loadSignInMethods(txApp, user)
-			if err != nil {
-				return newHandlerError(http.StatusInternalServerError, "failed to load sign-in methods")
-			}
-			if !methodByProvider(methods, providerPassword).Linked {
-				return newHandlerError(http.StatusConflict, "Password sign-in is not set.")
-			}
-			if req.CurrentPassword == "" || !user.ValidatePassword(req.CurrentPassword) {
-				return newHandlerError(http.StatusBadRequest, "Current password is incorrect.")
-			}
-			if IsLastUsableSignInMethod(methods, providerPassword) {
-				return newHandlerError(http.StatusConflict, "At least one sign-in method is required.")
-			}
-
-			// Keep the record valid: PocketBase's password field is required, so
-			// removing the password replaces it with a random unusable one (and
-			// rotates the token key) while password_set records that no real
-			// password is configured.
-			user.SetRandomPassword()
-			user.Set("password_set", false)
-			if err := txApp.Save(user); err != nil {
-				return newHandlerError(http.StatusInternalServerError, "failed to remove password")
-			}
-
-			token, err := user.NewAuthToken()
-			if err != nil {
-				return newHandlerError(http.StatusInternalServerError, "failed to issue auth token")
-			}
-			updatedMethods, err := loadSignInMethods(txApp, user)
-			if err != nil {
-				return newHandlerError(http.StatusInternalServerError, "failed to load sign-in methods")
-			}
-			resp = SignInMethodsResponse{Methods: updatedMethods, Token: token}
-			return nil
-		})
-		if err != nil {
-			return writeHandlerError(e, err, http.StatusInternalServerError, "failed to remove password")
-		}
-		return e.JSON(http.StatusOK, resp)
-	}
+	return changeSignInMethod(app, providerPassword, true)
 }
 
-// DeleteSignInMethodOAuth2 unlinks an external OAuth2 account (DELETE /api/account/sign-in-methods/{provider}).
 func DeleteSignInMethodOAuth2(app core.App) func(*core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
-		authUser, errResp, handled := authUserOrErr(app, e)
-		if handled {
-			return errResp
-		}
-
 		provider := e.Request.PathValue("provider")
 		if provider != providerGoogle && provider != providerGitHub {
 			return jsonErr(e, http.StatusNotFound, "sign-in method not found")
 		}
+		return changeSignInMethod(app, provider, true)(e)
+	}
+}
+
+// Read and validate inside the same transaction as the write. Two concurrent
+// removals must never both count the other method as their fallback.
+func changeSignInMethod(app core.App, provider string, remove bool) func(*core.RequestEvent) error {
+	return func(e *core.RequestEvent) error {
+		if e.Auth == nil {
+			return jsonErr(e, http.StatusUnauthorized, "authentication required")
+		}
+		var req passwordRequest
+		if provider == providerPassword {
+			if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+				return jsonErr(e, http.StatusBadRequest, "invalid request body")
+			}
+		}
 
 		var resp SignInMethodsResponse
-		err := app.RunInTransaction(func(txApp core.App) error {
-			user, err := txApp.FindRecordById("users", authUser.Id)
+		err := app.RunInTransaction(func(tx core.App) error {
+			user, err := tx.FindRecordById("users", e.Auth.Id)
 			if err != nil {
 				return newHandlerError(http.StatusNotFound, "account not found")
 			}
-			methods, err := loadSignInMethods(txApp, user)
+			links, err := tx.FindAllExternalAuthsByRecord(user)
 			if err != nil {
-				return newHandlerError(http.StatusInternalServerError, "failed to load sign-in methods")
+				return err
 			}
-			if !methodByProvider(methods, provider).Linked {
-				return newHandlerError(http.StatusConflict, fmt.Sprintf("%s sign-in is not connected.", providerLabel(provider)))
+			methods := signInMethods(user, links)
+			target := methodByProvider(methods, provider)
+			if err := validateMethodChange(target, remove, user, req); err != nil {
+				return err
 			}
-			if IsLastUsableSignInMethod(methods, provider) {
+			if remove && IsLastUsableSignInMethod(methods, provider) {
 				return newHandlerError(http.StatusConflict, "At least one sign-in method is required.")
 			}
 
-			externalAuths, err := txApp.FindAllExternalAuthsByRecord(user)
-			if err != nil {
-				return newHandlerError(http.StatusInternalServerError, "failed to load linked accounts")
-			}
-			for _, ea := range externalAuths {
-				if ea.Provider() != provider {
-					continue
+			if provider == providerPassword {
+				if remove {
+					// PocketBase requires a password even for OAuth-only records.
+					user.SetRandomPassword()
+				} else {
+					user.SetPassword(req.NewPassword)
 				}
-				if err := txApp.Delete(ea); err != nil {
-					return newHandlerError(http.StatusInternalServerError, "failed to disconnect sign-in method")
+				user.Set("password_set", !remove)
+				if err := tx.Save(user); err != nil {
+					if remove {
+						return err
+					}
+					return newHandlerError(http.StatusBadRequest, passwordSaveErrorMessage(err))
+				}
+				resp.Token, err = user.NewAuthToken()
+				if err != nil {
+					return err
+				}
+			} else {
+				for _, link := range links {
+					if link.Provider() == provider {
+						if err := tx.Delete(link); err != nil {
+							return err
+						}
+					}
 				}
 			}
-
-			updatedMethods, err := loadSignInMethods(txApp, user)
-			if err != nil {
-				return newHandlerError(http.StatusInternalServerError, "failed to load sign-in methods")
+			// Only the requested method changed. Reuse the transaction snapshot.
+			for i := range methods {
+				if methods[i].Provider == provider {
+					methods[i].Linked = !remove
+				}
 			}
-			resp = SignInMethodsResponse{Methods: updatedMethods}
+			resp.Methods = methods
 			return nil
 		})
 		if err != nil {
-			return writeHandlerError(e, err, http.StatusInternalServerError, "failed to disconnect sign-in method")
+			return writeHandlerError(e, err, http.StatusInternalServerError, "failed to update sign-in methods")
 		}
 		return e.JSON(http.StatusOK, resp)
 	}
+}
+
+func validateMethodChange(target SignInMethod, remove bool, user *core.Record, req passwordRequest) error {
+	if target.Provider != providerPassword {
+		if !target.Linked {
+			return newHandlerError(http.StatusConflict, fmt.Sprintf("%s sign-in is not connected.", providerLabel(target.Provider)))
+		}
+		return nil
+	}
+	if !remove && !target.Available {
+		return newHandlerError(http.StatusForbidden, "Password sign-in is disabled.")
+	}
+	if remove && !target.Linked {
+		return newHandlerError(http.StatusConflict, "Password sign-in is not set.")
+	}
+	if target.Linked && (req.CurrentPassword == "" || !user.ValidatePassword(req.CurrentPassword)) {
+		return newHandlerError(http.StatusBadRequest, "Current password is incorrect.")
+	}
+	if !remove && req.NewPassword == "" {
+		return newHandlerError(http.StatusBadRequest, "New password is required.")
+	}
+	return nil
 }
 
 func methodByProvider(methods []SignInMethod, provider string) SignInMethod {

@@ -15,6 +15,14 @@ import (
 	"sharebridge/server/internal/config"
 )
 
+func setupSignInApp(t *testing.T) core.App {
+	t.Helper()
+	app, cleanup := setupAgentTestApp(t)
+	t.Cleanup(cleanup)
+	require.NoError(t, ConfigureAuthMethods(app, fullAuthConfig()))
+	return app
+}
+
 func fullAuthConfig() *config.Config {
 	return &config.Config{
 		AuthPasswordEnabled: true,
@@ -98,10 +106,7 @@ func createOAuthTestUser(t *testing.T, app core.App, email string) *core.Record 
 }
 
 func TestGetSignInMethods(t *testing.T) {
-	app, cleanup := setupAgentTestApp(t)
-	defer cleanup()
-
-	require.NoError(t, ConfigureAuthMethods(app, fullAuthConfig()))
+	app := setupSignInApp(t)
 	user, err := createTestUser(app, "methods-list@example.com")
 	require.NoError(t, err)
 	linkTestExternalAuth(t, app, user.Id, providerGoogle, "google-user-1")
@@ -141,9 +146,7 @@ func TestGetSignInMethods_AvailabilityFollowsCollectionConfig(t *testing.T) {
 
 func TestSetSignInMethodPassword(t *testing.T) {
 	t.Run("sets password on OAuth-only account without current password", func(t *testing.T) {
-		app, cleanup := setupAgentTestApp(t)
-		defer cleanup()
-		require.NoError(t, ConfigureAuthMethods(app, fullAuthConfig()))
+		app := setupSignInApp(t)
 
 		user := createOAuthTestUser(t, app, "set-password-none@example.com")
 		linkTestExternalAuth(t, app, user.Id, providerGoogle, "google-set-1")
@@ -171,9 +174,7 @@ func TestSetSignInMethodPassword(t *testing.T) {
 	})
 
 	t.Run("rejects wrong current password", func(t *testing.T) {
-		app, cleanup := setupAgentTestApp(t)
-		defer cleanup()
-		require.NoError(t, ConfigureAuthMethods(app, fullAuthConfig()))
+		app := setupSignInApp(t)
 
 		user, err := createTestUser(app, "set-password-wrong@example.com")
 		require.NoError(t, err)
@@ -189,9 +190,7 @@ func TestSetSignInMethodPassword(t *testing.T) {
 	})
 
 	t.Run("rejects empty new password", func(t *testing.T) {
-		app, cleanup := setupAgentTestApp(t)
-		defer cleanup()
-		require.NoError(t, ConfigureAuthMethods(app, fullAuthConfig()))
+		app := setupSignInApp(t)
 
 		user, err := createTestUser(app, "set-password-empty@example.com")
 		require.NoError(t, err)
@@ -202,9 +201,7 @@ func TestSetSignInMethodPassword(t *testing.T) {
 	})
 
 	t.Run("changes password with correct current password and returns token", func(t *testing.T) {
-		app, cleanup := setupAgentTestApp(t)
-		defer cleanup()
-		require.NoError(t, ConfigureAuthMethods(app, fullAuthConfig()))
+		app := setupSignInApp(t)
 
 		user, err := createTestUser(app, "set-password-change@example.com")
 		require.NoError(t, err)
@@ -234,9 +231,7 @@ func TestSetSignInMethodPassword(t *testing.T) {
 	})
 
 	t.Run("maps password validation errors to readable 400", func(t *testing.T) {
-		app, cleanup := setupAgentTestApp(t)
-		defer cleanup()
-		require.NoError(t, ConfigureAuthMethods(app, fullAuthConfig()))
+		app := setupSignInApp(t)
 
 		user, err := createTestUser(app, "set-password-short@example.com")
 		require.NoError(t, err)
@@ -266,9 +261,7 @@ func TestSetSignInMethodPassword(t *testing.T) {
 
 func TestDeleteSignInMethodPassword(t *testing.T) {
 	t.Run("blocked when password is the last usable method", func(t *testing.T) {
-		app, cleanup := setupAgentTestApp(t)
-		defer cleanup()
-		require.NoError(t, ConfigureAuthMethods(app, fullAuthConfig()))
+		app := setupSignInApp(t)
 
 		user, err := createTestUser(app, "delete-password-last@example.com")
 		require.NoError(t, err)
@@ -284,9 +277,7 @@ func TestDeleteSignInMethodPassword(t *testing.T) {
 	})
 
 	t.Run("allowed once Google is linked and leaves a valid record with rotated tokens", func(t *testing.T) {
-		app, cleanup := setupAgentTestApp(t)
-		defer cleanup()
-		require.NoError(t, ConfigureAuthMethods(app, fullAuthConfig()))
+		app := setupSignInApp(t)
 
 		user, err := createTestUser(app, "delete-password-allowed@example.com")
 		require.NoError(t, err)
@@ -327,9 +318,7 @@ func TestDeleteSignInMethodPassword(t *testing.T) {
 	})
 
 	t.Run("rejects when password is not linked", func(t *testing.T) {
-		app, cleanup := setupAgentTestApp(t)
-		defer cleanup()
-		require.NoError(t, ConfigureAuthMethods(app, fullAuthConfig()))
+		app := setupSignInApp(t)
 
 		user := createOAuthTestUser(t, app, "delete-password-unset@example.com")
 		linkTestExternalAuth(t, app, user.Id, providerGoogle, "google-delete-2")
@@ -341,9 +330,7 @@ func TestDeleteSignInMethodPassword(t *testing.T) {
 	})
 
 	t.Run("rejects wrong current password", func(t *testing.T) {
-		app, cleanup := setupAgentTestApp(t)
-		defer cleanup()
-		require.NoError(t, ConfigureAuthMethods(app, fullAuthConfig()))
+		app := setupSignInApp(t)
 
 		user, err := createTestUser(app, "delete-password-wrong@example.com")
 		require.NoError(t, err)
@@ -358,9 +345,7 @@ func TestDeleteSignInMethodPassword(t *testing.T) {
 
 func TestDeleteSignInMethodOAuth2(t *testing.T) {
 	t.Run("unlinks provider when another usable method exists", func(t *testing.T) {
-		app, cleanup := setupAgentTestApp(t)
-		defer cleanup()
-		require.NoError(t, ConfigureAuthMethods(app, fullAuthConfig()))
+		app := setupSignInApp(t)
 
 		user, err := createTestUser(app, "unlink-google-ok@example.com")
 		require.NoError(t, err)
@@ -377,9 +362,7 @@ func TestDeleteSignInMethodOAuth2(t *testing.T) {
 	})
 
 	t.Run("blocked when provider is the last usable method on an OAuth-only account", func(t *testing.T) {
-		app, cleanup := setupAgentTestApp(t)
-		defer cleanup()
-		require.NoError(t, ConfigureAuthMethods(app, fullAuthConfig()))
+		app := setupSignInApp(t)
 
 		user := createOAuthTestUser(t, app, "unlink-google-last@example.com")
 		linkTestExternalAuth(t, app, user.Id, providerGoogle, "google-unlink-2")
@@ -396,9 +379,7 @@ func TestDeleteSignInMethodOAuth2(t *testing.T) {
 	})
 
 	t.Run("rejects provider that is not linked", func(t *testing.T) {
-		app, cleanup := setupAgentTestApp(t)
-		defer cleanup()
-		require.NoError(t, ConfigureAuthMethods(app, fullAuthConfig()))
+		app := setupSignInApp(t)
 
 		user, err := createTestUser(app, "unlink-github-unset@example.com")
 		require.NoError(t, err)
@@ -410,9 +391,7 @@ func TestDeleteSignInMethodOAuth2(t *testing.T) {
 	})
 
 	t.Run("rejects unknown provider with 404", func(t *testing.T) {
-		app, cleanup := setupAgentTestApp(t)
-		defer cleanup()
-		require.NoError(t, ConfigureAuthMethods(app, fullAuthConfig()))
+		app := setupSignInApp(t)
 
 		user, err := createTestUser(app, "unlink-unknown@example.com")
 		require.NoError(t, err)
@@ -424,9 +403,7 @@ func TestDeleteSignInMethodOAuth2(t *testing.T) {
 }
 
 func TestConcurrentSignInMethodRemovalsKeepOneMethod(t *testing.T) {
-	app, cleanup := setupAgentTestApp(t)
-	defer cleanup()
-	require.NoError(t, ConfigureAuthMethods(app, fullAuthConfig()))
+	app := setupSignInApp(t)
 
 	user, err := createTestUser(app, "concurrent-remove@example.com")
 	require.NoError(t, err)
@@ -479,8 +456,9 @@ func TestConcurrentSignInMethodRemovalsKeepOneMethod(t *testing.T) {
 
 	reloaded, err := app.FindRecordById("users", user.Id)
 	require.NoError(t, err)
-	methods, err := loadSignInMethods(app, reloaded)
+	links, err := app.FindAllExternalAuthsByRecord(reloaded)
 	require.NoError(t, err)
+	methods := signInMethods(reloaded, links)
 	usable := 0
 	for _, m := range methods {
 		if m.Available && m.Linked {
@@ -560,10 +538,7 @@ func TestConfigureAuthMethods(t *testing.T) {
 	})
 
 	t.Run("writes google and github providers from config", func(t *testing.T) {
-		app, cleanup := setupAgentTestApp(t)
-		defer cleanup()
-
-		require.NoError(t, ConfigureAuthMethods(app, fullAuthConfig()))
+		app := setupSignInApp(t)
 		// A second call with unchanged config must also succeed (no-op save).
 		require.NoError(t, ConfigureAuthMethods(app, fullAuthConfig()))
 

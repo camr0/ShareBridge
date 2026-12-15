@@ -34,43 +34,9 @@
     <h1>Completing sign-in</h1>
     <p id="status" role="status">Finishing sign-in with your provider...</p>
   </main>
-  <script>
-    (function () {
-      var params = new URLSearchParams(window.location.search);
-      var payload = {
-        type: 'sharebridge:oauth2',
-        code: params.get('code') || '',
-        state: params.get('state') || '',
-        error: params.get('error') || '',
-        errorDescription: params.get('error_description') || '',
-      };
-      var status = document.getElementById('status');
-
-      if (window.opener && !window.opener.closed) {
-        var delivered = false;
-        try {
-          window.opener.postMessage(payload, window.location.origin);
-          delivered = true;
-        } catch (e) {}
-        if (delivered) {
-          status.textContent = 'Sign-in complete. You can close this window.';
-          // The opener closes this window once it has accepted the message;
-          // this delayed fallback only cleans up if the opener is gone or
-          // never receives the message. Closing immediately would race the
-          // queued postMessage against the opener's popup-close poll.
-          setTimeout(function () { window.close(); }, 1500);
-          return;
-        }
-      }
-
-      if (payload.error) {
-        status.textContent = 'Sign-in failed: ' + (payload.errorDescription || payload.error);
-      } else if (payload.code) {
-        status.textContent = 'Sign-in complete. Return to ShareBridge to continue.';
-      } else {
-        status.textContent = 'No sign-in response was found in this link. Return to ShareBridge and try again.';
-      }
-    })();
+  <script type="module">
+    import { relayOAuthCallback } from '/src/oauth.js'
+    document.getElementById('status').textContent = relayOAuthCallback(window)
   </script>
 </body>
 </html>

@@ -38,20 +38,9 @@ func AddPasswordSetField(app core.App) error {
 
 	// Existing accounts with a stored password hash predate OAuth2 sign-in and
 	// therefore have a user-chosen password.
-	records, err := app.FindAllRecords("users")
+	_, err = app.DB().NewQuery("UPDATE {{users}} SET [[password_set]] = 1 WHERE [[password]] != ''").Execute()
 	if err != nil {
-		return fmt.Errorf("failed to fetch users for backfill: %w", err)
+		return fmt.Errorf("backfill password_set: %w", err)
 	}
-	for _, record := range records {
-		pv, ok := record.GetRaw("password").(*core.PasswordFieldValue)
-		if !ok || pv.Hash == "" {
-			continue
-		}
-		record.Set("password_set", true)
-		if err := app.SaveNoValidate(record); err != nil {
-			return fmt.Errorf("failed to backfill user %s: %w", record.Id, err)
-		}
-	}
-
 	return nil
 }
