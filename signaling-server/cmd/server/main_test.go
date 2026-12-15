@@ -101,8 +101,10 @@ func setupRouterForTest(t *testing.T) (core.App, http.Handler) {
 
 	pbRouter, err := apis.NewRouter(app)
 	require.NoError(t, err)
+	pbRouter.BindFunc(noIndexExceptHomepage)
 
 	// Direct link route - serves file client; JS reads code from window.location
+	pbRouter.GET("/share/{code}", serveShareRedirect(app))
 	pbRouter.GET("/s/{code}", handler.ServeFileNoCache("./web/index.html"))
 	pbRouter.GET("/i/{key}", handler.ServeSessionFileNoCache(app, "./web/index.html", "key", "immich"))
 
@@ -115,6 +117,36 @@ func setupRouterForTest(t *testing.T) (core.App, http.Handler) {
 	mux, err := pbRouter.BuildMux()
 	require.NoError(t, err)
 	return app, mux
+}
+
+func TestOnlyHomepageIsIndexable(t *testing.T) {
+	app, router := setupRouterForTest(t)
+	user := createServerTestUser(t, app, "indexing@example.com")
+	apiKey := createServerTestAPIKey(t, app, user.Id)
+	const key = "ffSw63qnIYMt_aBcDeFgHiJkLmNoPqRsTuVwXyZ"
+	session := createServerTestSession(t, app, apiKey.Id, key, nil)
+	session.Set("share_type", "immich")
+	require.NoError(t, app.Save(session))
+
+	for _, tc := range []struct {
+		path   string
+		status int
+		robots string
+	}{
+		{"/", http.StatusOK, ""},
+		{"/join", http.StatusOK, "noindex"},
+		{"/s/FILECODE", http.StatusOK, "noindex"},
+		{"/i/" + key, http.StatusOK, "noindex"},
+		{"/share/" + key, http.StatusFound, "noindex"},
+		{"/share/MISSING1", http.StatusNotFound, "noindex"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+			require.Equal(t, tc.status, rec.Code)
+			require.Equal(t, tc.robots, rec.Result().Header.Get("X-Robots-Tag"))
+		})
+	}
 }
 
 func TestServerRoutesImmichLinksToBrowserApp(t *testing.T) {

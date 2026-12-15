@@ -40,6 +40,7 @@ func main() {
 
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
 		router := se.Router
+		router.BindFunc(noIndexExceptHomepage)
 		apiKeyAuth := middleware.APIKeyAuth(app)
 
 		// WebSocket endpoints
@@ -116,6 +117,13 @@ func main() {
 	if err := app.Start(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func noIndexExceptHomepage(e *core.RequestEvent) error {
+	if e.Request.URL.Path != "/" {
+		e.Response.Header().Set("X-Robots-Tag", "noindex")
+	}
+	return e.Next()
 }
 
 func wrapHTTP(h http.Handler) func(*core.RequestEvent) error {
