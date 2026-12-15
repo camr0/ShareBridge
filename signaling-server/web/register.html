@@ -125,10 +125,15 @@
       <div id="notice" class="notice"></div>
 
       <div id="oauth-stack" class="oauth-stack"></div>
+      <div id="auth-loading" class="auth-loading">Loading sign-up options...</div>
       <div id="auth-divider" class="auth-divider" hidden>or sign up with email</div>
       <div id="no-methods" class="empty-methods" hidden>No sign-in methods are configured on this server.</div>
+      <div id="auth-methods-error" class="auth-methods-error" hidden>
+        <span id="auth-methods-error-text"></span>
+        <button type="button" id="auth-methods-retry">Retry</button>
+      </div>
 
-      <form id="register-form" novalidate>
+      <form id="register-form" novalidate hidden>
         <div class="field">
           <label for="email">Email</label>
           <input type="email" id="email" name="email" placeholder="you@example.com" required autocomplete="email">
@@ -157,7 +162,7 @@
 
   <script type="module">
     import { signInWithOAuth } from '/src/oauth.js';
-    import { accessPageMethods } from '/src/signInMethods.js';
+    import { accessPageViewState } from '/src/signInMethods.js';
 
     const $ = (id) => document.getElementById(id);
     const form = $('register-form');
@@ -171,8 +176,12 @@
     const confirmError = $('confirm-password-error');
     const passwordRequirements = $('password-requirements');
     const oauthStack = $('oauth-stack');
+    const authLoading = $('auth-loading');
     const authDivider = $('auth-divider');
     const noMethods = $('no-methods');
+    const authMethodsError = $('auth-methods-error');
+    const authMethodsErrorText = $('auth-methods-error-text');
+    const authMethodsRetry = $('auth-methods-retry');
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
     const PROVIDER_ICONS = {
@@ -182,10 +191,9 @@
 
     let oauthInFlight = false;
 
-    function renderAuthMethods(authMethods) {
-      const state = accessPageMethods(authMethods, { mode: 'sign-up' });
+    function renderAuthView(view) {
       oauthStack.replaceChildren();
-      state.oauthProviders.forEach((provider) => {
+      view.oauthProviders.forEach((provider) => {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'oauth-btn';
@@ -195,11 +203,16 @@
         button.addEventListener('click', () => startOAuth(provider.provider));
         oauthStack.appendChild(button);
       });
-      form.hidden = !state.passwordEnabled;
-      authDivider.hidden = !state.showDivider;
-      authDivider.textContent = state.dividerText;
-      noMethods.hidden = state.hasAnyMethod;
-      noMethods.textContent = state.emptyMessage;
+      form.hidden = !view.passwordVisible;
+      authLoading.hidden = !view.showLoading;
+      authLoading.textContent = view.loadingMessage;
+      authDivider.hidden = !view.showDivider;
+      authDivider.textContent = view.dividerText;
+      noMethods.hidden = !view.showNoMethods;
+      noMethods.textContent = view.emptyMessage;
+      authMethodsError.hidden = !view.showError;
+      authMethodsErrorText.textContent = view.errorMessage;
+      authMethodsRetry.hidden = !view.showRetry;
     }
 
     async function startOAuth(provider) {
@@ -220,18 +233,23 @@
     }
 
     async function loadAuthMethods() {
+      renderAuthView(accessPageViewState({ mode: 'sign-up', status: 'loading' }));
       try {
         const response = await fetch('/api/collections/users/auth-methods', {
           headers: { Accept: 'application/json' },
         });
         if (!response.ok) throw new Error('Failed to load sign-in methods.');
-        renderAuthMethods(await response.json());
+        renderAuthView(accessPageViewState({
+          mode: 'sign-up',
+          status: 'ready',
+          authMethods: await response.json(),
+        }));
       } catch {
-        form.hidden = false;
-        authDivider.hidden = true;
-        noMethods.hidden = true;
+        renderAuthView(accessPageViewState({ mode: 'sign-up', status: 'error' }));
       }
     }
+
+    authMethodsRetry.addEventListener('click', loadAuthMethods);
 
     function setFieldError(input, errorEl, message = '') {
       input.classList.toggle('error', Boolean(message));

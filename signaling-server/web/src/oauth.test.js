@@ -19,6 +19,7 @@ function createFakeWindow({ onOpen } = {}) {
   const popup = {
     closed: false,
     closeCalls: 0,
+    location: { href: 'about:blank' },
     close() {
       this.closed = true
       this.closeCalls += 1
@@ -44,6 +45,11 @@ function createFakeWindow({ onOpen } = {}) {
     },
   }
   return win
+}
+
+// Messages arrive after the popup is navigated and the listener is attached.
+function dispatchSoon(win, data, origin = ORIGIN) {
+  setTimeout(() => win.dispatchMessage(data, origin), 0)
 }
 
 function authMethodsWithGoogle() {
@@ -137,9 +143,7 @@ test('signInWithOAuth runs the popup flow and links with the current token', asy
 
   const win = createFakeWindow({
     onOpen: ({ win: w }) => {
-      queueMicrotask(() => {
-        w.dispatchMessage({ type: 'sharebridge:oauth2', code: 'auth-code', state: 'state-123', error: '' })
-      })
+      dispatchSoon(w, { type: 'sharebridge:oauth2', code: 'auth-code', state: 'state-123', error: '' })
     },
   })
 
@@ -157,8 +161,9 @@ test('signInWithOAuth runs the popup flow and links with the current token', asy
   })
 
   const redirectURL = `${ORIGIN}/oauth2/callback`
+  assert.equal(win.lastOpen.url, 'about:blank')
   assert.equal(
-    win.lastOpen.url,
+    win.popup.location.href,
     `https://accounts.google.com/o/oauth2/v2/auth?state=state-123&redirect_uri=${encodeURIComponent(redirectURL)}`,
   )
 
@@ -185,9 +190,7 @@ test('signInWithOAuth omits Authorization when signing in without a token', asyn
   }
   const win = createFakeWindow({
     onOpen: ({ win: w }) => {
-      queueMicrotask(() => {
-        w.dispatchMessage({ type: 'sharebridge:oauth2', code: 'auth-code', state: 'state-123', error: '' })
-      })
+      dispatchSoon(w, { type: 'sharebridge:oauth2', code: 'auth-code', state: 'state-123', error: '' })
     },
   })
 
@@ -202,7 +205,46 @@ test('signInWithOAuth omits Authorization when signing in without a token', asyn
   assert.equal(authCall.options.headers.Authorization, undefined)
 })
 
-test('signInWithOAuth rejects when the provider is not configured', async () => {
+test('signInWithOAuth opens the popup synchronously before auth-methods resolves', async () => {
+  let resolveAuthMethods
+  const fetchImpl = async (url) => {
+    if (url === '/api/collections/users/auth-methods') {
+      return new Promise((resolve) => {
+        resolveAuthMethods = resolve
+      })
+    }
+    return jsonResponse({ token: 'jwt', record: { id: 'user-1' } })
+  }
+  const win = createFakeWindow({
+    onOpen: ({ win: w }) => {
+      dispatchSoon(w, { type: 'sharebridge:oauth2', code: 'auth-code', state: 'state-123', error: '' })
+    },
+  })
+
+  const pending = signInWithOAuth({
+    provider: 'google',
+    fetchImpl,
+    windowRef: win,
+    locationRef: { origin: ORIGIN },
+  })
+
+  // The popup must already exist while the metadata request is still pending.
+  assert.ok(win.lastOpen, 'popup should be opened before any await')
+  assert.equal(win.lastOpen.url, 'about:blank')
+  assert.equal(win.popup.location.href, 'about:blank')
+  assert.equal(win.popup.closed, false)
+
+  resolveAuthMethods(jsonResponse(authMethodsWithGoogle()))
+  await pending
+
+  const redirectURL = `${ORIGIN}/oauth2/callback`
+  assert.equal(
+    win.popup.location.href,
+    `https://accounts.google.com/o/oauth2/v2/auth?state=state-123&redirect_uri=${encodeURIComponent(redirectURL)}`,
+  )
+})
+
+test('signInWithOAuth rejects when the provider is not configured and closes the popup', async () => {
   const fetchImpl = async () => jsonResponse({ oauth2: { enabled: false, providers: [] }, password: { enabled: true } })
   const win = createFakeWindow()
   await assert.rejects(
@@ -214,11 +256,18 @@ test('signInWithOAuth rejects when the provider is not configured', async () => 
     }),
     /not available on this server/,
   )
-  assert.equal(win.lastOpen, null)
+  assert.ok(win.lastOpen)
+  assert.equal(win.popup.closed, true)
+  assert.equal(win.popup.closeCalls, 1)
+  assert.equal(win.popup.location.href, 'about:blank')
 })
 
 test('signInWithOAuth rejects when the popup is blocked', async () => {
-  const fetchImpl = async () => jsonResponse(authMethodsWithGoogle())
+  let fetchCalled = false
+  const fetchImpl = async () => {
+    fetchCalled = true
+    return jsonResponse(authMethodsWithGoogle())
+  }
   const win = createFakeWindow()
   win.open = () => null
   await assert.rejects(
@@ -230,15 +279,48 @@ test('signInWithOAuth rejects when the popup is blocked', async () => {
     }),
     /blocked/,
   )
+  assert.equal(fetchCalled, false)
+})
+
+test('signInWithOAuth closes the popup when auth-methods fails to load', async () => {
+  const fetchImpl = async () => {
+    throw new Error('network down')
+  }
+  const win = createFakeWindow()
+  await assert.rejects(
+    signInWithOAuth({
+      provider: 'google',
+      fetchImpl,
+      windowRef: win,
+      locationRef: { origin: ORIGIN },
+    }),
+    /Unable to load sign-in methods\. Check your connection and try again\./,
+  )
+  assert.equal(win.popup.closed, true)
+  assert.equal(win.popup.closeCalls, 1)
+})
+
+test('signInWithOAuth closes the popup when auth-methods returns an error response', async () => {
+  const fetchImpl = async () => jsonResponse({ message: 'error' }, { ok: false, status: 500 })
+  const win = createFakeWindow()
+  await assert.rejects(
+    signInWithOAuth({
+      provider: 'google',
+      fetchImpl,
+      windowRef: win,
+      locationRef: { origin: ORIGIN },
+    }),
+    /Unable to load sign-in methods\. Please try again\./,
+  )
+  assert.equal(win.popup.closed, true)
+  assert.equal(win.popup.closeCalls, 1)
 })
 
 test('signInWithOAuth rejects a callback whose state does not match', async () => {
   const fetchImpl = async () => jsonResponse(authMethodsWithGoogle())
   const win = createFakeWindow({
     onOpen: ({ win: w }) => {
-      queueMicrotask(() => {
-        w.dispatchMessage({ type: 'sharebridge:oauth2', code: 'auth-code', state: 'wrong-state', error: '' })
-      })
+      dispatchSoon(w, { type: 'sharebridge:oauth2', code: 'auth-code', state: 'wrong-state', error: '' })
     },
   })
   await assert.rejects(
@@ -257,14 +339,12 @@ test('signInWithOAuth surfaces provider errors from the callback', async () => {
   const fetchImpl = async () => jsonResponse(authMethodsWithGoogle())
   const win = createFakeWindow({
     onOpen: ({ win: w }) => {
-      queueMicrotask(() => {
-        w.dispatchMessage({
-          type: 'sharebridge:oauth2',
-          code: '',
-          state: 'state-123',
-          error: 'access_denied',
-          errorDescription: 'User denied access',
-        })
+      dispatchSoon(w, {
+        type: 'sharebridge:oauth2',
+        code: '',
+        state: 'state-123',
+        error: 'access_denied',
+        errorDescription: 'User denied access',
       })
     },
   })
@@ -283,15 +363,13 @@ test('signInWithOAuth surfaces auth-with-oauth2 server errors', async () => {
   const fetchImpl = async (url) => {
     if (url === '/api/collections/users/auth-methods') return jsonResponse(authMethodsWithGoogle())
     return jsonResponse(
-      { message: 'this sign-in account is already linked to another ShareBridge account' },
-      { ok: false, status: 400 },
+      { message: 'This sign-in account is already linked to another ShareBridge account.' },
+      { ok: false, status: 409 },
     )
   }
   const win = createFakeWindow({
     onOpen: ({ win: w }) => {
-      queueMicrotask(() => {
-        w.dispatchMessage({ type: 'sharebridge:oauth2', code: 'auth-code', state: 'state-123', error: '' })
-      })
+      dispatchSoon(w, { type: 'sharebridge:oauth2', code: 'auth-code', state: 'state-123', error: '' })
     },
   })
   await assert.rejects(
@@ -313,10 +391,10 @@ test('signInWithOAuth ignores messages from other origins', async () => {
   }
   const win = createFakeWindow({
     onOpen: ({ win: w }) => {
-      queueMicrotask(() => {
+      setTimeout(() => {
         w.dispatchMessage({ type: 'sharebridge:oauth2', code: 'evil', state: 'state-123' }, 'https://evil.test')
         w.dispatchMessage({ type: 'sharebridge:oauth2', code: 'auth-code', state: 'state-123', error: '' }, ORIGIN)
-      })
+      }, 0)
     },
   })
   const result = await signInWithOAuth({
@@ -326,4 +404,42 @@ test('signInWithOAuth ignores messages from other origins', async () => {
     locationRef: { origin: ORIGIN },
   })
   assert.equal(result.token, 'jwt')
+})
+
+test('signInWithOAuth rejects when the popup is closed early and cleans up', async () => {
+  const fetchImpl = async () => jsonResponse(authMethodsWithGoogle())
+  const win = createFakeWindow({
+    onOpen: ({ popup }) => {
+      popup.closed = true
+    },
+  })
+  await assert.rejects(
+    signInWithOAuth({
+      provider: 'google',
+      fetchImpl,
+      windowRef: win,
+      locationRef: { origin: ORIGIN },
+      timeoutMs: 2000,
+    }),
+    /closed before completing sign-in/,
+  )
+  assert.equal(win.listeners.size, 0)
+})
+
+test('signInWithOAuth times out, closes the popup, and cleans up', async () => {
+  const fetchImpl = async () => jsonResponse(authMethodsWithGoogle())
+  const win = createFakeWindow()
+  await assert.rejects(
+    signInWithOAuth({
+      provider: 'google',
+      fetchImpl,
+      windowRef: win,
+      locationRef: { origin: ORIGIN },
+      timeoutMs: 20,
+    }),
+    /timed out/,
+  )
+  assert.equal(win.listeners.size, 0)
+  assert.equal(win.popup.closed, true)
+  assert.equal(win.popup.closeCalls, 1)
 })

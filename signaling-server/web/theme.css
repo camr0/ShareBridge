@@ -215,6 +215,47 @@
   text-align: center;
 }
 
+.auth-loading {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.auth-methods-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--err-line);
+  border-radius: 10px;
+  background: var(--err-bg);
+  color: var(--err);
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: left;
+}
+
+.auth-methods-error button {
+  flex: none;
+  padding: 6px 10px;
+  border: 1px solid var(--err-line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--err);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.auth-methods-error button:hover {
+  border-color: var(--err);
+}
+
 [hidden] {
   display: none !important;
 }

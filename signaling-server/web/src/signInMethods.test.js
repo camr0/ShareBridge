@@ -1,9 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  AUTH_METHODS_LOAD_ERROR,
   NO_METHODS_MESSAGE,
   REMOVE_BLOCKED_HINT,
   accessPageMethods,
+  accessPageViewState,
   canRemoveMethod,
   describeSignInMethods,
   isLastUsableMethod,
@@ -204,6 +206,74 @@ test('accessPageMethods reports when no sign-in methods are configured', () => {
   assert.equal(state.hasAnyMethod, false)
   assert.deepEqual(state.oauthProviders, [])
   assert.equal(state.emptyMessage, NO_METHODS_MESSAGE)
+})
+
+test('accessPageViewState starts in loading with password form hidden', () => {
+  const state = accessPageViewState({ mode: 'sign-in', status: 'loading' })
+  assert.equal(state.status, 'loading')
+  assert.equal(state.passwordVisible, false)
+  assert.equal(state.showDivider, false)
+  assert.equal(state.showNoMethods, false)
+  assert.equal(state.showLoading, true)
+  assert.equal(state.loadingMessage, 'Loading sign-in options...')
+  assert.equal(state.showError, false)
+  assert.equal(state.showRetry, false)
+  assert.deepEqual(state.oauthProviders, [])
+
+  const signUp = accessPageViewState({ mode: 'sign-up', status: 'loading' })
+  assert.equal(signUp.loadingMessage, 'Loading sign-up options...')
+})
+
+test('accessPageViewState shows retryable error without exposing password form', () => {
+  const state = accessPageViewState({ mode: 'sign-in', status: 'error' })
+  assert.equal(state.status, 'error')
+  assert.equal(state.passwordVisible, false)
+  assert.equal(state.showDivider, false)
+  assert.equal(state.showNoMethods, false)
+  assert.equal(state.showLoading, false)
+  assert.equal(state.showError, true)
+  assert.equal(state.showRetry, true)
+  assert.equal(state.errorMessage, AUTH_METHODS_LOAD_ERROR)
+  assert.deepEqual(state.oauthProviders, [])
+})
+
+test('accessPageViewState renders ready state per auth methods', () => {
+  const enabled = accessPageViewState({
+    status: 'ready',
+    authMethods: {
+      password: { enabled: true },
+      oauth2: { enabled: true, providers: [{ name: 'google' }] },
+    },
+  })
+  assert.equal(enabled.status, 'ready')
+  assert.equal(enabled.passwordVisible, true)
+  assert.equal(enabled.showDivider, true)
+  assert.equal(enabled.showLoading, false)
+  assert.equal(enabled.showError, false)
+  assert.equal(enabled.showRetry, false)
+  assert.equal(enabled.showNoMethods, false)
+  assert.deepEqual(enabled.oauthProviders.map((entry) => entry.provider), ['google'])
+
+  const oauthOnly = accessPageViewState({
+    status: 'ready',
+    mode: 'sign-up',
+    authMethods: {
+      password: { enabled: false },
+      oauth2: { enabled: true, providers: [{ name: 'github' }] },
+    },
+  })
+  assert.equal(oauthOnly.passwordVisible, false)
+  assert.equal(oauthOnly.showDivider, false)
+  assert.equal(oauthOnly.showNoMethods, false)
+  assert.equal(oauthOnly.oauthProviders[0].buttonLabel, 'Sign up with GitHub')
+
+  const none = accessPageViewState({
+    status: 'ready',
+    authMethods: { password: { enabled: false }, oauth2: { enabled: false, providers: [] } },
+  })
+  assert.equal(none.passwordVisible, false)
+  assert.equal(none.showNoMethods, true)
+  assert.equal(none.emptyMessage, NO_METHODS_MESSAGE)
 })
 
 test('oauthProvidersFromAuthMethods ignores providers when OAuth2 is disabled', () => {

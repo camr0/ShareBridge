@@ -3,6 +3,9 @@ export const REMOVE_BLOCKED_HINT =
 
 export const NO_METHODS_MESSAGE = 'No sign-in methods are configured on this server.'
 
+export const AUTH_METHODS_LOAD_ERROR =
+  'Unable to load sign-in methods. Check your connection and try again.'
+
 const PROVIDER_ORDER = ['password', 'google', 'github']
 
 const PROVIDER_META = {
@@ -115,5 +118,63 @@ export function accessPageMethods(authMethods, { mode = 'sign-in' } = {}) {
     dividerText: mode === 'sign-up' ? 'or sign up with email' : 'or sign in with email',
     hasAnyMethod: passwordEnabled || oauthProviders.length > 0,
     emptyMessage: NO_METHODS_MESSAGE,
+  }
+}
+
+// accessPageViewState describes the full login/register page state for the
+// auth-methods discovery lifecycle: loading, ready, or failed. The password
+// form stays hidden until discovery succeeds and confirms it is enabled.
+export function accessPageViewState({ mode = 'sign-in', status = 'loading', authMethods = null } = {}) {
+  const dividerText = mode === 'sign-up' ? 'or sign up with email' : 'or sign in with email'
+  const loadingMessage = mode === 'sign-up' ? 'Loading sign-up options...' : 'Loading sign-in options...'
+
+  if (status === 'loading') {
+    return {
+      status: 'loading',
+      oauthProviders: [],
+      passwordVisible: false,
+      showDivider: false,
+      dividerText,
+      showNoMethods: false,
+      emptyMessage: NO_METHODS_MESSAGE,
+      showLoading: true,
+      loadingMessage,
+      showError: false,
+      errorMessage: '',
+      showRetry: false,
+    }
+  }
+
+  if (status === 'error') {
+    return {
+      status: 'error',
+      oauthProviders: [],
+      passwordVisible: false,
+      showDivider: false,
+      dividerText,
+      showNoMethods: false,
+      emptyMessage: NO_METHODS_MESSAGE,
+      showLoading: false,
+      loadingMessage: '',
+      showError: true,
+      errorMessage: AUTH_METHODS_LOAD_ERROR,
+      showRetry: true,
+    }
+  }
+
+  const methods = accessPageMethods(authMethods, { mode })
+  return {
+    status: 'ready',
+    oauthProviders: methods.oauthProviders,
+    passwordVisible: methods.passwordEnabled,
+    showDivider: methods.showDivider,
+    dividerText: methods.dividerText,
+    showNoMethods: !methods.hasAnyMethod,
+    emptyMessage: methods.emptyMessage,
+    showLoading: false,
+    loadingMessage: '',
+    showError: false,
+    errorMessage: '',
+    showRetry: false,
   }
 }

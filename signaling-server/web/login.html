@@ -112,10 +112,15 @@
       <div id="error" class="form-error"></div>
 
       <div id="oauth-stack" class="oauth-stack"></div>
+      <div id="auth-loading" class="auth-loading">Loading sign-in options...</div>
       <div id="auth-divider" class="auth-divider" hidden>or sign in with email</div>
       <div id="no-methods" class="empty-methods" hidden>No sign-in methods are configured on this server.</div>
+      <div id="auth-methods-error" class="auth-methods-error" hidden>
+        <span id="auth-methods-error-text"></span>
+        <button type="button" id="auth-methods-retry">Retry</button>
+      </div>
 
-      <form id="login-form">
+      <form id="login-form" hidden>
         <div class="field">
           <label for="email">Email</label>
           <input type="email" id="email" name="email" placeholder="you@example.com" required autocomplete="email" />
@@ -133,7 +138,7 @@
 
   <script type="module">
     import { signInWithOAuth } from '/src/oauth.js';
-    import { accessPageMethods } from '/src/signInMethods.js';
+    import { accessPageViewState } from '/src/signInMethods.js';
 
     if (localStorage.getItem('pb_token')) window.location.href = '/account';
 
@@ -144,8 +149,12 @@
     const submitBtn = $('submit-btn');
     const errorDiv = $('error');
     const oauthStack = $('oauth-stack');
+    const authLoading = $('auth-loading');
     const divider = $('auth-divider');
     const noMethods = $('no-methods');
+    const authMethodsError = $('auth-methods-error');
+    const authMethodsErrorText = $('auth-methods-error-text');
+    const authMethodsRetry = $('auth-methods-retry');
 
     const PROVIDER_ICONS = {
       google: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.5 12.3c0-.9-.1-1.5-.3-2.3H12v4.4h6.5c-.1 1.1-.8 2.7-2.4 3.8l3.7 2.9c2.2-2.1 3.7-5.1 3.7-8.8Z"/><path fill="#34A853" d="M12 24c3.2 0 5.9-1.1 7.9-2.9l-3.7-2.9c-1 .7-2.4 1.2-4.2 1.2-3.2 0-5.9-2.1-6.9-5l-3.9 3C3.2 21.3 7.3 24 12 24Z"/><path fill="#FBBC05" d="M5.1 14.4c-.3-.8-.4-1.6-.4-2.4s.1-1.7.4-2.4l-3.9-3C.4 8.2 0 10 0 12s.4 3.7 1.2 5.4l3.9-3Z"/><path fill="#EA4335" d="M12 4.7c2.3 0 3.8 1 4.7 1.8l3.4-3.3C18 1.2 15.2 0 12 0 7.3 0 3.2 2.7 1.2 6.6l3.9 3c1-2.9 3.7-4.9 6.9-4.9Z"/></svg>',
@@ -164,10 +173,9 @@
 
     let oauthInFlight = false;
 
-    function renderAuthMethods(authMethods) {
-      const state = accessPageMethods(authMethods, { mode: 'sign-in' });
+    function renderAuthView(view) {
       oauthStack.replaceChildren();
-      state.oauthProviders.forEach((provider) => {
+      view.oauthProviders.forEach((provider) => {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'oauth-btn';
@@ -177,11 +185,16 @@
         button.addEventListener('click', () => startOAuth(provider.provider));
         oauthStack.appendChild(button);
       });
-      form.hidden = !state.passwordEnabled;
-      divider.hidden = !state.showDivider;
-      divider.textContent = state.dividerText;
-      noMethods.hidden = state.hasAnyMethod;
-      noMethods.textContent = state.emptyMessage;
+      form.hidden = !view.passwordVisible;
+      authLoading.hidden = !view.showLoading;
+      authLoading.textContent = view.loadingMessage;
+      divider.hidden = !view.showDivider;
+      divider.textContent = view.dividerText;
+      noMethods.hidden = !view.showNoMethods;
+      noMethods.textContent = view.emptyMessage;
+      authMethodsError.hidden = !view.showError;
+      authMethodsErrorText.textContent = view.errorMessage;
+      authMethodsRetry.hidden = !view.showRetry;
     }
 
     async function startOAuth(provider) {
@@ -202,18 +215,23 @@
     }
 
     async function loadAuthMethods() {
+      renderAuthView(accessPageViewState({ mode: 'sign-in', status: 'loading' }));
       try {
         const response = await fetch('/api/collections/users/auth-methods', {
           headers: { Accept: 'application/json' },
         });
         if (!response.ok) throw new Error('Failed to load sign-in methods.');
-        renderAuthMethods(await response.json());
+        renderAuthView(accessPageViewState({
+          mode: 'sign-in',
+          status: 'ready',
+          authMethods: await response.json(),
+        }));
       } catch {
-        form.hidden = false;
-        divider.hidden = true;
-        noMethods.hidden = true;
+        renderAuthView(accessPageViewState({ mode: 'sign-in', status: 'error' }));
       }
     }
+
+    authMethodsRetry.addEventListener('click', loadAuthMethods);
 
     form.addEventListener('submit', async (event) => {
       event.preventDefault();

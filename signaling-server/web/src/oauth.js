@@ -78,6 +78,12 @@ function waitForOAuthCallback({ win, loc, popup, expectedState, timeoutMs }) {
   })
 }
 
+function closePopup(popup) {
+  try {
+    popup.close()
+  } catch {}
+}
+
 export async function signInWithOAuth({
   provider,
   token,
@@ -96,32 +102,61 @@ export async function signInWithOAuth({
   }
   if (!loc || !loc.origin) throw new Error('Unable to determine the site origin.')
 
+  // Open the popup synchronously, before any await, so it is allowed by the
+  // browser's transient user-activation rules. It is navigated once the
+  // provider metadata has loaded.
+  const popup = win.open(
+    'about:blank',
+    'sharebridge-oauth2',
+    'width=520,height=640,menubar=no,toolbar=no,location=yes,status=no',
+  )
+  if (!popup) {
+    throw new Error('The sign-in window was blocked. Allow pop-ups for this site and try again.')
+  }
+
   let methodsResponse
   try {
     methodsResponse = await fetchFn('/api/collections/users/auth-methods', {
       headers: { Accept: 'application/json' },
     })
   } catch {
+    closePopup(popup)
     throw new Error('Unable to load sign-in methods. Check your connection and try again.')
   }
   if (!methodsResponse.ok) {
+    closePopup(popup)
     throw new Error('Unable to load sign-in methods. Please try again.')
   }
-  const authMethods = await methodsResponse.json()
+  let authMethods
+  try {
+    authMethods = await methodsResponse.json()
+  } catch {
+    closePopup(popup)
+    throw new Error('Unable to load sign-in methods. Please try again.')
+  }
   const providerInfo = findOAuthProvider(authMethods, provider)
   if (!providerInfo) {
+    closePopup(popup)
     throw new Error('This sign-in provider is not available on this server.')
   }
 
   const redirectURL = `${loc.origin}${OAUTH_CALLBACK_PATH}`
-  const authorizeURL = buildAuthorizeURL(providerInfo, redirectURL)
-  const popup = win.open(
-    authorizeURL,
-    'sharebridge-oauth2',
-    'width=520,height=640,menubar=no,toolbar=no,location=yes,status=no',
-  )
-  if (!popup) {
-    throw new Error('The sign-in window was blocked. Allow pop-ups for this site and try again.')
+  let authorizeURL
+  try {
+    authorizeURL = buildAuthorizeURL(providerInfo, redirectURL)
+  } catch (error) {
+    closePopup(popup)
+    throw error
+  }
+  try {
+    if (popup.location && typeof popup.location === 'object') {
+      popup.location.href = authorizeURL
+    } else {
+      popup.location = authorizeURL
+    }
+  } catch {
+    closePopup(popup)
+    throw new Error('Unable to open the sign-in window. Please try again.')
   }
 
   const callbackPayload = await waitForOAuthCallback({
