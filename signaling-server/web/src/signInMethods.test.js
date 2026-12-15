@@ -82,9 +82,9 @@ for (const [email, oauth] of [[false, true], [true, false], [false, false]]) {
 
 for (const [names, expected] of [
   [[], ''],
-  [['google'], 'Google is only contacted when you choose it.'],
-  [['github'], 'GitHub is only contacted when you choose it.'],
-  [['google', 'github'], 'Google and GitHub are only contacted when you choose them.'],
+  [['google'], 'No Google requests until you click.'],
+  [['github'], 'No GitHub requests until you click.'],
+  [['google', 'github'], 'No Google/GitHub requests until you click.'],
 ]) {
   test('privacy note matches the visible buttons for ' + (names.join(' and ') || 'password only'), () => {
     const view = accessPageViewState({
