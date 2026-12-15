@@ -112,6 +112,7 @@
     <br>
     <button onclick="join()">Join</button>
   </div>
+  <script>if (/^\/[is]\/.+/.test(location.pathname)) document.getElementById('code').disabled = true</script>
   <div id="status"></div>
   <div id="download-warning" class="download-warning hidden" role="status" aria-live="polite"></div>
   <div id="password-section" class="hidden">

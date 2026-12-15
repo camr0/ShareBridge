@@ -2308,7 +2308,12 @@ function initFromURL() {
   sessionCode = pathMode.code
   galleryMode = pathMode.mode === 'gallery'
   if (galleryMode) ensureGalleryController()
-  if (sessionCode) $('code').value = sessionCode
+  if (sessionCode) {
+    const codeInput = $('code')
+    codeInput.value = sessionCode
+    codeInput.disabled = true
+    codeInput.blur?.()
+  }
   if (window.location.hash) {
     sessionPassword = decodeURIComponent(window.location.hash.slice(1))
     history.replaceState(null, '', window.location.pathname)
@@ -2325,6 +2330,7 @@ if (typeof window !== 'undefined') {
 
 export const __test = {
   detectPathMode,
+  initFromURL,
   setQuotaState({ exceeded, periodEnd }) {
     relayQuotaExceeded = exceeded
     quotaPeriodEnd = periodEnd

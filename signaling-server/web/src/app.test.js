@@ -55,6 +55,24 @@ test('detectPathMode returns gallery mode for /i links and file mode for /s link
   assert.deepEqual(__test.detectPathMode('/s/a3f9k2xp'), { mode: 'files', code: 'a3f9k2xp' })
 })
 
+test('initFromURL disables and blurs the share code input when the URL contains a share code', () => {
+  let blurred = false
+  const codeInput = { value: '', disabled: false, blur() { blurred = true } }
+  const prevWindow = globalThis.window
+  const prevDocument = globalThis.document
+  globalThis.window = { location: { pathname: '/s/abc123', hash: '' } }
+  globalThis.document = { getElementById: (id) => (id === 'code' ? codeInput : null) }
+  try {
+    __test.initFromURL()
+    assert.equal(codeInput.value, 'abc123')
+    assert.equal(codeInput.disabled, true)
+    assert.equal(blurred, true)
+  } finally {
+    globalThis.window = prevWindow
+    globalThis.document = prevDocument
+  }
+})
+
 test('applyConnectionBadge preserves the colored direct/relay badge', () => {
   const statusContainer = {
     classList: {
