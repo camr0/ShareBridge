@@ -147,8 +147,8 @@
       background: #131825; font-size: 12px; color: #f4f6ff;
     }
     .node .ic { width: 14px; height: 14px; color: #8fb3ee; }
-    .connector { display: inline-flex; align-items: center; gap: 7px; padding: 0 9px; color: #8c97b0; font-size: 10px; white-space: nowrap; }
-    .connector::before, .connector::after { content: ""; display: block; width: 16px; height: 1px; background: #2e3a55; }
+    .connector { display: inline-flex; align-items: center; gap: 6px; padding: 0 6px; color: #8c97b0; font-size: 10px; white-space: nowrap; }
+    .connector::before, .connector::after { content: ""; display: block; width: 11px; height: 1px; background: #2e3a55; }
     .arch-note { max-width: 660px; font-size: 12.5px; color: #afb9cf; }
     .signal-line {
       display: flex; align-items: flex-start; gap: 9px; margin-top: 18px;
@@ -157,6 +157,17 @@
     .signal-line .ic { width: 14px; height: 14px; margin-top: 2px; color: #6e7a94; }
     .arch-summary { display: flex; align-items: center; gap: 8px; margin-top: 16px; font-size: 12.5px; color: #afb9cf; }
     .arch-summary .ic { width: 15px; height: 15px; color: #7ee3ad; }
+
+    .support-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    .support-card { background: #131825; border: 1px solid var(--line); border-radius: 16px; padding: 18px; }
+    .support-brand { display: flex; align-items: center; gap: 10px; }
+    .support-logo {
+      display: grid; place-items: center; width: 38px; height: 38px; flex: none;
+      border-radius: 12px; background: #a9c9ff12; border: 1px solid #a9c9ff2b; color: #a9c9ff;
+    }
+    .logo-mark { display: block; width: 20px; height: 20px; fill: currentColor; stroke: none; }
+    .support-brand h3 { font-size: 15px; font-weight: 640; letter-spacing: -.2px; }
+    .support-card p { margin-top: 12px; font-size: 12.5px; color: #afb9cf; }
 
     .features { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid var(--line); }
     .feature { display: flex; gap: 13px; padding: 18px 22px 18px 0; border-bottom: 1px solid var(--line); }
@@ -194,6 +205,7 @@
       .steps { grid-template-columns: 1fr; }
       .step { padding: 20px 0; }
       .step + .step { padding-left: 0; border-left: 0; border-top: 1px solid var(--line); }
+      .support-grid { grid-template-columns: 1fr; }
     }
     @media (max-width: 680px) {
       .nav a:not(.nav-cta) { display: none; }
@@ -229,6 +241,9 @@
       <symbol id="check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
       <symbol id="chevd" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
       <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.5h.01"/></symbol>
+      <symbol id="immich" viewBox="0 0 24 24"><path d="M11.9863.2695c-2.409 0-5.207 1.091-5.207 3.8946v.1523c1.3428.597 2.9347 1.6629 4.4121 2.9707 1.5713 1.3912 2.8374 2.8821 3.6524 4.2871 1.3997-2.5034 2.3358-5.4784 2.3476-7.373V4.164c0-2.8035-2.796-3.8946-5.205-3.8946m7.5117 4.4903c-.3778-.0081-.7747.0502-1.1914.1855-.0366.0118-.086.0278-.1445.0469-.1525 1.4611-.6756 3.304-1.4629 5.1133-.8373 1.9243-1.8627 3.5898-2.9472 4.7988 2.8132.558 5.9307.5273 7.7363-.0469.0126-.004.0246-.0065.0351-.0097 2.6665-.8666 2.84-3.8636 2.0957-6.1543-.6279-1.9332-2.081-3.89-4.121-3.9336m-14.996.039C2.4618 4.8424 1.0088 6.7973.3809 8.7305c-.7442 2.291-.5708 5.288 2.0957 6.1543l.1445.0468c.982-1.0926 2.4873-2.2761 4.1875-3.2773 1.8088-1.0646 3.619-1.808 5.207-2.1484-1.9483-2.1049-4.4884-3.9132-6.287-4.5098l-.0352-.0117c-.4167-.1354-.8136-.1936-1.1914-.1856m4.6718 6.7578c-2.6038 1.2025-5.1088 3.0598-6.2324 4.586l-.0215.0293c-1.6478 2.2683-.0272 4.7953 1.9219 6.211 1.9487 1.4159 4.8518 2.1765 6.5-.0919.0228-.0309.0536-.071.0898-.121-.7356-1.2717-1.396-3.0718-1.8222-4.9981-.4534-2.0492-.6023-4-.4356-5.6153m1.0723 3.338c.3387 2.8478 1.3315 5.8037 2.4355 7.3437l.0215.0293c1.6478 2.2683 4.551 1.5078 6.5.0918 1.9487-1.416 3.5697-3.943 1.9219-6.211-.0228-.0309-.0517-.073-.0879-.123-1.4367.3066-3.3522.3794-5.3164.1894-2.089-.2017-3.9895-.6623-5.4746-1.3203"/></symbol>
+      <symbol id="nextcloud" viewBox="0 0 24 24"><path d="M12.018 6.537c-2.5 0-4.6 1.712-5.241 4.015-.56-1.232-1.793-2.105-3.225-2.105A3.569 3.569 0 0 0 0 12a3.569 3.569 0 0 0 3.552 3.553c1.432 0 2.664-.874 3.224-2.106.641 2.304 2.742 4.016 5.242 4.016 2.487 0 4.576-1.693 5.231-3.977.569 1.21 1.783 2.067 3.198 2.067A3.568 3.568 0 0 0 24 12a3.569 3.569 0 0 0-3.553-3.553c-1.416 0-2.63.858-3.199 2.067-.654-2.284-2.743-3.978-5.23-3.977zm0 2.085c1.878 0 3.378 1.5 3.378 3.378 0 1.878-1.5 3.378-3.378 3.378A3.362 3.362 0 0 1 8.641 12c0-1.878 1.5-3.378 3.377-3.378zm-8.466 1.91c.822 0 1.467.645 1.467 1.468s-.644 1.467-1.467 1.468A1.452 1.452 0 0 1 2.085 12c0-.823.644-1.467 1.467-1.467zm16.895 0c.823 0 1.468.645 1.468 1.468s-.645 1.468-1.468 1.468A1.452 1.452 0 0 1 18.98 12c0-.823.644-1.467 1.467-1.467z"/></symbol>
+      <symbol id="opencloud" viewBox="0 0 48 48"><path d="m33.257 18.91-2.019-1.173-7.28 4.21-7.196-4.14-2.018 1.155v2.33l7.246 4.175v8.368l2.002 1.156 2.018-1.156v-8.42l7.247-4.193zM5.495 10.663v4.659L24.01 4.642l18.496 10.68v-4.659L24.01 0z"/><path d="M5.495 32.68v4.658L24.01 48l18.496-10.663v-4.659L24.01 43.36z"/></symbol>
     </defs>
   </svg>
 
@@ -247,7 +262,7 @@
       <div>
         <div class="eyebrow">Private cloud sharing</div>
         <h1>A secure bridge for your private cloud.</h1>
-        <p class="hero-copy">ShareBridge connects your recipients straight to your OpenCloud or Nextcloud. Files travel device to device — encrypted end to end, never stored on a public server.</p>
+        <p class="hero-copy">ShareBridge securely connects your recipients straight to your Immich, Nextcloud, or OpenCloud. Files travel device to device — encrypted end to end, never stored on a public server.</p>
         <div class="hero-actions">
           <a href="/join" class="btn btn-primary">Join a share <svg class="ic" aria-hidden="true"><use href="#arrow"/></svg></a>
           <a href="/login" class="btn btn-quiet">Start sharing</a>
@@ -269,10 +284,10 @@
           <span class="node-icon"><svg class="ic" aria-hidden="true"><use href="#server"/></svg></span>
           <div><strong>Your agent</strong><span>Your home server</span></div>
         </div>
-        <div class="flow-link">WebDAV</div>
+        <div class="flow-link">API / WebDAV</div>
         <div class="flow-row">
           <span class="node-icon"><svg class="ic" aria-hidden="true"><use href="#cloud"/></svg></span>
-          <div><strong>Your cloud</strong><span>OpenCloud or Nextcloud</span></div>
+          <div><strong>Your cloud</strong><span>Immich, Nextcloud, or OpenCloud</span></div>
         </div>
         <div class="visual-foot">The signaling server only helps your browser and agent find each other.</div>
       </aside>
@@ -283,6 +298,37 @@
         <div class="trust-item"><svg class="ic" aria-hidden="true"><use href="#shield"/></svg>Your files never touch our servers</div>
         <div class="trust-item"><svg class="ic" aria-hidden="true"><use href="#lock"/></svg>Passwords verified on your agent</div>
         <div class="trust-item"><svg class="ic" aria-hidden="true"><use href="#code"/></svg>GPLv3 open source</div>
+      </div>
+    </section>
+
+    <section class="wrap section" id="integrations">
+      <div class="section-head">
+        <div class="eyebrow">Native support</div>
+        <h2>Works with the cloud you already run.</h2>
+        <p>ShareBridge talks to each service directly — no sync, no export, no duplicate uploads.</p>
+      </div>
+      <div class="support-grid">
+        <article class="support-card">
+          <div class="support-brand">
+            <span class="support-logo"><svg class="logo-mark" aria-hidden="true"><use href="#immich"/></svg></span>
+            <h3>Immich</h3>
+          </div>
+          <p>Share photo and video albums from your self-hosted Immich library, with gallery thumbnails and streaming previews.</p>
+        </article>
+        <article class="support-card">
+          <div class="support-brand">
+            <span class="support-logo"><svg class="logo-mark" aria-hidden="true"><use href="#nextcloud"/></svg></span>
+            <h3>Nextcloud</h3>
+          </div>
+          <p>Share files and folders from your Nextcloud instance, with optional passwords and expiry on every link.</p>
+        </article>
+        <article class="support-card">
+          <div class="support-brand">
+            <span class="support-logo"><svg class="logo-mark" aria-hidden="true"><use href="#opencloud"/></svg></span>
+            <h3>OpenCloud</h3>
+          </div>
+          <p>Connect your OpenCloud instance over WebDAV and share files and folders without re-uploading anything.</p>
+        </article>
       </div>
     </section>
 
@@ -378,7 +424,7 @@
         </article>
         <article class="feature">
           <svg class="ic" aria-hidden="true"><use href="#cloud"/></svg>
-          <div><h3>Private cloud native</h3><p>Works with OpenCloud, Nextcloud, and any WebDAV-compatible storage.</p></div>
+          <div><h3>Private cloud native</h3><p>Works with Immich, OpenCloud, Nextcloud, and any WebDAV-compatible storage.</p></div>
         </article>
         <article class="feature">
           <svg class="ic" aria-hidden="true"><use href="#user"/></svg>
@@ -403,7 +449,7 @@
       <div class="faq">
         <details>
           <summary>Where are my files stored?<svg class="ic" aria-hidden="true"><use href="#chevd"/></svg></summary>
-          <p>In your own cloud — OpenCloud, Nextcloud, or any WebDAV storage you connect to the agent. ShareBridge doesn't upload copies to a public bucket.</p>
+          <p>In your own cloud — Immich, OpenCloud, Nextcloud, or any WebDAV storage you connect to the agent. ShareBridge doesn't upload copies to a public bucket.</p>
         </details>
         <details>
           <summary>Do I need an account?<svg class="ic" aria-hidden="true"><use href="#chevd"/></svg></summary>
