@@ -10,12 +10,18 @@ func bindPasswordSetHooks(app core.App) {
 		return e.Next()
 	})
 	app.OnRecordUpdate("users").BindFunc(func(e *core.RecordEvent) error {
-		stored, err := e.App.FindRecordById("users", e.Record.Id)
-		if err != nil {
-			return err
-		}
-		mergeCredentials(e.Record, stored)
-		return e.Next()
+		// Keep the read and write together, including saves outside an OAuth request.
+		app := e.App
+		defer func() { e.App = app }()
+		return app.RunInTransaction(func(tx core.App) error {
+			e.App = tx
+			stored, err := tx.FindRecordById("users", e.Record.Id)
+			if err != nil {
+				return err
+			}
+			mergeCredentials(e.Record, stored)
+			return e.Next()
+		})
 	})
 	app.OnRecordAfterCreateSuccess("users").BindFunc(rememberSavedUser)
 	app.OnRecordAfterUpdateSuccess("users").BindFunc(rememberSavedUser)
@@ -55,11 +61,13 @@ func mergeCredentials(user, stored *core.Record) {
 		user.SetRaw("password", stored.GetRaw("password"))
 		user.Set("password_set", stored.GetBool("password_set"))
 	}
+	// Verification belongs to one address. An explicit email change supplies
+	// its own verified state, including PocketBase's confirmed email changes.
 	if user.Email() == original.Email() {
+		if stored.Email() != original.Email() || user.Verified() == original.Verified() {
+			user.SetVerified(stored.Verified())
+		}
 		user.SetEmail(stored.Email())
-	}
-	if user.Verified() == original.Verified() {
-		user.SetVerified(stored.Verified())
 	}
 	if user.TokenKey() == original.TokenKey() {
 		user.SetTokenKey(stored.TokenKey())

@@ -435,6 +435,29 @@ func TestPasswordSetHooks(t *testing.T) {
 		require.NotEqual(t, tokenKeyAfterChange, persisted.TokenKey())
 	})
 
+	for _, verifyFirst := range []bool{false, true} {
+		order := "email-first"
+		if verifyFirst {
+			order = "verification-first"
+		}
+		t.Run("verification stays with its email/"+order, func(t *testing.T) {
+			user := createServerTestUser(t, app, order+"@example.com")
+			verify, change := reload(t, user), reload(t, user)
+			verify.SetVerified(true)
+			change.SetEmail("new-" + order + "@example.com")
+			first, second := change, verify
+			if verifyFirst {
+				first, second = verify, change
+			}
+			require.NoError(t, app.Save(first))
+			require.NoError(t, app.Save(second))
+
+			got := reload(t, user)
+			require.Equal(t, "new-"+order+"@example.com", got.Email())
+			require.False(t, got.Verified())
+		})
+	}
+
 	t.Run("stale full save preserves verification status alongside restored email", func(t *testing.T) {
 		user := createServerTestUser(t, app, "hook-verify-email-old@example.com")
 
