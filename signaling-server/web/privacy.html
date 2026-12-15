@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Privacy Policy - ShareBridge</title>
+  <meta name="theme-color" content="#f6f7fb">
+  <meta name="description" content="How ShareBridge handles account, sign-in, and usage information.">
+  <script src="/theme.js"></script>
+  <link rel="stylesheet" href="/theme.css">
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: var(--bg); color: var(--text); font-size: 15px; line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+      transition: background-color .2s ease, color .2s ease;
+    }
+    a { color: var(--accent-text); }
+    .ic {
+      display: block; fill: none; stroke: currentColor; stroke-width: 1.8;
+      stroke-linecap: round; stroke-linejoin: round; flex: none;
+    }
+    .wrap { width: 100%; max-width: 820px; margin: 0 auto; padding-left: var(--pad); padding-right: var(--pad); }
+
+    .site-header {
+      width: 100%; max-width: 820px; margin: 0 auto;
+      padding: 20px var(--pad) 14px;
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    }
+    .brand {
+      display: inline-flex; align-items: center; gap: 9px;
+      font-weight: 680; letter-spacing: -.5px; font-size: 17px; line-height: 1;
+      color: var(--text); text-decoration: none; white-space: nowrap;
+    }
+    .brand .ic { width: 26px; height: 24px; stroke-width: 2.1; color: var(--accent); }
+    .nav { display: flex; align-items: center; gap: 20px; font-size: 12.5px; color: var(--muted); }
+    .nav a { color: inherit; text-decoration: none; }
+    .nav a:hover { color: var(--text); }
+
+    .policy { padding-top: clamp(28px, 5vw, 48px); padding-bottom: clamp(40px, 6vw, 64px); max-width: 720px; }
+    .eyebrow {
+      font-size: 10.5px; font-weight: 650; letter-spacing: .16em; text-transform: uppercase;
+      color: var(--accent-text);
+    }
+    h1 { margin-top: 10px; font-size: clamp(30px, 4.4vw, 42px); line-height: 1.1; letter-spacing: -1.3px; font-weight: 660; }
+    .updated { margin-top: 10px; color: var(--muted-2); font-size: 12.5px; }
+    .intro { margin-top: 22px; color: var(--muted); }
+    .policy h2 { margin-top: 30px; font-size: 17px; line-height: 1.3; letter-spacing: -.2px; font-weight: 640; }
+    .policy p { margin-top: 10px; color: var(--muted); }
+    .policy ul { margin: 10px 0 0 20px; color: var(--muted); }
+    .policy li { margin-top: 6px; }
+    .policy li strong { color: var(--text); font-weight: 600; }
+    .policy a { text-decoration: underline; text-underline-offset: 2px; }
+    .updated, .intro, .policy p, .policy li { text-wrap: pretty; }
+
+    .site-footer { border-top: 1px solid var(--line-soft); }
+    .footer-bottom {
+      display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+      padding-top: 22px; padding-bottom: 30px; font-size: 12px; color: var(--muted-2);
+    }
+    .footer-links { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+    .footer-links a { color: inherit; text-decoration: none; }
+    .footer-links a:hover { color: var(--text); }
+  </style>
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="/"><svg class="ic" aria-hidden="true" viewBox="0 0 28 24"><path d="M2 18h24M7 22V3m14 19V3M2 13q4-2 5-8c4 11 10 11 14 0q1 6 5 8M11 12v5m6-5v5"/></svg>ShareBridge</a>
+    <nav class="nav" aria-label="Main navigation">
+      <a href="/">Home</a>
+      <a href="/login">Log in</a>
+    </nav>
+  </header>
+
+  <main class="wrap">
+    <article class="policy">
+      <div class="eyebrow">Legal</div>
+      <h1>Privacy Policy</h1>
+      <p class="updated">Last updated: December 15, 2026</p>
+
+      <p class="intro">ShareBridge is an open-source file sharing bridge. This policy explains how the public service at <a href="https://sharebridge.app">sharebridge.app</a> (the "Service") handles your information. Self-hosted ShareBridge deployments are operated by their own administrators and are not covered by this policy. Questions can be sent to <a href="mailto:support@sharebridge.app">support@sharebridge.app</a>.</p>
+
+      <h2>Information we collect</h2>
+      <ul>
+        <li><strong>Account information.</strong> When you create an account, we store your email address, a hash of your password if you set one, your email verification state, and account timestamps. We do not store your password in plain text.</li>
+        <li><strong>Sign-in methods.</strong> If you connect Google or GitHub, we store the provider's user identifier for your account and link it to your ShareBridge account. During sign-in, the provider shares basic profile information such as your email address. We do not receive or store your Google or GitHub password, and we do not access your Gmail, Google Drive, Google Contacts, or other Google data.</li>
+        <li><strong>API keys.</strong> We store the key label, a hash of the key, creation and last-used timestamps, and whether the key is active or revoked. The full key is shown once when created and is not stored in readable form.</li>
+        <li><strong>Share and usage metadata.</strong> We store relay usage counters for account quotas and share session records such as share codes, session identifiers, expiry times, share type, whether a share is password protected, and relay encryption public keys. We do not store copies of transferred files. Relay traffic is end-to-end encrypted and not readable by the server.</li>
+        <li><strong>Technical logs.</strong> Like most online services, we may collect standard server log data such as IP address, browser user agent, timestamps, requested paths, and error details for security, abuse prevention, and troubleshooting. We keep logs only as long as needed for those purposes.</li>
+        <li><strong>Browser storage.</strong> The web app stores your sign-in token and theme preference in your browser's local storage. ShareBridge does not use advertising cookies, analytics trackers, or third-party tracking scripts.</li>
+      </ul>
+
+      <h2>How we use information</h2>
+      <p>We use the information described above to provide and secure the Service, authenticate you, manage your account and API keys, operate linked sign-in methods, track relay quota, prevent abuse, troubleshoot problems, respond to support requests, and meet legal obligations. We do not sell your personal information, and we do not use it for advertising.</p>
+
+      <h2>Google user data</h2>
+      <p>When you choose to sign in with Google, we receive your Google account identifier and basic profile information such as your email address. We use this information only to authenticate you and to create or link your ShareBridge account. ShareBridge's use and transfer to any other app of information received from Google APIs will adhere to the Google API Services User Data Policy, including the Limited Use requirements.</p>
+
+      <h2>How we share information</h2>
+      <p>We do not sell or rent your information. We share it only:</p>
+      <ul>
+        <li>with Google or GitHub when you choose to use that sign-in method, under their own privacy policies;</li>
+        <li>with infrastructure providers that host, serve, or protect the Service, such as our hosting and content delivery providers, only as needed to run the Service;</li>
+        <li>when required by law, or when necessary to protect the rights, safety, and security of ShareBridge, our users, or the public.</li>
+      </ul>
+
+      <h2>Retention and deletion</h2>
+      <p>We keep account information while your account is active. Share session records expire and are removed automatically. API keys remain until you revoke them or your account is deleted. To request access to, correction of, or deletion of your account data, email <a href="mailto:support@sharebridge.app">support@sharebridge.app</a> from the email address associated with your account. We may verify ownership before acting on a request.</p>
+
+      <h2>Security</h2>
+      <p>We use reasonable technical measures to protect your information, including TLS in transit, password hashing, API key hashing, and access controls. No method of transmission or storage is completely secure, so we cannot guarantee absolute security.</p>
+
+      <h2>Changes to this policy</h2>
+      <p>We may update this policy from time to time. When we do, we will change the date at the top of this page. Material changes will be communicated on the Service or by email where appropriate.</p>
+
+      <h2>Contact</h2>
+      <p>Questions about this policy or your data can be sent to <a href="mailto:support@sharebridge.app">support@sharebridge.app</a>.</p>
+    </article>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-bottom">
+      <span>© 2026 ShareBridge · Built by Ali Aslam</span>
+      <nav class="footer-links" aria-label="Footer navigation">
+        <a href="/">Home</a>
+        <a href="https://github.com/camr0/ShareBridge">GitHub</a>
+        <a href="/privacy" aria-current="page">Privacy</a>
+        <a href="mailto:support@sharebridge.app">support@sharebridge.app</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

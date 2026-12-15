@@ -70,6 +70,7 @@ func main() {
 			{"/login", "./web/login.html"},
 			{"/account", "./web/account.html"},
 			{"/oauth2/callback", "./web/oauth-callback.html"},
+			{"/privacy", "./web/privacy.html"},
 		}
 		for _, r := range staticFiles {
 			router.GET(r[0], handler.ServeFileNoCache(r[1]))
