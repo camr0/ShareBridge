@@ -29,6 +29,7 @@ func AddPasswordSetField(app core.App) error {
 
 	usersCol.Fields.Add(&core.BoolField{
 		Name:     "password_set",
+		Hidden:   true,
 		Required: false,
 	})
 	if err := app.Save(usersCol); err != nil {

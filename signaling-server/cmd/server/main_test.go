@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -213,6 +214,108 @@ func TestPasswordSetHooks(t *testing.T) {
 
 		reloaded.SetEmailVisibility(true)
 		require.NoError(t, app.Save(reloaded))
+
+		again, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		require.True(t, again.GetBool("password_set"))
+	})
+
+	t.Run("tampering with password_set on an OAuth-only account is overwritten", func(t *testing.T) {
+		user := createOAuthUser("hook-tamper-oauth@example.com")
+		reloaded, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		require.False(t, reloaded.GetBool("password_set"))
+
+		reloaded.Set("password_set", true)
+		require.NoError(t, app.Save(reloaded))
+
+		again, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		require.False(t, again.GetBool("password_set"))
+
+		req := httptest.NewRequest(http.MethodGet, "/api/account/sign-in-methods", nil)
+		rec := httptest.NewRecorder()
+		e := &core.RequestEvent{App: app, Auth: again}
+		e.Request, e.Response = req, rec
+		require.NoError(t, handler.GetSignInMethods(app)(e))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var resp handler.SignInMethodsResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		for _, method := range resp.Methods {
+			if method.Provider == "password" {
+				require.False(t, method.Linked)
+				return
+			}
+		}
+		t.Fatal("password sign-in method missing from response")
+	})
+
+	t.Run("clearing password_set on a password account is overwritten", func(t *testing.T) {
+		user := core.NewRecord(usersCol)
+		user.SetEmail("hook-tamper-password@example.com")
+		user.SetPassword("testpassword123")
+		require.NoError(t, app.Save(user))
+
+		reloaded, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		require.True(t, reloaded.GetBool("password_set"))
+
+		reloaded.Set("password_set", false)
+		require.NoError(t, app.Save(reloaded))
+
+		again, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		require.True(t, again.GetBool("password_set"))
+	})
+
+	t.Run("stale save with IgnoreUnchangedFields preserves concurrent password change", func(t *testing.T) {
+		user := core.NewRecord(usersCol)
+		user.SetEmail("hook-stale-ignore@example.com")
+		user.SetPassword("testpassword123")
+		require.NoError(t, app.Save(user))
+
+		copyA, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		copyB, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+
+		copyA.SetPassword("newpassword456")
+		require.NoError(t, app.Save(copyA))
+
+		afterA, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		require.True(t, afterA.GetBool("password_set"))
+		tokenKeyAfterA := afterA.GetString("tokenKey")
+
+		copyB.Set("current_period_usage_gb", 1.25)
+		require.NoError(t, app.Save(copyB.IgnoreUnchangedFields(true)))
+
+		again, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		require.True(t, again.ValidatePassword("newpassword456"))
+		require.False(t, again.ValidatePassword("testpassword123"))
+		require.True(t, again.GetBool("password_set"))
+		require.Equal(t, tokenKeyAfterA, again.GetString("tokenKey"))
+		require.InDelta(t, 1.25, again.GetFloat("current_period_usage_gb"), 0.0001)
+	})
+
+	t.Run("stale full save does not clear password_set after concurrent password change", func(t *testing.T) {
+		user := core.NewRecord(usersCol)
+		user.SetEmail("hook-stale-full@example.com")
+		user.SetPassword("testpassword123")
+		require.NoError(t, app.Save(user))
+
+		copyA, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		copyB, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+
+		copyA.SetPassword("newpassword456")
+		require.NoError(t, app.Save(copyA))
+
+		copyB.Set("current_period_usage_gb", 2.0)
+		require.NoError(t, app.Save(copyB))
 
 		again, err := app.FindRecordById("users", user.Id)
 		require.NoError(t, err)

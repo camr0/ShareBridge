@@ -4,7 +4,7 @@ const OAUTH_CALLBACK_PATH = '/oauth2/callback'
 // PocketBase's auth-methods response returns each provider's authURL already
 // containing state and PKCE params, ending with "&redirect_uri=".
 export function buildAuthorizeURL(providerInfo, redirectURL) {
-  if (!providerInfo || !providerInfo.authURL) {
+  if (!providerInfo || typeof providerInfo.authURL !== 'string' || !providerInfo.authURL) {
     throw new Error('Missing OAuth authorization URL.')
   }
   return `${providerInfo.authURL}${encodeURIComponent(redirectURL)}`
@@ -28,54 +28,19 @@ export function oauthErrorMessage(data, fallback = 'Sign-in failed. Please try a
 }
 
 export function findOAuthProvider(authMethods, name) {
-  if (!authMethods || !authMethods.oauth2 || authMethods.oauth2.enabled === false) {
+  const oauth2 = authMethods && typeof authMethods === 'object' ? authMethods.oauth2 : null
+  if (!oauth2 || oauth2.enabled === false) {
     return null
   }
-  const providers = authMethods.oauth2.providers || []
-  return providers.find((provider) => provider.name === name) || null
-}
-
-function waitForOAuthCallback({ win, loc, popup, expectedState, timeoutMs }) {
-  return new Promise((resolve, reject) => {
-    let settled = false
-    let timer = null
-    let closePoll = null
-
-    const cleanup = () => {
-      if (settled) return
-      settled = true
-      win.removeEventListener('message', onMessage)
-      if (timer !== null) clearTimeout(timer)
-      if (closePoll !== null) clearInterval(closePoll)
-    }
-
-    function onMessage(event) {
-      if (!event || event.origin !== loc.origin) return
-      const data = event.data
-      if (!data || data.type !== OAUTH_MESSAGE_TYPE) return
-      if (expectedState && data.state !== expectedState) {
-        cleanup()
-        reject(new Error('The sign-in response did not match this request. Please try again.'))
-        return
-      }
-      cleanup()
-      resolve(data)
-    }
-
-    timer = setTimeout(() => {
-      cleanup()
-      try { popup.close() } catch {}
-      reject(new Error('Sign-in timed out. Please try again.'))
-    }, timeoutMs)
-
-    closePoll = setInterval(() => {
-      if (!popup.closed) return
-      cleanup()
-      reject(new Error('The sign-in window was closed before completing sign-in.'))
-    }, 400)
-
-    win.addEventListener('message', onMessage)
-  })
+  const providers = oauth2.providers
+  if (!Array.isArray(providers)) {
+    return null
+  }
+  return (
+    providers.find(
+      (provider) => provider && typeof provider === 'object' && provider.name === name,
+    ) || null
+  )
 }
 
 function closePopup(popup) {
@@ -114,74 +79,164 @@ export async function signInWithOAuth({
     throw new Error('The sign-in window was blocked. Allow pop-ups for this site and try again.')
   }
 
-  let methodsResponse
-  try {
-    methodsResponse = await fetchFn('/api/collections/users/auth-methods', {
-      headers: { Accept: 'application/json' },
-    })
-  } catch {
-    closePopup(popup)
-    throw new Error('Unable to load sign-in methods. Check your connection and try again.')
-  }
-  if (!methodsResponse.ok) {
-    closePopup(popup)
-    throw new Error('Unable to load sign-in methods. Please try again.')
-  }
-  let authMethods
-  try {
-    authMethods = await methodsResponse.json()
-  } catch {
-    closePopup(popup)
-    throw new Error('Unable to load sign-in methods. Please try again.')
-  }
-  const providerInfo = findOAuthProvider(authMethods, provider)
-  if (!providerInfo) {
-    closePopup(popup)
-    throw new Error('This sign-in provider is not available on this server.')
-  }
+  // The single timeout deadline, popup-close polling and message listener all
+  // start right after the popup opens so they cover discovery as well as the
+  // callback wait. Every failure path runs abortFlow, which centralizes
+  // cleanup and closes the popup.
+  const abortController = typeof AbortController !== 'undefined' ? new AbortController() : null
+  let finished = false
+  let abortReason = null
+  let timeoutTimer = null
+  let closePoll = null
+  let onMessage = null
+  let rejectInterrupted = null
+  let resolveCallback = null
+  let rejectCallback = null
+  let callbackReady = false
+  let callbackExpectedState = ''
 
-  const redirectURL = `${loc.origin}${OAUTH_CALLBACK_PATH}`
-  let authorizeURL
-  try {
-    authorizeURL = buildAuthorizeURL(providerInfo, redirectURL)
-  } catch (error) {
-    closePopup(popup)
-    throw error
-  }
-  try {
-    if (popup.location && typeof popup.location === 'object') {
-      popup.location.href = authorizeURL
-    } else {
-      popup.location = authorizeURL
-    }
-  } catch {
-    closePopup(popup)
-    throw new Error('Unable to open the sign-in window. Please try again.')
-  }
-
-  const callbackPayload = await waitForOAuthCallback({
-    win,
-    loc,
-    popup,
-    expectedState: providerInfo.state,
-    timeoutMs,
+  const interrupted = new Promise((_, reject) => {
+    rejectInterrupted = reject
   })
+  interrupted.catch(() => {})
 
-  if (callbackPayload.error) {
-    throw new Error(
-      callbackPayload.errorDescription || `Sign-in failed: ${callbackPayload.error}`,
-    )
+  const callbackPromise = new Promise((resolve, reject) => {
+    resolveCallback = resolve
+    rejectCallback = reject
+  })
+  callbackPromise.catch(() => {})
+
+  const cleanup = () => {
+    if (timeoutTimer !== null) clearTimeout(timeoutTimer)
+    if (closePoll !== null) clearInterval(closePoll)
+    if (onMessage) win.removeEventListener('message', onMessage)
+    timeoutTimer = null
+    closePoll = null
+    onMessage = null
   }
-  if (!callbackPayload.code) {
-    throw new Error('Sign-in did not return an authorization code. Please try again.')
+
+  const abortFlow = (error) => {
+    if (finished) return abortReason
+    finished = true
+    abortReason = error
+    cleanup()
+    rejectInterrupted(error)
+    if (abortController) abortController.abort()
+    if (!popup.closed) closePopup(popup)
+    return error
   }
 
-  const headers = { 'Content-Type': 'application/json' }
-  if (token) headers.Authorization = `Bearer ${token}`
+  onMessage = (event) => {
+    if (finished) return
+    if (!event || event.origin !== loc.origin) return
+    const data = event.data
+    if (!data || data.type !== OAUTH_MESSAGE_TYPE) return
+    if (!callbackReady) return
+    if (callbackExpectedState && data.state !== callbackExpectedState) {
+      rejectCallback(new Error('The sign-in response did not match this request. Please try again.'))
+      return
+    }
+    callbackReady = false
+    if (closePoll !== null) {
+      clearInterval(closePoll)
+      closePoll = null
+    }
+    resolveCallback(data)
+  }
+  win.addEventListener('message', onMessage)
 
-  let authResponse
+  timeoutTimer = setTimeout(() => {
+    abortFlow(new Error('Sign-in timed out. Please try again.'))
+  }, timeoutMs)
+
+  closePoll = setInterval(() => {
+    if (!popup.closed) return
+    abortFlow(new Error('The sign-in window was closed before completing sign-in.'))
+  }, 400)
+
+  const raceInterrupt = (promise) => Promise.race([promise, interrupted])
+
   try {
-    authResponse = await fetchFn('/api/collections/users/auth-with-oauth2', {
+    const discoveryOptions = { headers: { Accept: 'application/json' } }
+    if (abortController) discoveryOptions.signal = abortController.signal
+
+    let methodsResponse
+    try {
+      methodsResponse = await raceInterrupt(
+        Promise.resolve(fetchFn('/api/collections/users/auth-methods', discoveryOptions)),
+      )
+    } catch {
+      if (finished) throw abortReason
+      throw abortFlow(
+        new Error('Unable to load sign-in methods. Check your connection and try again.'),
+      )
+    }
+    if (!methodsResponse || !methodsResponse.ok) {
+      throw abortFlow(new Error('Unable to load sign-in methods. Please try again.'))
+    }
+
+    let authMethods
+    try {
+      authMethods = await raceInterrupt(Promise.resolve(methodsResponse.json()))
+    } catch {
+      if (finished) throw abortReason
+      throw abortFlow(new Error('Unable to load sign-in methods. Please try again.'))
+    }
+
+    let providerInfo = null
+    try {
+      providerInfo = findOAuthProvider(authMethods, provider)
+    } catch {
+      providerInfo = null
+    }
+    if (!providerInfo) {
+      throw abortFlow(new Error('This sign-in provider is not available on this server.'))
+    }
+
+    const redirectURL = `${loc.origin}${OAUTH_CALLBACK_PATH}`
+    let authorizeURL
+    try {
+      authorizeURL = buildAuthorizeURL(providerInfo, redirectURL)
+    } catch (error) {
+      throw abortFlow(error)
+    }
+    try {
+      if (popup.location && typeof popup.location === 'object') {
+        popup.location.href = authorizeURL
+      } else {
+        popup.location = authorizeURL
+      }
+    } catch {
+      throw abortFlow(new Error('Unable to open the sign-in window. Please try again.'))
+    }
+
+    callbackExpectedState = typeof providerInfo.state === 'string' ? providerInfo.state : ''
+    callbackReady = true
+
+    let callbackPayload
+    try {
+      callbackPayload = await raceInterrupt(callbackPromise)
+    } catch (error) {
+      if (finished) throw abortReason
+      throw abortFlow(error)
+    }
+
+    if (callbackPayload.error) {
+      throw abortFlow(
+        new Error(
+          callbackPayload.errorDescription || `Sign-in failed: ${callbackPayload.error}`,
+        ),
+      )
+    }
+    if (!callbackPayload.code) {
+      throw abortFlow(
+        new Error('Sign-in did not return an authorization code. Please try again.'),
+      )
+    }
+
+    const headers = { 'Content-Type': 'application/json' }
+    if (token) headers.Authorization = `Bearer ${token}`
+    const authOptions = {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -190,15 +245,44 @@ export async function signInWithOAuth({
         codeVerifier: providerInfo.codeVerifier,
         redirectURL,
       }),
-    })
-  } catch {
-    throw new Error('Unable to complete sign-in. Check your connection and try again.')
-  }
+    }
+    if (abortController) authOptions.signal = abortController.signal
 
-  const data = await authResponse.json().catch(() => ({}))
-  if (!authResponse.ok) {
-    throw new Error(oauthErrorMessage(data, 'Sign-in failed. Please try again.'))
-  }
+    let authResponse
+    try {
+      authResponse = await raceInterrupt(
+        Promise.resolve(fetchFn('/api/collections/users/auth-with-oauth2', authOptions)),
+      )
+    } catch {
+      if (finished) throw abortReason
+      throw abortFlow(
+        new Error('Unable to complete sign-in. Check your connection and try again.'),
+      )
+    }
 
-  return { token: data.token, record: data.record }
+    let data = {}
+    let jsonFailed = false
+    try {
+      const parsed = await raceInterrupt(Promise.resolve(authResponse.json()))
+      if (parsed && typeof parsed === 'object') data = parsed
+    } catch {
+      if (finished) throw abortReason
+      jsonFailed = true
+    }
+    if (!authResponse.ok) {
+      throw abortFlow(new Error(oauthErrorMessage(data, 'Sign-in failed. Please try again.')))
+    }
+    if (jsonFailed) {
+      throw abortFlow(
+        new Error('Unable to complete sign-in. Check your connection and try again.'),
+      )
+    }
+
+    finished = true
+    cleanup()
+    return { token: data.token, record: data.record }
+  } catch (error) {
+    if (!finished) abortFlow(error)
+    throw finished && abortReason ? abortReason : error
+  }
 }

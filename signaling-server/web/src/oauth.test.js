@@ -443,3 +443,135 @@ test('signInWithOAuth times out, closes the popup, and cleans up', async () => {
   assert.equal(win.popup.closed, true)
   assert.equal(win.popup.closeCalls, 1)
 })
+
+test('signInWithOAuth times out and closes the popup when auth-methods fetch stalls', async () => {
+  let signal
+  const fetchImpl = async (url, options = {}) => {
+    signal = options.signal
+    return new Promise(() => {})
+  }
+  const win = createFakeWindow()
+  await assert.rejects(
+    signInWithOAuth({
+      provider: 'google',
+      fetchImpl,
+      windowRef: win,
+      locationRef: { origin: ORIGIN },
+      timeoutMs: 20,
+    }),
+    /timed out/,
+  )
+  assert.ok(signal, 'discovery fetch should receive an abort signal')
+  assert.equal(signal.aborted, true)
+  assert.equal(win.popup.closed, true)
+  assert.equal(win.popup.closeCalls, 1)
+  assert.equal(win.listeners.size, 0)
+})
+
+test('signInWithOAuth times out and closes the popup when auth-methods JSON stalls', async () => {
+  const fetchImpl = async () => ({
+    ok: true,
+    status: 200,
+    json: () => new Promise(() => {}),
+  })
+  const win = createFakeWindow()
+  await assert.rejects(
+    signInWithOAuth({
+      provider: 'google',
+      fetchImpl,
+      windowRef: win,
+      locationRef: { origin: ORIGIN },
+      timeoutMs: 20,
+    }),
+    /timed out/,
+  )
+  assert.equal(win.popup.closed, true)
+  assert.equal(win.popup.closeCalls, 1)
+  assert.equal(win.listeners.size, 0)
+})
+
+test('signInWithOAuth rejects and cleans up when the popup closes during discovery', async () => {
+  let signal
+  let markStarted
+  const fetchStarted = new Promise((resolve) => {
+    markStarted = resolve
+  })
+  const fetchImpl = (url, options = {}) => {
+    signal = options.signal
+    markStarted()
+    return new Promise(() => {})
+  }
+  const win = createFakeWindow()
+  const pending = signInWithOAuth({
+    provider: 'google',
+    fetchImpl,
+    windowRef: win,
+    locationRef: { origin: ORIGIN },
+    timeoutMs: 5000,
+  })
+
+  await fetchStarted
+  const started = Date.now()
+  win.popup.closed = true
+  await assert.rejects(pending, /closed before completing sign-in/)
+  assert.ok(Date.now() - started < 2000, 'should reject on the popup-close poll, not the timeout')
+  assert.ok(signal, 'discovery fetch should receive an abort signal')
+  assert.equal(signal.aborted, true)
+  assert.equal(win.listeners.size, 0)
+})
+
+test('signInWithOAuth closes the popup when the provider list is malformed', async () => {
+  const fetchImpl = async () => jsonResponse({ oauth2: { enabled: true, providers: 'not-an-array' } })
+  const win = createFakeWindow()
+  await assert.rejects(
+    signInWithOAuth({
+      provider: 'google',
+      fetchImpl,
+      windowRef: win,
+      locationRef: { origin: ORIGIN },
+    }),
+    /not available on this server/,
+  )
+  assert.equal(win.popup.closed, true)
+  assert.equal(win.popup.closeCalls, 1)
+  assert.equal(win.listeners.size, 0)
+})
+
+test('signInWithOAuth closes the popup when a provider entry is malformed', async () => {
+  const fetchImpl = async () =>
+    jsonResponse({ oauth2: { enabled: true, providers: [null, 'google', { name: 'google' }] } })
+  const win = createFakeWindow()
+  await assert.rejects(
+    signInWithOAuth({
+      provider: 'google',
+      fetchImpl,
+      windowRef: win,
+      locationRef: { origin: ORIGIN },
+    }),
+    /Missing OAuth authorization URL/,
+  )
+  assert.equal(win.popup.closed, true)
+  assert.equal(win.popup.closeCalls, 1)
+  assert.equal(win.listeners.size, 0)
+})
+
+test('signInWithOAuth closes the popup when the auth-methods payload is malformed', async () => {
+  const fetchImpl = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => 'not-an-object',
+  })
+  const win = createFakeWindow()
+  await assert.rejects(
+    signInWithOAuth({
+      provider: 'google',
+      fetchImpl,
+      windowRef: win,
+      locationRef: { origin: ORIGIN },
+    }),
+    /not available on this server/,
+  )
+  assert.equal(win.popup.closed, true)
+  assert.equal(win.popup.closeCalls, 1)
+  assert.equal(win.listeners.size, 0)
+})

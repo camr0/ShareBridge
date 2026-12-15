@@ -158,6 +158,50 @@ func TestApplyRelayBytes_AccumulatesMultipleCalls(t *testing.T) {
 	}
 }
 
+func TestApplyRelayBytes_StaleRolloverDoesNotOverwriteConcurrentPasswordChange(t *testing.T) {
+	app, cleanup := setupRelayTestApp(t)
+	defer cleanup()
+
+	user, err := createRelayTestAccountWithQuota(app, "stale-rollover@example.com", 50.0, 3.25)
+	require.NoError(t, err)
+	user.Set("quota_period_start", time.Now().UTC().Add(-40*24*time.Hour))
+	user.Set("quota_period_end", time.Now().UTC().Add(-24*time.Hour))
+	require.NoError(t, app.Save(user))
+
+	// Simulate a concurrent password change landing after ApplyRelayBytes loaded
+	// the user and before rollQuotaPeriod saves the rolled-over quota fields.
+	// The stale quota save must not write back the old password hash/tokenKey.
+	var changed bool
+	var tokenKeyAfterChange string
+	app.OnRecordCreate("bandwidth_usage").BindFunc(func(e *core.RecordEvent) error {
+		if changed {
+			return e.Next()
+		}
+		changed = true
+		fresh, findErr := e.App.FindRecordById("users", user.Id)
+		if findErr != nil {
+			return findErr
+		}
+		fresh.SetPassword("newpassword456")
+		if saveErr := e.App.Save(fresh); saveErr != nil {
+			return saveErr
+		}
+		tokenKeyAfterChange = fresh.GetString("tokenKey")
+		return e.Next()
+	})
+
+	require.NoError(t, relay.ApplyRelayBytes(app, user.Id, 1_000_000_000, time.Now().UTC()))
+	require.True(t, changed)
+	require.NotEmpty(t, tokenKeyAfterChange)
+
+	reloaded, err := app.FindRecordById("users", user.Id)
+	require.NoError(t, err)
+	require.True(t, reloaded.ValidatePassword("newpassword456"))
+	require.False(t, reloaded.ValidatePassword("testpassword123"))
+	require.Equal(t, tokenKeyAfterChange, reloaded.GetString("tokenKey"))
+	require.InDelta(t, 1.0, reloaded.GetFloat("current_period_usage_gb"), 0.0001)
+}
+
 func TestApplyRelayBytes_ConcurrentIncrements(t *testing.T) {
 	app, cleanup := setupRelayTestApp(t)
 	defer cleanup()

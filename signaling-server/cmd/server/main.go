@@ -146,7 +146,9 @@ func bindPasswordSetHooks(app core.App) {
 		return e.Next()
 	})
 	app.OnRecordUpdate("users").BindFunc(func(e *core.RecordEvent) error {
-		syncPasswordSetOnUpdate(e.App, e.Record)
+		if err := syncPasswordSetOnUpdate(e.App, e.Record); err != nil {
+			return err
+		}
 		return e.Next()
 	})
 }
@@ -159,24 +161,39 @@ func syncPasswordSetOnCreate(record *core.Record) {
 	record.Set("password_set", ok && pv.Plain != "")
 }
 
-// syncPasswordSetOnUpdate updates password_set only when the stored password
-// hash changed. The flag is true only when a real plaintext password was
+// syncPasswordSetOnUpdate keeps password_set authoritative. The flag is derived
+// only from a real password change made by this record instance; a save that
+// only carries a stale or tampered password_set value has it replaced with the
+// persisted one. The flag is true only when a real plaintext password was
 // supplied; random-password replacements (SetRandomPassword or OAuth2's
 // replacement of an unverified account's password) set it false.
-func syncPasswordSetOnUpdate(app core.App, record *core.Record) {
-	current, ok := record.GetRaw(core.FieldNamePassword).(*core.PasswordFieldValue)
-	if !ok {
-		return
-	}
+func syncPasswordSetOnUpdate(app core.App, record *core.Record) error {
 	storedRecord, err := app.FindRecordById("users", record.Id)
 	if err != nil {
-		return
+		return fmt.Errorf("load stored user %s: %w", record.Id, err)
 	}
-	stored, ok := storedRecord.GetRaw(core.FieldNamePassword).(*core.PasswordFieldValue)
-	if !ok || stored.Hash == current.Hash {
-		return
+
+	storedFlag := storedRecord.GetBool("password_set")
+	current, ok := record.GetRaw(core.FieldNamePassword).(*core.PasswordFieldValue)
+	if !ok {
+		record.Set("password_set", storedFlag)
+		return nil
+	}
+
+	// Compare against this record's own loaded state so a stale copy that never
+	// changed its password cannot be mistaken for an intentional removal, and
+	// against the persisted row so repeated saves of one instance stay stable.
+	original, _ := record.Original().GetRaw(core.FieldNamePassword).(*core.PasswordFieldValue)
+	stored, _ := storedRecord.GetRaw(core.FieldNamePassword).(*core.PasswordFieldValue)
+	passwordChanged := current.Plain != "" ||
+		(original != nil && current.Hash != original.Hash && (stored == nil || current.Hash != stored.Hash))
+
+	if !passwordChanged {
+		record.Set("password_set", storedFlag)
+		return nil
 	}
 	record.Set("password_set", current.Plain != "")
+	return nil
 }
 
 func noIndexExceptHomepage(e *core.RequestEvent) error {

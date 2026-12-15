@@ -193,7 +193,9 @@ func TestMigration7_AddPasswordSetField(t *testing.T) {
 
 	usersCol, err = testApp.FindCollectionByNameOrId("users")
 	require.NoError(t, err)
-	require.NotNil(t, usersCol.Fields.GetByName("password_set"))
+	passwordSetField := usersCol.Fields.GetByName("password_set")
+	require.NotNil(t, passwordSetField)
+	require.True(t, passwordSetField.GetHidden())
 
 	reloadedPassword, err := testApp.FindRecordById("users", passwordUser.Id)
 	require.NoError(t, err)
