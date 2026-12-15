@@ -345,7 +345,7 @@ export function createGalleryController({
       complete: ['Download Complete', 'Album download complete', false, state.items.length === 0],
     }
     const [label, announcement, busy, disabled] = phases[phase]
-      || ['Download All', 'Ready to download album', false, state.items.length === 0]
+      || ['Download all', 'Ready to download album', false, state.items.length === 0]
     const button = root.querySelector?.('.gallery-download-all')
     if (button) {
       button.textContent = label
@@ -552,7 +552,7 @@ export function createGalleryController({
     const busy = Boolean(state.inFlight)
     button.disabled = busy || atEnd
     button.hidden = atEnd
-    button.textContent = busy ? 'Loading thumbnails…' : 'Load More'
+    button.textContent = busy ? 'Loading thumbnails…' : 'Load more'
     button.setAttribute?.('aria-busy', String(busy))
   }
 
@@ -710,15 +710,16 @@ export function createGalleryController({
 export function renderGalleryShell(albumName, albumDescription, items, { totalCount = items.length, progressive = false } = {}) {
   return `
     <section class="gallery-header">
-      <div>
+      <div class="gallery-eyebrow">Album</div>
+      <div class="gallery-title-row">
         <h2>${escapeHTML(albumName)}</h2>
-        ${albumDescription ? `<p>${escapeHTML(albumDescription)}</p>` : ''}
+        <div class="gallery-summary">
+          <span>${totalCount} item${totalCount === 1 ? '' : 's'}</span>
+          <button class="gallery-download-all" type="button" aria-describedby="gallery-download-all-status" aria-busy="false"${totalCount === 0 ? ' disabled' : ''}>Download all</button>
+          <span id="gallery-download-all-status" class="gallery-download-all-status" role="status" aria-live="polite">Ready to download album</span>
+        </div>
       </div>
-      <div class="gallery-summary">
-        <span>${totalCount} item${totalCount === 1 ? '' : 's'}</span>
-        <button class="gallery-download-all" type="button" aria-describedby="gallery-download-all-status" aria-busy="false"${totalCount === 0 ? ' disabled' : ''}>Download All</button>
-        <span id="gallery-download-all-status" class="gallery-download-all-status" role="status" aria-live="polite">Ready to download album</span>
-      </div>
+      ${albumDescription ? `<p>${escapeHTML(albumDescription)}</p>` : ''}
     </section>
     <section class="gallery-progress${totalCount === 0 ? ' hidden' : ''}" aria-live="polite">
       <div class="gallery-progress-row">
@@ -733,7 +734,7 @@ export function renderGalleryShell(albumName, albumDescription, items, { totalCo
     </section>
     ${progressive ? `
       <div class="gallery-progressive-controls">
-        <button class="gallery-load-more" type="button" aria-busy="false">Load More</button>
+        <button class="gallery-load-more" type="button" aria-busy="false">Load more</button>
         <div class="gallery-sentinel" aria-hidden="true"></div>
       </div>
     ` : ''}
@@ -750,7 +751,7 @@ function renderItems(items, startIndex) {
     return `
       <button class="gallery-item" type="button" data-gallery-id="${id}" data-gallery-index="${startIndex + offset}" data-src="${LIGHTBOX_PLACEHOLDER_SRC}" data-download-url="${LIGHTBOX_PLACEHOLDER_SRC}"${videoAttr} aria-label="Open ${name}">
         <img data-thumb-id="${id}" alt="${name}" loading="lazy" decoding="async">
-        <span class="gallery-download" role="button" tabindex="0" data-gallery-id="${id}" aria-label="Download ${name}">↓</span>
+        <span class="gallery-download" role="button" tabindex="0" data-gallery-id="${id}" aria-label="Download ${name}"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19.5h14"/></svg></span>
         ${duration ? `<span class="gallery-duration">${escapeHTML(duration)}</span>` : ''}
       </button>
     `

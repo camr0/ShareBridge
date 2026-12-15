@@ -256,7 +256,7 @@ export function applyConnectionBadge({ statusContainer, badge, mode }) {
   const isDirect = mode === 'direct'
   statusContainer.classList.remove('hidden')
   badge.classList.remove('connection-direct', 'connection-relay')
-  badge.textContent = isDirect ? '● Connected (Direct)' : '● Connected (Relay)'
+  badge.textContent = isDirect ? 'Direct' : 'Relay'
   badge.classList.add(isDirect ? 'connection-direct' : 'connection-relay')
 }
 
@@ -1367,17 +1367,29 @@ function isBinaryTransferData(data) {
     Object.prototype.toString.call(data) === '[object ArrayBuffer]'
 }
 
+const FOLDER_ICON = '<svg class="ic file-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3.5 7.5A2.5 2.5 0 0 1 6 5h4l2 2.5h6A2.5 2.5 0 0 1 20.5 10v6.5A2.5 2.5 0 0 1 18 19H6a2.5 2.5 0 0 1-2.5-2.5Z"/></svg>'
+const FILE_ICON = '<svg class="ic file-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M7 3.5h6l4.5 4.5v11.5a1.5 1.5 0 0 1-1.5 1.5H7A1.5 1.5 0 0 1 5.5 19.5v-14A2 2 0 0 1 7 3.5Z"/><path d="M13 3.5V8h4.5"/></svg>'
+
 function renderFileList(files) {
   hideSection('password-section')
   showSection('file-list')
   renderBreadcrumb()
 
   const container = $('file-list')
-  container.innerHTML = ''
+  const heading = 'Shared files'
+  const count = `${files.length} item${files.length === 1 ? '' : 's'}`
+  container.innerHTML = `
+    <header class="file-header">
+      <div class="gallery-eyebrow">File share</div>
+      <div class="file-title-row">
+        <h2>${escapeHtml(heading)}</h2>
+        <span class="file-count">${count}</span>
+      </div>
+    </header>`
 
   if (files.length === 0) {
     const emptyMsg = currentPath.length === 0 ? 'No files in share' : 'No files in this folder'
-    container.innerHTML = `<p style="color:#6c7086;margin-top:8px">${emptyMsg}</p>`
+    container.insertAdjacentHTML('beforeend', `<p class="file-empty">${emptyMsg}</p>`)
     return
   }
 
@@ -1387,11 +1399,12 @@ function renderFileList(files) {
     div.className = 'file-item'
     div.dataset.name = file.name
     if (file.isDir) {
-      div.innerHTML = `<div class="file-main"><div class="file-name">📁 ${escapeHtml(file.name)}</div></div>`
+      div.innerHTML = `<div class="file-main">${FOLDER_ICON}<div class="file-name">${escapeHtml(file.name)}</div></div>`
       div.onclick = () => openFolder(file.name)
     } else {
       div.innerHTML = `
         <div class="file-main">
+          ${FILE_ICON}
           <div class="file-name">${escapeHtml(file.name)}</div>
           <div class="file-status"></div>
         </div>

@@ -94,7 +94,7 @@ test('applyConnectionBadge preserves the colored direct/relay badge', () => {
 
   applyConnectionBadge({ statusContainer, badge, mode: 'relay' })
 
-  assert.equal(badge.textContent, '● Connected (Relay)')
+  assert.equal(badge.textContent, 'Relay')
   assert.deepEqual(statusContainer.classList.removed, ['hidden'])
   assert.deepEqual(badge.classList.removed, ['connection-direct', 'connection-relay'])
   assert.deepEqual(badge.classList.added, ['connection-relay'])

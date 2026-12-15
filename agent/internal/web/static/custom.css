@@ -137,7 +137,7 @@ dialog fieldset legend { font-size: 0.8rem; font-weight: 600; color: var(--text-
 .access-stage {
   padding: clamp(16px, 5vw, 48px);
   border-radius: 18px;
-  background: radial-gradient(ellipse at 50% 10%, #222b48, #10131f 70%);
+  background: #10131f;
 }
 .access-settings {
   max-width: 400px;

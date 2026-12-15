@@ -506,12 +506,12 @@ test('dynamic lightbox entries use escaped placeholders and the existing video s
   ])
 })
 
-test('gallery summary renders Download All immediately after an escaped item count', () => {
+test('gallery summary renders Download all immediately after an escaped item count', () => {
   const html = renderGalleryShell('<Summer & Sun>', 'Beach <script>alert(1)</script>', [
     { id: 'asset-1', name: '<photo>.jpg', mimeType: 'image/jpeg' },
   ])
 
-  assert.match(html, /<div class="gallery-summary">\s*<span>1 item<\/span>\s*<button class="gallery-download-all" type="button"[^>]*>Download All<\/button>/)
+  assert.match(html, /<div class="gallery-summary">\s*<span>1 item<\/span>\s*<button class="gallery-download-all" type="button"[^>]*>Download all<\/button>/)
   assert.match(html, /aria-describedby="gallery-download-all-status"/)
   assert.match(html, /aria-busy="false"/)
   assert.match(html, /<span id="gallery-download-all-status" class="gallery-download-all-status" role="status" aria-live="polite">Ready to download album<\/span>/)
@@ -521,10 +521,10 @@ test('gallery summary renders Download All immediately after an escaped item cou
   assert.match(html, /&lt;photo&gt;\.jpg/)
 })
 
-test('gallery disables Download All for an empty album', () => {
+test('gallery disables Download all for an empty album', () => {
   const html = renderGalleryShell('Empty', '', [])
 
-  assert.match(html, /<button class="gallery-download-all"[^>]* disabled>Download All<\/button>/)
+  assert.match(html, /<button class="gallery-download-all"[^>]* disabled>Download all<\/button>/)
 })
 
 test('gallery Download All click requests the album without opening an item', () => {
@@ -580,7 +580,7 @@ test('gallery controller renders and announces album download lifecycle state', 
   controller.handleThumbnailList({ items: [{ id: 'asset-1', name: 'photo.jpg', mimeType: 'image/jpeg' }] })
 
   controller.setAlbumDownloadState({ phase: 'idle' })
-  assert.deepEqual({ label: button.textContent, disabled: button.disabled }, { label: 'Download All', disabled: false })
+  assert.deepEqual({ label: button.textContent, disabled: button.disabled }, { label: 'Download all', disabled: false })
   assert.equal(button.attributes['aria-busy'], 'false')
   assert.equal(liveStatus.textContent, 'Ready to download album')
 

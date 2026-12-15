@@ -7,163 +7,338 @@
   <link rel="stylesheet" href="/src/vendor/lightgallery/lightgallery.css">
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #18181b; color: #f4f4f5; max-width: 640px; margin: 48px auto; padding: 0 1rem; }
-    h2 { font-size: 1.4rem; font-weight: 600; margin-bottom: 24px; }
+    :root { color-scheme: dark; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: #10131f;
+      color: #f4f6ff;
+      min-height: 100vh;
+      font-size: 14px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input { font: inherit; }
+    button { cursor: pointer; }
+    .hidden, [hidden] { display: none !important; }
+    .ic { display: block; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
-    input { width: 100%; padding: 10px 12px; font-size: 1rem; background: #27272a; color: #f4f4f5; border: 1px solid #3f3f46; border-radius: 6px; outline: none; }
-    input:focus { border-color: #60a5fa; }
-    input::placeholder { color: #a1a1aa; }
+    .topbar {
+      width: 100%; max-width: 980px; margin: 0 auto;
+      padding: 16px 16px 8px;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    }
+    .brand {
+      display: inline-flex; align-items: center; gap: 8px;
+      font-weight: 680; letter-spacing: -.5px; font-size: 15.5px; line-height: 1; white-space: nowrap;
+    }
+    .brand .ic { width: 24px; height: 22px; stroke-width: 2.1; color: #a9c9ff; }
+    .connection-badge {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 0; border: 0; background: none;
+      font-size: 11.5px; font-weight: 550; color: #afb9cf;
+    }
+    .connection-badge::before {
+      content: ""; display: block; width: 6px; height: 6px; border-radius: 50%; background: #7ee3ad;
+    }
+    .connection-relay::before { background: #f5d9a2; }
+    .connection-direct::before { background: #7ee3ad; }
+
+    .shell { width: 100%; max-width: 980px; margin: 0 auto; padding: 0 16px 24px; }
+    #status { font-size: 11.5px; color: #8c97b0; text-align: right; min-height: 0; margin-bottom: 2px; }
+    #status:empty { display: none; }
+
+    input {
+      width: 100%; height: 42px; padding: 0 12px;
+      font-size: 16px; background: #131825; color: #f4f6ff;
+      border: 1px solid #343c54; border-radius: 11px; outline: none;
+    }
+    input:focus { border-color: #a9c9ff; }
+    input::placeholder { color: #7f8aa3; }
     input:disabled { opacity: 0.5; }
 
-    button { margin-top: 8px; padding: 10px 20px; font-size: 0.95rem; background: #60a5fa; color: #18181b; border: none; border-radius: 6px; cursor: pointer; font-weight: 600; }
-    button:hover { opacity: 0.9; }
-    button:disabled { opacity: 0.5; cursor: not-allowed; }
-
-    #status { margin: 16px 0; color: #a1a1aa; font-size: 0.9rem; min-height: 1.2em; }
+    /* Access card (join + unlock) */
+    #join-section {
+      display: flex; justify-content: center;
+      padding: clamp(44px, 11vh, 96px) 0 40px;
+    }
     #password-section {
-      position: fixed; inset: 0; z-index: 10; overflow: auto; padding: 70px 16px 40px;
-      background: radial-gradient(ellipse at 50% 10%, #222b48, #10131f 70%); color: #f4f6ff;
+      position: fixed; inset: 0; z-index: 10; overflow: auto;
+      padding: 70px 16px 40px;
+      background: #10131f; color: #f4f6ff;
     }
     #password-section:not(.hidden) { display: flex; }
-    #password-section svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-    .access-brand { position: absolute; top: 20px; left: 24px; display: flex; align-items: center; gap: 8px; letter-spacing: -.65px; }
-    .access-brand svg { color: #a9c9ff; }
-    .access-card {
-      width: 100%; max-width: 362px; margin: auto; border: 1px solid #343c54; border-radius: 22px;
-      background: #1b2031; padding: clamp(18px, 6vw, 29px); text-align: center; box-shadow: 0 24px 50px #0002;
+    #password-section svg {
+      fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
     }
-    .access-icon { display: grid; place-items: center; width: 50px; height: 50px; margin: 0 auto 18px; border-radius: 17px; background: #a9c9ff17; color: #a9c9ff; border: 1px solid #a9c9ff33; }
-    .access-card h1 { font-size: 25px; line-height: 1.16; letter-spacing: -.9px; }
-    .access-card p { margin: 9px auto 22px; font-size: 14px; line-height: 1.45; max-width: 265px; color: #afb9cf; }
+    .access-brand {
+      position: absolute; top: 20px; left: 24px;
+      display: flex; align-items: center; gap: 8px;
+      font-weight: 680; font-size: 15.5px; letter-spacing: -.65px;
+    }
+    .access-brand svg { width: 26px; height: 24px; color: #a9c9ff; stroke-width: 2.1; }
+    .access-card {
+      width: 100%; max-width: 362px; margin: auto;
+      border: 1px solid #343c54; border-radius: 22px;
+      background: #1b2031; padding: clamp(18px, 6vw, 29px);
+      text-align: center; box-shadow: 0 24px 50px #0002;
+    }
+    .access-icon {
+      display: grid; place-items: center; width: 50px; height: 50px;
+      margin: 0 auto 18px; border-radius: 17px;
+      background: #a9c9ff17; color: #a9c9ff; border: 1px solid #a9c9ff33;
+    }
+    .access-icon svg {
+      width: 25px; height: 25px; fill: none; stroke: currentColor; stroke-width: 1.8;
+      stroke-linecap: round; stroke-linejoin: round;
+    }
+    .access-card h1 { font-size: 25px; line-height: 1.16; letter-spacing: -.9px; font-weight: 650; }
+    .access-card p {
+      margin: 9px auto 22px; font-size: 14px; line-height: 1.45;
+      max-width: 265px; color: #afb9cf;
+    }
     .access-field { text-align: left; margin-top: 14px; position: relative; }
-    .access-field label { font-weight: 600; font-size: 13px; }
-    .access-field input { margin-top: 7px; height: 46px; border-radius: 11px; background: #131825; border-color: #343c54; padding-right: 46px; }
+    .access-field label { display: block; font-weight: 600; font-size: 13px; }
+    .access-field input { margin-top: 7px; height: 46px; border-radius: 11px; background: #131825; border-color: #343c54; }
     .access-field input:focus { border-color: #a9c9ff; }
-    .access-field button { position: absolute; bottom: 1px; right: 1px; width: 44px; height: 44px; display: grid; place-items: center; background: transparent; color: #afb9cf; padding: 0; }
-    .access-field button[aria-pressed=true] { color: #a9c9ff; background: #a9c9ff17; }
-    #unlock { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; height: 45px; margin-top: 14px; background: #a9c9ff; color: #101a35; font-weight: 600; border-radius: 11px; }
+    #password-section .access-field input { padding-right: 46px; }
+    .access-field button {
+      position: absolute; bottom: 1px; right: 1px; width: 44px; height: 44px;
+      display: grid; place-items: center; background: transparent; color: #afb9cf;
+      padding: 0; border: 0;
+    }
+    .access-field button[aria-pressed="true"] { color: #a9c9ff; background: #a9c9ff17; border-radius: 10px; }
+    .access-submit, #unlock {
+      display: flex; align-items: center; justify-content: center; gap: 10px;
+      width: 100%; height: 45px; margin-top: 14px;
+      background: #a9c9ff; color: #101a35; font-size: 15px; font-weight: 600;
+      border: 0; border-radius: 11px;
+    }
+    .access-submit:hover, #unlock:hover { background: #b7d2ff; }
+    .access-submit svg, #unlock svg {
+      width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2;
+      stroke-linecap: round; stroke-linejoin: round;
+    }
     #password-error:not(:empty) { color: #ffb4c7; margin-top: 12px; font-size: 14px; }
-    #file-list { margin-top: 8px; }
 
-    .file-item { padding: 12px 14px; background: #27272a; border-radius: 8px; margin: 6px 0; cursor: pointer; border-left: 3px solid #3f3f46; transition: border-color 0.2s; }
-    .file-item:hover:not(.downloading):not(.verified):not(.corrupted):not(.done) { background: #323236; }
-    .file-item.downloading, .file-item.verified, .file-item.corrupted, .file-item.failed, .file-item.done { cursor: default; }
-    .file-item.downloading { border-left-color: #60a5fa; }
-    .file-item.verified { border-left-color: #a6e3a1; }
-    .file-item.corrupted, .file-item.failed { border-left-color: #f38ba8; }
-    .file-item.done { border-left-color: #a1a1aa; }
+    /* Ledger: gallery */
+    .gallery-header { padding: 14px 0 0; }
+    .gallery-eyebrow {
+      font-size: 10px; font-weight: 650; letter-spacing: .16em; text-transform: uppercase;
+      color: #8fb3ee; margin-bottom: 6px;
+    }
+    .gallery-title-row { display: flex; justify-content: space-between; align-items: flex-end; gap: 14px; flex-wrap: wrap; }
+    .gallery-header h2 { margin: 0; font-size: 25px; line-height: 1.1; letter-spacing: -.8px; font-weight: 655; }
+    .gallery-header p { margin: 8px 0 0; color: #afb9cf; font-size: 13px; max-width: 560px; overflow-wrap: anywhere; }
+    .gallery-summary { display: flex; align-items: center; gap: 12px; flex: none; }
+    .gallery-summary > span:first-child { font-size: 11.5px; color: #8c97b0; white-space: nowrap; }
+    .gallery-download-all {
+      height: 34px; padding: 0 12px; border-radius: 10px;
+      background: #a9c9ff; color: #101a35; border: 0;
+      font-size: 12px; font-weight: 620; white-space: nowrap;
+    }
+    .gallery-download-all:hover:not(:disabled) { background: #b7d2ff; }
+    .gallery-download-all:disabled { opacity: .5; cursor: default; }
+    .gallery-download-all-status {
+      position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+      overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+    }
+    .gallery-progress {
+      margin: 14px 0 0; padding: 8px 0 10px;
+      border-top: 1px solid #232b40; border-bottom: 1px solid #232b40;
+    }
+    .gallery-progress-row { display: flex; justify-content: flex-end; color: #8c97b0; font-size: 10.5px; margin-bottom: 6px; letter-spacing: .02em; }
+    .gallery-progress-track { height: 2px; overflow: hidden; border-radius: 2px; background: #1a2236; }
+    .gallery-progress-fill { height: 100%; width: 0; background: #a9c9ff; border-radius: 2px; transition: width 160ms ease; }
 
-    .file-main { display: flex; justify-content: space-between; align-items: center; }
-    .file-name { font-weight: 500; word-break: break-all; }
-    .file-status { font-size: 0.85rem; white-space: nowrap; margin-left: 12px; flex-shrink: 0; }
-    .file-status.speed, .file-status.ok { color: #a6e3a1; }
-    .file-status.fail { color: #f38ba8; }
-
-    .file-meta { margin-top: 4px; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
-    .file-size { color: #a1a1aa; font-size: 0.85rem; }
-    .file-hash { color: #71717a; font-size: 0.75rem; font-family: monospace; word-break: break-all; }
-
-    .file-progress { margin-top: 8px; }
-    .file-progress-track { height: 3px; background: #3f3f46; border-radius: 2px; overflow: hidden; }
-    .file-progress-fill { height: 100%; background: #60a5fa; border-radius: 2px; width: 0%; }
-    .file-progress-text { color: #a1a1aa; font-size: 0.8rem; margin-top: 4px; }
-
-    #breadcrumb { margin-bottom: 8px; font-size: 0.85rem; display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
-    .breadcrumb-link { color: #60a5fa; cursor: pointer; }
-    .breadcrumb-link:hover { text-decoration: underline; }
-    .breadcrumb-current { color: #f4f4f5; }
-    .breadcrumb-sep { color: #71717a; }
-
-    .hidden, #breadcrumb.hidden, .download-warning.hidden, .gallery-progress.hidden, .gallery-load-more[hidden] { display: none; }
-
-    .connection-badge { display: inline-block; padding: 4px 12px; border-radius: 12px; font-size: 12px; font-weight: 500; margin-bottom: 12px; }
-    .connection-direct, .connection-relay { color: white; }
-    .connection-direct { background: #10b981; }
-    .connection-relay { background: #3b82f6; }
-
-    .download-warning { margin: 12px 0; padding: 10px 12px; border-radius: 8px; font-size: 0.9rem; background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.35); color: #f9d18b; }
-    .download-warning-strong { background: rgba(243, 139, 168, 0.14); border-color: rgba(243, 139, 168, 0.35); color: #f5b3c7; }
-
-    .gallery-header { display: flex; align-items: end; justify-content: space-between; gap: 1rem; margin: 1rem 0; }
-    .gallery-header h2 { margin: 0; font-size: 1.25rem; }
-    .gallery-header p { margin: 0.25rem 0 0; color: #d4d4d8; overflow-wrap: anywhere; }
-    .gallery-header span { color: #a1a1aa; font-size: 0.85rem; white-space: nowrap; }
-    .gallery-summary { position: relative; display: flex; align-items: center; gap: 0.65rem; }
-    .gallery-download-all-status { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
-    .gallery-download-all { width: auto; margin: 0; padding: 0.4rem 0.7rem; border: 1px solid #52525b; border-radius: 6px; background: transparent; color: #d4d4d8; font-size: 0.8rem; white-space: nowrap; }
-    .gallery-download-all:hover:not(:disabled), .gallery-download-all:focus-visible { border-color: #71717a; background: #27272a; }
-    .gallery-download-all:disabled { cursor: default; opacity: 0.55; }
-
-    .gallery-progress { margin: -0.25rem 0 1rem; }
-    .gallery-progress-row { display: flex; justify-content: flex-end; color: #d4d4d8; font-size: 0.8rem; margin-bottom: 0.35rem; }
-    .gallery-progress-track { height: 6px; overflow: hidden; border-radius: 999px; background: #27272a; }
-    .gallery-progress-fill { height: 100%; width: 0; background: #60a5fa; transition: width 160ms ease; }
-
-    .gallery-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.75rem; }
-    .gallery-item { position: relative; aspect-ratio: 1; width: 100%; margin-top: 0; border: 0; padding: 0; overflow: hidden; background: #27272a; border-radius: 8px; content-visibility: auto; contain-intrinsic-size: 180px 180px; }
-    .gallery-item:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2px; }
+    .gallery-grid {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px; margin-top: 14px;
+    }
+    .gallery-item {
+      position: relative; aspect-ratio: 1; width: 100%; margin: 0;
+      border: 1px solid #232b40; padding: 0; overflow: hidden;
+      background: #131825; border-radius: 8px; cursor: pointer;
+      content-visibility: auto; contain-intrinsic-size: 180px 180px;
+    }
+    .gallery-item:focus-visible { outline: 2px solid #a9c9ff; outline-offset: 2px; }
     .gallery-item img { width: 100%; height: 100%; object-fit: cover; display: block; }
-    .gallery-item-unavailable::after { content: "Thumbnail unavailable"; position: absolute; inset: auto 0 0; padding: 0.45rem; background: rgba(24, 24, 27, 0.88); color: #d4d4d8; font-size: 0.75rem; text-align: center; }
-
-    .gallery-progressive-controls { display: flex; flex-direction: column; align-items: center; gap: 0.5rem; margin: 1.25rem 0 0.5rem; }
-    .gallery-load-more { width: auto; min-width: 9rem; margin: 0; padding: 0.55rem 0.9rem; border: 1px solid #52525b; border-radius: 6px; background: #27272a; color: #f4f4f5; }
-    .gallery-load-more:hover:not(:disabled), .gallery-load-more:focus-visible { border-color: #60a5fa; }
-    .gallery-load-more:disabled { cursor: wait; opacity: 0.6; }
+    .gallery-item-unavailable::after {
+      content: "Thumbnail unavailable"; position: absolute; inset: auto 0 0;
+      padding: .45rem; background: rgba(16, 19, 31, .88); color: #afb9cf; font-size: .75rem; text-align: center;
+    }
+    .gallery-progressive-controls { display: flex; flex-direction: column; align-items: center; gap: .5rem; margin: 14px 0 0; }
+    .gallery-load-more {
+      display: inline-flex; align-items: center; gap: 6px;
+      width: auto; margin: 0; padding: 4px 8px;
+      border: 0; background: transparent; color: #a9c9ff;
+      font-size: 12px; font-weight: 600;
+    }
+    .gallery-load-more::before {
+      content: ""; display: block; width: 6px; height: 6px;
+      border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor;
+      transform: rotate(45deg) translateY(-2px);
+    }
+    .gallery-load-more:hover:not(:disabled) { text-decoration: underline; }
+    .gallery-load-more:disabled { cursor: wait; opacity: .6; }
     .gallery-sentinel { width: 100%; height: 1px; }
+    .gallery-download {
+      position: absolute; right: 7px; top: 7px; display: grid; place-items: center;
+      width: 26px; height: 26px; border-radius: 50%;
+      background: rgba(11, 16, 28, .78); color: #fff;
+      border: 1px solid rgba(255, 255, 255, .2);
+      opacity: 0; transition: opacity 140ms ease;
+    }
+    .gallery-download svg {
+      display: block; width: 13px; height: 13px; fill: none; stroke: currentColor;
+      stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+    }
+    .gallery-item:hover .gallery-download,
+    .gallery-item:focus-visible .gallery-download,
+    .gallery-download:focus-visible { opacity: 1; }
+    @media (hover: none) { .gallery-download { opacity: .9; } }
+    .gallery-duration {
+      position: absolute; right: 7px; bottom: 7px;
+      padding: 2px 6px; border-radius: 5px;
+      background: rgba(11, 16, 28, .78); color: #fff;
+      font-size: 10px; font-weight: 600; line-height: 1.35;
+    }
 
-    .gallery-download { position: absolute; right: 0.4rem; top: 0.4rem; display: grid; place-items: center; width: 1.75rem; height: 1.75rem; border-radius: 999px; background: rgba(0, 0, 0, 0.72); color: white; font-size: 1rem; line-height: 1; opacity: 0; transition: opacity 140ms ease; }
-    .gallery-item:hover .gallery-download, .gallery-item:focus-visible .gallery-download, .gallery-download:focus-visible { opacity: 1; }
-    .gallery-duration { position: absolute; right: 0.4rem; bottom: 0.4rem; padding: 0.1rem 0.35rem; border-radius: 4px; background: rgba(0, 0, 0, 0.72); color: white; font-size: 0.75rem; }
+    /* Ledger: file list */
+    #breadcrumb {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 5px;
+      font-size: 10.5px; color: #8c97b0;
+      padding: 0 0 10px; border-bottom: 1px solid #232b40;
+    }
+    .breadcrumb-link { color: #afb9cf; cursor: pointer; }
+    .breadcrumb-link:hover { color: #a9c9ff; text-decoration: underline; }
+    .breadcrumb-current { color: #f4f6ff; }
+    .breadcrumb-sep { color: #6e7a94; }
+    .file-header { padding: 14px 0 12px; }
+    .file-title-row { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; margin-top: 6px; }
+    .file-title-row h2 { margin: 0; font-size: 25px; line-height: 1.1; letter-spacing: -.8px; font-weight: 655; }
+    .file-count { font-size: 11.5px; color: #8c97b0; white-space: nowrap; }
+    .file-item { padding: 12px 0; border-bottom: 1px solid #232b40; cursor: pointer; }
+    .file-main { display: flex; align-items: center; gap: 9px; min-width: 0; }
+    .file-icon { width: 17px; height: 17px; color: #8fb3ee; flex: none; }
+    .file-name { font-size: 14px; font-weight: 570; word-break: break-word; min-width: 0; }
+    .file-status { margin-left: auto; font-size: 11px; font-weight: 620; white-space: nowrap; flex-shrink: 0; color: #a9c9ff; }
+    .file-status.speed { color: #a9c9ff; }
+    .file-status.ok { color: #a6efc8; }
+    .file-status.fail { color: #ffb4c7; }
+    .file-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 10px; margin-top: 3px; padding-left: 26px; }
+    .file-size { color: #8c97b0; font-size: 11px; }
+    .file-hash { color: #6e7a94; font-size: 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
+    .file-progress { margin: 8px 0 2px 26px; }
+    .file-progress-track { height: 2px; border-radius: 2px; background: #1a2236; overflow: hidden; }
+    .file-progress-fill { height: 100%; background: #a9c9ff; border-radius: 2px; width: 0; }
+    .file-progress-text { color: #8c97b0; font-size: 10.5px; margin-top: 5px; }
+    .file-empty { color: #8c97b0; font-size: 13px; padding: 22px 0; }
 
-    .sharebridge-video-buffer-warning { position: absolute; left: 50%; bottom: 1rem; transform: translateX(-50%); z-index: 3; max-width: min(34rem, calc(100% - 2rem)); padding: 0.55rem 0.75rem; border: 1px solid #f9e2af; border-radius: 0.5rem; background: rgba(24, 24, 27, 0.92); color: #f9e2af; font-size: 0.82rem; line-height: 1.35; text-align: center; }
+    .download-warning {
+      margin: 12px 0; padding: 10px 12px; border-radius: 10px;
+      font-size: 12.5px; background: rgba(245, 201, 125, .08);
+      border: 1px solid rgba(245, 201, 125, .25); color: #f5d9a2;
+    }
+    .download-warning-strong {
+      background: rgba(255, 180, 199, .08); border-color: rgba(255, 180, 199, .25); color: #ffb4c7;
+    }
+
+    .sharebridge-video-buffer-warning {
+      position: absolute; left: 50%; bottom: 1rem; transform: translateX(-50%);
+      z-index: 3; max-width: min(34rem, calc(100% - 2rem));
+      padding: 0.55rem 0.75rem; border: 1px solid rgba(245, 201, 125, .45);
+      border-radius: 10px; background: rgba(16, 19, 31, .94); color: #f5d9a2;
+      font-size: 0.82rem; line-height: 1.35; text-align: center;
+    }
+
     html.lg-on, body.lg-scroll-lock { overflow: hidden; overscroll-behavior: none; }
     .lg-outer { overscroll-behavior: none; }
 
-    @media (max-width: 640px) {
-      .gallery-header { align-items: flex-start; }
-      .gallery-summary { flex-direction: column; align-items: flex-end; gap: 0.35rem; }
-      .gallery-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    @media (min-width: 600px) {
+      .topbar { padding: 18px 22px 10px; }
+      .shell { padding: 0 22px 28px; }
+      .gallery-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+      .gallery-header h2, .file-title-row h2 { font-size: 28px; letter-spacing: -.9px; }
+      .gallery-download-all { height: 34px; font-size: 12px; }
+      .gallery-load-more { font-size: 12px; }
+      .brand { font-size: 15.5px; }
+    }
+    @media (min-width: 940px) {
+      .topbar { padding: 22px 32px 12px; }
+      .shell { padding: 0 32px 30px; }
+      .brand { gap: 9px; font-size: 17px; }
+      .brand .ic { width: 26px; height: 24px; }
+      .gallery-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+      .gallery-header { padding-top: 14px; }
+      .gallery-eyebrow { font-size: 11px; }
+      .gallery-header h2, .file-title-row h2 { font-size: 34px; letter-spacing: -1.1px; }
+      .gallery-header p { font-size: 14px; max-width: 560px; }
+      .gallery-download-all { height: 38px; padding: 0 15px; font-size: 13px; }
+      .gallery-item { border-radius: 9px; }
+      .gallery-load-more { font-size: 13px; }
     }
   </style>
 </head>
 <body>
-  <h2>ShareBridge</h2>
-  <div id="join-section">
-    <input id="code" placeholder="Enter session code" autocomplete="off" />
-    <br>
-    <button onclick="join()">Join</button>
-  </div>
-  <script>if (/^\/[is]\/.+/.test(location.pathname)) document.getElementById('code').disabled = true</script>
-  <div id="status"></div>
-  <div id="download-warning" class="download-warning hidden" role="status" aria-live="polite"></div>
-  <form id="password-section" class="hidden" onsubmit="event.preventDefault(); submitPassword()">
-    <strong class="access-brand"><svg aria-hidden="true" width="26" height="24" viewBox="0 0 28 24"><path d="M2 18h24M7 22V3m14 19V3M2 13q4-2 5-8c4 11 10 11 14 0q1 6 5 8M11 12v5m6-5v5"/></svg>ShareBridge</strong>
-    <div class="access-card">
-      <div class="access-icon"><svg aria-hidden="true" width="25" height="25" viewBox="0 0 24 24"><rect x="4.5" y="10" width="15" height="11.5" rx="3"/><path d="M7.5 10V7a4.5 4.5 0 0 1 9 0v3M12 15v2"/></svg></div>
-      <h1 id="access-title"></h1>
-      <p id="access-help"></p>
-      <div class="access-field" id="agent-password-label" hidden>
-        <label for="agent-password">ShareBridge password</label>
-        <input id="agent-password" type="password" autocomplete="off" placeholder="Enter password" />
-        <button type="button" aria-label="Show ShareBridge password" aria-controls="agent-password" aria-pressed="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M2 12Q12-3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3.3"/></svg></button>
-      </div>
-      <div class="access-field" id="share-password-label" hidden>
-        <label for="password-input" id="share-password-title">Share password</label>
-        <input id="password-input" type="password" autocomplete="off" placeholder="Enter password" />
-        <button type="button" aria-label="Show share password" aria-controls="password-input" aria-pressed="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M2 12Q12-3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3.3"/></svg></button>
-      </div>
-      <button id="unlock" type="submit">Open share <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button>
-      <div id="password-error" role="alert"></div>
+  <svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
+    <symbol id="brand-mark" viewBox="0 0 28 24"><path d="M2 18h24M7 22V3m14 19V3M2 13q4-2 5-8c4 11 10 11 14 0q1 6 5 8M11 12v5m6-5v5"/></symbol>
+  </svg>
+
+  <header class="topbar">
+    <div class="brand">
+      <svg class="ic" aria-hidden="true" viewBox="0 0 28 24"><use href="#brand-mark"/></svg>ShareBridge
     </div>
-  </form>
-  <div id="connection-status" class="hidden">
-    <span id="connection-type" class="connection-badge">● Connected</span>
-  </div>
-  <section id="gallery-section" class="hidden">
-    <div id="gallery-root"></div>
-  </section>
-  <div id="breadcrumb" class="hidden"></div>
-  <div id="file-list" class="hidden"></div>
+    <div id="connection-status" class="hidden">
+      <span id="connection-type" class="connection-badge">Direct</span>
+    </div>
+  </header>
+
+  <main class="shell">
+    <form id="join-section" onsubmit="event.preventDefault(); join()">
+      <div class="access-card">
+        <div class="access-icon"><svg aria-hidden="true" width="25" height="25" viewBox="0 0 24 24"><path d="M10.5 13.5a4 4 0 0 0 5.7 0l2.3-2.3a4 4 0 0 0-5.7-5.7l-1.3 1.3"/><path d="M13.5 10.5a4 4 0 0 0-5.7 0l-2.3 2.3a4 4 0 0 0 5.7 5.7l1.3-1.3"/></svg></div>
+        <h1>Open a share</h1>
+        <p>Enter the share code from the sender.</p>
+        <div class="access-field">
+          <label for="code">Share code</label>
+          <input id="code" placeholder="e.g. k7m2p9x4" autocomplete="off" />
+        </div>
+        <button class="access-submit" type="submit">Continue <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button>
+      </div>
+    </form>
+    <script>if (/^\/[is]\/.+/.test(location.pathname)) document.getElementById('code').disabled = true</script>
+
+    <div id="status"></div>
+    <div id="download-warning" class="download-warning hidden" role="status" aria-live="polite"></div>
+
+    <form id="password-section" class="hidden" onsubmit="event.preventDefault(); submitPassword()">
+      <strong class="access-brand"><svg aria-hidden="true" width="26" height="24" viewBox="0 0 28 24"><path d="M2 18h24M7 22V3m14 19V3M2 13q4-2 5-8c4 11 10 11 14 0q1 6 5 8M11 12v5m6-5v5"/></svg>ShareBridge</strong>
+      <div class="access-card">
+        <div class="access-icon"><svg aria-hidden="true" width="25" height="25" viewBox="0 0 24 24"><rect x="4.5" y="10" width="15" height="11.5" rx="3"/><path d="M7.5 10V7a4.5 4.5 0 0 1 9 0v3M12 15v2"/></svg></div>
+        <h1 id="access-title"></h1>
+        <p id="access-help"></p>
+        <div class="access-field" id="agent-password-label" hidden>
+          <label for="agent-password">ShareBridge password</label>
+          <input id="agent-password" type="password" autocomplete="off" placeholder="Enter password" />
+          <button type="button" aria-label="Show ShareBridge password" aria-controls="agent-password" aria-pressed="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M2 12Q12-3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3.3"/></svg></button>
+        </div>
+        <div class="access-field" id="share-password-label" hidden>
+          <label for="password-input" id="share-password-title">Share password</label>
+          <input id="password-input" type="password" autocomplete="off" placeholder="Enter password" />
+          <button type="button" aria-label="Show share password" aria-controls="password-input" aria-pressed="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M2 12Q12-3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3.3"/></svg></button>
+        </div>
+        <button id="unlock" type="submit">Open share <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button>
+        <div id="password-error" role="alert"></div>
+      </div>
+    </form>
+
+    <section id="gallery-section" class="hidden">
+      <div id="gallery-root"></div>
+    </section>
+    <div id="breadcrumb" class="hidden"></div>
+    <div id="file-list" class="hidden"></div>
+  </main>
+
   <script>navigator.serviceWorker?.register('/sw.js',{scope:'/'})</script>
   <script src="/src/vendor/lightgallery/lightgallery.es5.min.js"></script>
   <script type="module" src="/src/app.js"></script>
