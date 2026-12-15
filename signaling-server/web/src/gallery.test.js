@@ -1744,3 +1744,53 @@ test('gallery escapes labels and renders video duration badges', () => {
   assert.match(root.innerHTML, /&lt;clip&gt;.mp4/)
   assert.match(root.innerHTML, /1:02/)
 })
+
+test('lightbox disables closeOnTap, shows close icon on mobile, and locks background scroll while open', () => {
+  const listeners = new Map()
+  const grid = {
+    addEventListener(type, fn) { listeners.set(type, fn) },
+    removeEventListener(type) { listeners.delete(type) },
+  }
+  const root = fakeRoot()
+  root.querySelector = (selector) => (selector === '.gallery-grid' ? grid : null)
+  const classes = new Set()
+  const body = {
+    style: {},
+    classList: {
+      add(name) { classes.add(name) },
+      remove(name) { classes.delete(name) },
+    },
+  }
+  let capturedOptions = null
+  const scrollCalls = []
+  const prevWindow = globalThis.window
+  globalThis.window = { scrollY: 420, scrollTo(x, y) { scrollCalls.push([x, y]) } }
+  try {
+    const controller = createGalleryController({
+      root,
+      lightboxRoot: { body, querySelector: () => null, querySelectorAll: () => [] },
+      lightGallery: (_el, options) => {
+        capturedOptions = options
+        return { destroy() {} }
+      },
+    })
+    controller.handleThumbnailList({ items: galleryItems(1) })
+
+    assert.equal(capturedOptions.closeOnTap, false)
+    assert.equal(capturedOptions.resetScrollPosition, false)
+    assert.equal(capturedOptions.mobileSettings.showCloseIcon, true)
+
+    listeners.get('lgBeforeOpen')()
+    assert.equal(body.style.position, 'fixed')
+    assert.equal(body.style.top, '-420px')
+    assert.equal(classes.has('lg-scroll-lock'), true)
+
+    listeners.get('lgAfterClose')()
+    assert.equal(body.style.position, '')
+    assert.equal(body.style.top, '')
+    assert.equal(classes.has('lg-scroll-lock'), false)
+    assert.deepEqual(scrollCalls, [[0, 420]])
+  } finally {
+    globalThis.window = prevWindow
+  }
+})

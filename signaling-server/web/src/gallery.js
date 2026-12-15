@@ -115,7 +115,39 @@ export function createGalleryController({
     handleLightboxSlide(event)
   }
 
+  let lockedScrollY = null
+
+  const lockBackgroundScroll = () => {
+    if (lockedScrollY !== null) return
+    const doc = lightboxRoot ?? globalThis.document
+    const body = doc?.body
+    if (!body?.style) return
+    lockedScrollY = globalThis.window?.scrollY || 0
+    body.classList?.add?.('lg-scroll-lock')
+    body.style.position = 'fixed'
+    body.style.top = `-${lockedScrollY}px`
+    body.style.left = '0'
+    body.style.right = '0'
+  }
+
+  const unlockBackgroundScroll = () => {
+    if (lockedScrollY === null) return
+    const scrollY = lockedScrollY
+    lockedScrollY = null
+    const doc = lightboxRoot ?? globalThis.document
+    const body = doc?.body
+    if (body?.style) {
+      body.classList?.remove?.('lg-scroll-lock')
+      body.style.position = ''
+      body.style.top = ''
+      body.style.left = ''
+      body.style.right = ''
+    }
+    globalThis.window?.scrollTo?.(0, scrollY)
+  }
+
   const handleLightboxClose = () => {
+    unlockBackgroundScroll()
     const id = state.activePreviewID
     if (!isVideoItem(state.items.find((candidate) => candidate.id === id))) return
     state.urls.delete(`preview:${id}`)
@@ -126,6 +158,7 @@ export function createGalleryController({
   }
 
   const LIGHTBOX_EVENTS = [
+    ['lgBeforeOpen', lockBackgroundScroll],
     ['lgAfterOpen', handleLightboxSlide],
     ['lgBeforeSlide', handleLightboxBeforeSlide],
     ['lgAfterSlide', handleLightboxSlide],
@@ -380,12 +413,20 @@ export function createGalleryController({
       dynamic: true,
       dynamicEl: state.items.map(createDynamicLightboxItem),
       download: false,
+      closeOnTap: false,
+      resetScrollPosition: false,
+      mobileSettings: {
+        controls: false,
+        showCloseIcon: true,
+        download: false,
+      },
     })
     state.lightboxGrid = grid
     for (const [evt, fn] of LIGHTBOX_EVENTS) grid.addEventListener?.(evt, fn)
   }
 
   function destroyLightbox() {
+    unlockBackgroundScroll()
     for (const [evt, fn] of LIGHTBOX_EVENTS) state.lightboxGrid?.removeEventListener?.(evt, fn)
     state.lightboxGrid = null
     state.lightboxDownloadButton = null
