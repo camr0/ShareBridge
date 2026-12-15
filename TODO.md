@@ -41,6 +41,15 @@ The [agent](agent/internal/directwt/server.go) currently advertises IPv4 interfa
 - [ ] Design parallel file downloads using per-transfer IDs and a higher bulk concurrency limit. Current striping accelerates a single file.
 - [ ] Evaluate WebTransport between the browser and the relay as a separate experiment behind the three-lane API. Measure it against the current encrypted WebSocket relay.
 
+## Recipient access policies
+
+See [Recipient access rules](docs/recipient-access.md) for the proposed setup flow, examples, and acceptance tests. These policies govern people opening links. Agent dashboard login is separate.
+
+- [ ] Let owners choose an agent default at setup. Start with **Anyone with the link** and **Shared password**. Apply the choice to quick shares from Immich.
+- [ ] Add **Approved accounts**. Anyone with the link and a verified Google, GitHub, or ShareBridge identity can open it.
+- [ ] Build **Owner approval** on Approved accounts. Require a verified email address on the owner's invite list.
+- [ ] Investigate whether Immich exposes explicit recipients and revocations that ShareBridge can keep in sync.
+
 ## Agent container and authentication
 
 - [ ] Add a stable unauthenticated agent health endpoint and container health check.
