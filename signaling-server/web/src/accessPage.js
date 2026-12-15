@@ -24,7 +24,7 @@ export function initAccessPage(form, mode, setError) {
     const view = accessPageViewState({ mode, status, authMethods })
     const privacy = $('oauth-privacy')
     privacy.hidden = !view.privacyNote
-    privacy.querySelector('span').textContent = view.privacyNote
+    privacy.textContent = view.privacyNote
     stack.replaceChildren()
     for (const { provider, buttonLabel } of view.oauthProviders) {
       const button = document.createElement('button')
