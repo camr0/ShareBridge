@@ -29,7 +29,12 @@ export function accessPageViewState({ mode, status, authMethods }) {
   const oauthProviders = ['google', 'github']
     .filter(provider => ready && findOAuthProvider(authMethods, provider))
     .map(provider => ({ provider, buttonLabel: verb + ' with ' + labels[provider] }))
+  const names = oauthProviders.map(({ provider }) => labels[provider])
+  let privacyNote = ''
+  if (names.length === 1) privacyNote = names[0] + ' is only contacted when you choose it.'
+  if (names.length > 1) privacyNote = names.join(' and ') + ' are only contacted when you choose them.'
   return {
+    privacyNote,
     oauthProviders,
     passwordVisible,
     showDivider: passwordVisible && oauthProviders.length > 0,

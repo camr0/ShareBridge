@@ -43,6 +43,7 @@ for (const status of ['loading', 'error']) {
   test(status + ' hides sign-in controls even if old discovery data is present', () => {
     const view = accessPageViewState({ status, authMethods })
     assert.deepEqual(view.oauthProviders, [])
+    assert.equal(view.privacyNote, '')
     assert.equal(view.passwordVisible, false)
     assert.equal(view.showDivider, false)
     assert.equal(view.showNoMethods, false)
@@ -76,5 +77,20 @@ for (const [email, oauth] of [[false, true], [true, false], [false, false]]) {
     assert.equal(view.oauthProviders.length, oauth ? 2 : 0)
     assert.equal(view.showDivider, false)
     assert.equal(view.showNoMethods, !email && !oauth)
+  })
+}
+
+for (const [names, expected] of [
+  [[], ''],
+  [['google'], 'Google is only contacted when you choose it.'],
+  [['github'], 'GitHub is only contacted when you choose it.'],
+  [['google', 'github'], 'Google and GitHub are only contacted when you choose them.'],
+]) {
+  test('privacy note matches the visible buttons for ' + (names.join(' and ') || 'password only'), () => {
+    const view = accessPageViewState({
+      status: 'ready',
+      authMethods: { password: { enabled: true }, oauth2: { enabled: true, providers: names.map(name => ({ name })) } },
+    })
+    assert.equal(view.privacyNote, expected)
   })
 }

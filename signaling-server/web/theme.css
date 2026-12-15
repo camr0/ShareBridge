@@ -142,6 +142,21 @@
 }
 
 /* OAuth sign-in (login / register) */
+.oauth-privacy {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: left;
+  text-wrap: balance;
+}
+
+.oauth-privacy .ic { flex: none; }
+
 .oauth-stack {
   display: grid;
   gap: 10px;
