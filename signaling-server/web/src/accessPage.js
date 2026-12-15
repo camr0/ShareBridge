@@ -50,5 +50,5 @@ export function initAccessPage(form, mode, setError) {
   }
 
   $('auth-methods-retry').addEventListener('click', load)
-  load()
+  return load()
 }
