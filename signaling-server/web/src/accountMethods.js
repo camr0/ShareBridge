@@ -5,39 +5,62 @@ import { providerIcons } from './providerIcons.js'
 export function initAccountMethods({ apiRequest, getJWT, getUserId, escapeHtml, closeModalById }) {
   const $ = id => document.getElementById(id)
   const container = $('sign-in-methods-container')
+  const form = $('password-form')
+  const submit = $('password-submit-btn')
   const sectionError = $('sign-in-methods-error')
-  let methods = []
-  let passwordModalMode = 'change'
+  const passwordError = $('password-modal-error')
 
-  function setSectionError(message = '') {
-    sectionError.textContent = message
-    sectionError.classList.toggle('hidden', !message)
-  }
-
-  function setModalError(id, message = '') {
-    const el = $(id)
+  function showError(el, message = '') {
     el.textContent = message
     el.classList.toggle('hidden', !message)
   }
 
-  async function loadSignInMethods() {
-    if (!getJWT()) {
-      window.location.href = '/login'
-      return
-    }
+  async function request(path = '', options) {
+    const response = await apiRequest('/account/sign-in-methods' + path, options)
+    if (!response) return
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok || !data.methods) throw new Error(data.error || 'Unable to load sign-in methods.')
+    if (data.token) localStorage.setItem('pb_token', data.token)
+    showError(sectionError)
+    renderSignInMethods(data.methods)
+  }
+
+  async function toggleProvider(row, button) {
+    showError(sectionError)
+    button.disabled = true
     try {
-      const methodsResponse = await apiRequest('/account/sign-in-methods')
-      if (!methodsResponse) return
-      if (!methodsResponse.ok) throw new Error('Failed to load sign-in methods.')
-      const data = await methodsResponse.json()
-      methods = data.methods || []
-      renderSignInMethods()
+      if (row.linked) {
+        await request('/' + row.provider, { method: 'DELETE' })
+      } else {
+        const id = getUserId()
+        if (!id) throw new Error('Account unavailable. Reload the page and try again.')
+        const result = await signInWithOAuth({ provider: row.provider, token: getJWT() })
+        if (result.record.id !== id) throw new Error('This sign-in account is already linked to another ShareBridge account.')
+        localStorage.setItem('pb_token', result.token)
+        await request()
+      }
     } catch (error) {
-      container.innerHTML = `<div class="empty-state"><p>Error loading sign-in methods</p><p>${escapeHtml(error.message)}</p></div>`
+      showError(sectionError, error.message)
+    } finally {
+      button.disabled = false
     }
   }
 
-  function renderSignInMethods() {
+  function action(parent, label, className, onClick, blocked = false) {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = className
+    button.textContent = label
+    button.disabled = blocked
+    if (blocked) {
+      button.title = REMOVE_BLOCKED_HINT
+      button.setAttribute('aria-describedby', 'sign-in-methods-guard-hint')
+    }
+    button.addEventListener('click', () => onClick(button))
+    parent.appendChild(button)
+  }
+
+  function renderSignInMethods(methods) {
     const rows = describeSignInMethods(methods)
     if (rows.length === 0) {
       container.innerHTML = '<div class="empty-state"><p>No sign-in methods are configured on this server.</p></div>'
@@ -62,39 +85,11 @@ export function initAccountMethods({ apiRequest, getJWT, getUserId, escapeHtml, 
       `
 
       const actions = item.querySelector('.method-actions')
-      if (row.linked) {
-        if (row.provider === 'password') {
-          const change = document.createElement('button')
-          change.type = 'button'
-          change.className = 'secondary'
-          change.textContent = row.actionLabel
-          change.addEventListener('click', () => openPasswordModal('change'))
-          actions.appendChild(change)
-        }
-        const remove = document.createElement('button')
-        remove.type = 'button'
-        remove.className = row.provider === 'password' ? 'danger' : 'secondary'
-        remove.textContent = row.provider === 'password' ? 'Remove' : row.actionLabel
-        remove.disabled = row.removeBlocked
-        if (row.removeBlocked) {
-          remove.title = REMOVE_BLOCKED_HINT
-          remove.setAttribute('aria-describedby', 'sign-in-methods-guard-hint')
-        }
-        remove.addEventListener('click', () => {
-          if (row.provider === 'password') openRemovePasswordModal()
-          else disconnectProvider(row.provider, remove)
-        })
-        actions.appendChild(remove)
+      if (row.provider === 'password') {
+        action(actions, row.actionLabel, row.linked ? 'secondary' : '', () => openPassword(row.linked ? 'change' : 'set'))
+        if (row.linked) action(actions, 'Remove', 'danger', () => openPassword('remove'), row.removeBlocked)
       } else {
-        const action = document.createElement('button')
-        action.type = 'button'
-        action.className = row.provider === 'password' ? '' : 'secondary'
-        action.textContent = row.actionLabel
-        action.addEventListener('click', () => {
-          if (row.provider === 'password') openPasswordModal('set')
-          else connectProvider(row.provider, action)
-        })
-        actions.appendChild(action)
+        action(actions, row.actionLabel, 'secondary', button => toggleProvider(row, button), row.removeBlocked)
       }
       list.appendChild(item)
     })
@@ -110,151 +105,56 @@ export function initAccountMethods({ apiRequest, getJWT, getUserId, escapeHtml, 
     }
   }
 
-  async function connectProvider(provider, button) {
-    const currentUserId = getUserId()
-    if (!currentUserId) return setSectionError('Account unavailable. Reload the page and try again.')
-    setSectionError()
-    button.disabled = true
-    try {
-      const result = await signInWithOAuth({ provider, token: getJWT() })
-      if (result.record.id !== currentUserId) {
-        setSectionError('This sign-in account is already linked to another ShareBridge account.')
-        button.disabled = false
-        return
-      }
-      if (result.token) localStorage.setItem('pb_token', result.token)
-      await loadSignInMethods()
-    } catch (error) {
-      setSectionError(error.message || 'Failed to connect sign-in method.')
-      button.disabled = false
-    }
-  }
-
-  async function disconnectProvider(provider, button) {
-    setSectionError()
-    button.disabled = true
-    try {
-      const response = await apiRequest(`/account/sign-in-methods/${provider}`, { method: 'DELETE' })
-      if (!response) return
-      const data = await response.json().catch(() => ({}))
-      if (!response.ok) throw new Error(data.error || 'Failed to disconnect sign-in method.')
-      methods = data.methods || methods
-      renderSignInMethods()
-    } catch (error) {
-      setSectionError(error.message || 'Failed to disconnect sign-in method.')
-      button.disabled = false
-    }
-  }
-
-  function openPasswordModal(mode) {
-    passwordModalMode = mode
-    $('password-modal-title').textContent = mode === 'set' ? 'Set password' : 'Change password'
-    $('password-current-field').classList.toggle('hidden', mode === 'set')
-    $('password-submit-btn').textContent = mode === 'set' ? 'Set password' : 'Update password'
-    $('password-current').value = ''
-    $('password-new').value = ''
-    $('password-confirm').value = ''
-    setModalError('password-modal-error')
+  function openPassword(mode) {
+    form.reset()
+    form.dataset.mode = mode
+    const removing = mode === 'remove'
+    $('password-modal-title').textContent = { set: 'Set password', change: 'Change password', remove: 'Remove password' }[mode]
+    $('password-current-field').hidden = mode === 'set'
+    $('password-remove-hint').hidden = !removing
+    for (const field of form.querySelectorAll('.new-password-field')) field.hidden = removing
+    submit.textContent = mode === 'change' ? 'Update password' : $('password-modal-title').textContent
+    submit.classList.toggle('danger', removing)
+    showError(passwordError)
     $('password-modal').classList.add('visible')
     $(mode === 'set' ? 'password-new' : 'password-current').focus()
   }
 
-  function closePasswordModal() {
+  function closePassword() {
     $('password-modal').classList.remove('visible')
-    setModalError('password-modal-error')
+    form.reset()
   }
 
-  async function submitPassword() {
-    const mode = passwordModalMode
+  closeModalById['password-modal'] = closePassword
+  $('password-cancel-btn').addEventListener('click', closePassword)
+  form.addEventListener('submit', async event => {
+    event.preventDefault()
+    if (submit.disabled) return
+    const mode = form.dataset.mode
     const current = $('password-current').value
     const next = $('password-new').value
-    const confirm = $('password-confirm').value
-    setModalError('password-modal-error')
-
-    if (mode === 'change' && !current) {
-      setModalError('password-modal-error', 'Enter your current password.')
-      return
+    const body = { current_password: mode === 'set' ? '' : current }
+    if (mode !== 'set' && !current) return showError(passwordError, 'Enter your current password.')
+    if (mode !== 'remove') {
+      if (!next) return showError(passwordError, 'New password is required.')
+      if (next.length < 8) return showError(passwordError, 'Use at least 8 characters.')
+      if (next !== $('password-confirm').value) return showError(passwordError, 'Passwords do not match.')
+      body.new_password = next
     }
-    if (!next) {
-      setModalError('password-modal-error', 'New password is required.')
-      return
-    }
-    if (next.length < 8) {
-      setModalError('password-modal-error', 'Use at least 8 characters.')
-      return
-    }
-    if (next !== confirm) {
-      setModalError('password-modal-error', 'Passwords do not match.')
-      return
-    }
-
-    await savePassword('POST', { current_password: current, new_password: next })
-  }
-
-  function openRemovePasswordModal() {
-    $('remove-password-current').value = ''
-    setModalError('remove-password-error')
-    $('remove-password-modal').classList.add('visible')
-    $('remove-password-current').focus()
-  }
-
-  function closeRemovePasswordModal() {
-    $('remove-password-modal').classList.remove('visible')
-    setModalError('remove-password-error')
-  }
-
-  async function confirmRemovePassword() {
-    const current = $('remove-password-current').value
-    setModalError('remove-password-error')
-    if (!current) {
-      setModalError('remove-password-error', 'Enter your current password.')
-      return
-    }
-
-    await savePassword('DELETE', { current_password: current })
-  }
-
-  async function savePassword(method, body) {
-    const remove = method === 'DELETE'
-    const button = $(remove ? 'remove-password-confirm-btn' : 'password-submit-btn')
-    if (button.disabled) return
-    button.disabled = true
+    submit.disabled = true
     try {
-      const response = await apiRequest('/account/sign-in-methods/password', {
-        method, body: JSON.stringify(body),
-      })
-      if (!response) return
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.error || 'Failed to update password.')
-      if (data.token) localStorage.setItem('pb_token', data.token)
-      methods = data.methods
-      if (remove) closeRemovePasswordModal()
-      else closePasswordModal()
-      setSectionError()
-      renderSignInMethods()
+      await request('/password', { method: mode === 'remove' ? 'DELETE' : 'POST', body: JSON.stringify(body) })
+      closePassword()
     } catch (error) {
-      setModalError(remove ? 'remove-password-error' : 'password-modal-error', error.message)
+      showError(passwordError, error.message)
     } finally {
-      button.disabled = false
+      submit.disabled = false
     }
-  }
-
-  $('password-cancel-btn').addEventListener('click', closePasswordModal)
-  $('password-submit-btn').addEventListener('click', submitPassword)
-  $('remove-password-cancel-btn').addEventListener('click', closeRemovePasswordModal)
-  $('remove-password-confirm-btn').addEventListener('click', confirmRemovePassword)
-
-  closeModalById['password-modal'] = closePasswordModal
-  closeModalById['remove-password-modal'] = closeRemovePasswordModal
-
-  for (const id of ['password-current', 'password-new', 'password-confirm']) {
-    $(id).addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') submitPassword()
-    })
-  }
-  $('remove-password-current').addEventListener('keydown', (event) => {
-    if (event.key === 'Enter') confirmRemovePassword()
   })
 
-  return loadSignInMethods()
+  if (!getJWT()) return window.location.assign('/login')
+  return request().catch(error => {
+    container.textContent = ''
+    showError(sectionError, error.message)
+  })
 }

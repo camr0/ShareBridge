@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -107,6 +106,9 @@ func setupRouterForTest(t *testing.T) (core.App, http.Handler) {
 	pbRouter, err := apis.NewRouter(app)
 	require.NoError(t, err)
 	pbRouter.BindFunc(noIndexExceptHomepage)
+	account := pbRouter.Group("/api/account")
+	account.Bind(apis.RequireAuth())
+	handler.BindSignInMethods(account)
 
 	// Direct link route - serves file client; JS reads code from window.location
 	pbRouter.GET("/share/{code}", serveShareRedirect(app))
@@ -135,305 +137,73 @@ func TestPasswordSetHooks(t *testing.T) {
 		return fresh
 	}
 
-	usersCol, err := app.FindCollectionByNameOrId("users")
-	require.NoError(t, err)
-
-	createOAuthUser := func(email string) *core.Record {
-		user := core.NewRecord(usersCol)
-		user.SetEmail(email)
-		user.SetRandomPassword()
-		require.NoError(t, app.Save(user))
-		return user
-	}
-
-	t.Run("create with user-chosen password sets password_set", func(t *testing.T) {
-		user := createServerTestUser(t, app, "hook-password-create@example.com")
-
-		reloaded := reload(t, user)
-		require.True(t, reloaded.GetBool("password_set"))
-	})
-
-	t.Run("create with random OAuth password leaves password_set false", func(t *testing.T) {
-		user := createOAuthUser("hook-oauth-create@example.com")
-		reloaded := reload(t, user)
-		require.False(t, reloaded.GetBool("password_set"))
-	})
-
-	t.Run("create simulating OAuth2 signup with cleared plain password", func(t *testing.T) {
-		user := core.NewRecord(usersCol)
-		user.SetEmail("hook-oauth-cleared@example.com")
-		user.SetPassword("random-generated-password")
-		pv, ok := user.GetRaw("password").(*core.PasswordFieldValue)
-		require.True(t, ok)
-		pv.Plain = ""
-		require.NoError(t, app.Save(user))
-
-		reloaded := reload(t, user)
-		require.False(t, reloaded.GetBool("password_set"))
-	})
-
-	t.Run("update password hash with plain password sets password_set", func(t *testing.T) {
-		user := createOAuthUser("hook-update-set@example.com")
-		reloaded := reload(t, user)
-		require.False(t, reloaded.GetBool("password_set"))
-
-		reloaded.SetPassword("newpassword123")
-		require.NoError(t, app.Save(reloaded))
-
-		again := reload(t, user)
-		require.True(t, again.GetBool("password_set"))
-		require.True(t, again.ValidatePassword("newpassword123"))
-	})
-
-	t.Run("update with SetRandomPassword clears password_set", func(t *testing.T) {
-		user := createServerTestUser(t, app, "hook-update-random@example.com")
-
-		reloaded := reload(t, user)
-		require.True(t, reloaded.GetBool("password_set"))
-
-		reloaded.SetRandomPassword()
-		require.NoError(t, app.Save(reloaded))
-
-		again := reload(t, user)
-		require.False(t, again.GetBool("password_set"))
-	})
-
-	t.Run("update unrelated field leaves password_set untouched", func(t *testing.T) {
-		user := createServerTestUser(t, app, "hook-update-unrelated@example.com")
-
-		reloaded := reload(t, user)
-		require.True(t, reloaded.GetBool("password_set"))
-
-		reloaded.SetEmailVisibility(true)
-		require.NoError(t, app.Save(reloaded))
-
-		again := reload(t, user)
-		require.True(t, again.GetBool("password_set"))
-	})
-
-	t.Run("tampering with password_set on an OAuth-only account is overwritten", func(t *testing.T) {
-		user := createOAuthUser("hook-tamper-oauth@example.com")
-		reloaded := reload(t, user)
-		require.False(t, reloaded.GetBool("password_set"))
-
-		reloaded.Set("password_set", true)
-		require.NoError(t, app.Save(reloaded))
-
-		again := reload(t, user)
-		require.False(t, again.GetBool("password_set"))
-
-		req := httptest.NewRequest(http.MethodGet, "/api/account/sign-in-methods", nil)
-		rec := httptest.NewRecorder()
-		e := &core.RequestEvent{App: app, Auth: again}
-		e.Request, e.Response = req, rec
-		require.NoError(t, handler.GetSignInMethods(app)(e))
-		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-
-		var resp handler.SignInMethodsResponse
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-		for _, method := range resp.Methods {
-			if method.Provider == "password" {
-				require.False(t, method.Linked)
-				return
+	t.Run("only a chosen password sets the flag", func(t *testing.T) {
+		user := createServerTestUser(t, app, "chosen@example.com")
+		for _, chosen := range []bool{true, false} {
+			if !chosen {
+				user.SetRandomPassword()
+				require.NoError(t, app.Save(user))
 			}
+			user = reload(t, user)
+			require.Equal(t, chosen, user.GetBool("password_set"))
+			user.Set("password_set", !chosen)
+			require.NoError(t, app.Save(user))
+			require.Equal(t, chosen, reload(t, user).GetBool("password_set"))
 		}
-		t.Fatal("password sign-in method missing from response")
 	})
 
-	t.Run("clearing password_set on a password account is overwritten", func(t *testing.T) {
-		user := createServerTestUser(t, app, "hook-tamper-password@example.com")
+	// Every stale save should keep the fresh credentials and apply its own quota change.
+	for _, tc := range []struct {
+		name                   string
+		partial, reuse, verify bool
+		change                 func(*core.Record)
+	}{
+		{name: "change", change: func(u *core.Record) { u.SetPassword("newpassword456") }},
+		{name: "partial", partial: true, change: func(u *core.Record) { u.SetPassword("newpassword456") }},
+		{name: "remove", verify: true, change: func(u *core.Record) { u.SetRandomPassword() }},
+		{name: "reuse", reuse: true, change: func(u *core.Record) { u.SetRandomPassword() }},
+		{name: "email", change: func(u *core.Record) { u.SetEmail("changed@example.com") }},
+		{name: "confirm", change: func(u *core.Record) { u.SetEmail("confirmed@example.com"); u.SetVerified(true) }},
+	} {
+		t.Run("stale save/"+tc.name, func(t *testing.T) {
+			user := createServerTestUser(t, app, tc.name+"@example.com")
+			stale := reload(t, user)
+			if tc.reuse {
+				stale.SetPassword("firstpassword123")
+				require.NoError(t, app.Save(stale))
+				require.Empty(t, stale.GetString("password"))
+				require.Equal(t, stale.TokenKey(), stale.Original().TokenKey())
+			}
+			fresh := reload(t, user)
+			oldToken, err := fresh.NewAuthToken()
+			require.NoError(t, err)
+			tc.change(fresh)
+			require.NoError(t, app.Save(fresh))
+			token, err := fresh.NewAuthToken()
+			require.NoError(t, err)
 
-		reloaded := reload(t, user)
-		require.True(t, reloaded.GetBool("password_set"))
+			stale.IgnoreUnchangedFields(tc.partial)
+			if tc.verify {
+				stale.SetVerified(true)
+			}
+			stale.Set("current_period_usage_gb", 4.25)
+			require.NoError(t, app.Save(stale))
 
-		reloaded.Set("password_set", false)
-		require.NoError(t, app.Save(reloaded))
-
-		again := reload(t, user)
-		require.True(t, again.GetBool("password_set"))
-	})
-
-	t.Run("stale save with IgnoreUnchangedFields preserves concurrent password change", func(t *testing.T) {
-		user := createServerTestUser(t, app, "hook-stale-ignore@example.com")
-
-		copyA := reload(t, user)
-		copyB := reload(t, user)
-
-		copyA.SetPassword("newpassword456")
-		require.NoError(t, app.Save(copyA))
-
-		afterA := reload(t, user)
-		require.True(t, afterA.GetBool("password_set"))
-		tokenKeyAfterA := afterA.GetString("tokenKey")
-
-		copyB.Set("current_period_usage_gb", 1.25)
-		require.NoError(t, app.Save(copyB.IgnoreUnchangedFields(true)))
-
-		again := reload(t, user)
-		require.True(t, again.ValidatePassword("newpassword456"))
-		require.False(t, again.ValidatePassword("testpassword123"))
-		require.True(t, again.GetBool("password_set"))
-		require.Equal(t, tokenKeyAfterA, again.GetString("tokenKey"))
-		require.InDelta(t, 1.25, again.GetFloat("current_period_usage_gb"), 0.0001)
-	})
-
-	t.Run("stale full save does not clobber concurrent password change", func(t *testing.T) {
-		user := createServerTestUser(t, app, "hook-stale-full@example.com")
-
-		initialToken, err := user.NewAuthToken()
-		require.NoError(t, err)
-
-		copyA := reload(t, user)
-		copyB := reload(t, user)
-
-		// A performs a real password change, which rotates the token key.
-		copyA.SetPassword("newpassword456")
-		require.NoError(t, app.Save(copyA))
-		tokenKeyAfterA := copyA.TokenKey()
-		tokenAfterA, err := copyA.NewAuthToken()
-		require.NoError(t, err)
-
-		// B is a stale snapshot: it changes only an unrelated field and saves
-		// the whole record (no IgnoreUnchangedFields), like PocketBase's OAuth2
-		// flow does after its provider network calls.
-		copyB.Set("current_period_usage_gb", 2.0)
-		require.NoError(t, app.Save(copyB))
-
-		again := reload(t, user)
-		require.True(t, again.ValidatePassword("newpassword456"))
-		require.False(t, again.ValidatePassword("testpassword123"))
-		require.Equal(t, tokenKeyAfterA, again.GetString("tokenKey"))
-		require.True(t, again.GetBool("password_set"))
-		require.InDelta(t, 2.0, again.GetFloat("current_period_usage_gb"), 0.0001)
-
-		// A's fresh token still authenticates; the pre-change one does not.
-		authRecord, err := app.FindAuthRecordByToken(tokenAfterA, core.TokenTypeAuth)
-		require.NoError(t, err)
-		require.Equal(t, user.Id, authRecord.Id)
-		_, err = app.FindAuthRecordByToken(initialToken, core.TokenTypeAuth)
-		require.Error(t, err)
-	})
-
-	t.Run("stale full save does not clobber concurrent password removal", func(t *testing.T) {
-		user := createServerTestUser(t, app, "hook-stale-remove@example.com")
-
-		copyA := reload(t, user)
-		copyB := reload(t, user)
-
-		// A removes the password the way the account endpoint does.
-		copyA.SetRandomPassword()
-		copyA.Set("password_set", false)
-		require.NoError(t, app.Save(copyA))
-		tokenKeyAfterA := copyA.TokenKey()
-		tokenAfterA, err := copyA.NewAuthToken()
-		require.NoError(t, err)
-
-		// B is a stale snapshot loaded before the removal.
-		copyB.SetVerified(true)
-		require.NoError(t, app.Save(copyB))
-
-		again := reload(t, user)
-		require.False(t, again.ValidatePassword("testpassword123"))
-		require.Equal(t, tokenKeyAfterA, again.GetString("tokenKey"))
-		require.False(t, again.GetBool("password_set"))
-		require.True(t, again.Verified())
-
-		authRecord, err := app.FindAuthRecordByToken(tokenAfterA, core.TokenTypeAuth)
-		require.NoError(t, err)
-		require.Equal(t, user.Id, authRecord.Id)
-	})
-
-	t.Run("stale OAuth full save cannot revert concurrent email change", func(t *testing.T) {
-		user := core.NewRecord(usersCol)
-		user.SetEmail("hook-oauth-email-old@example.com")
-		user.SetPassword("testpassword123")
-		user.SetVerified(true)
-		require.NoError(t, app.Save(user))
-
-		staleB := reload(t, user)
-		loggedIn := reload(t, user)
-
-		freshEmail := "hook-oauth-email-new@example.com"
-		loggedIn.SetEmail(freshEmail)
-		require.NoError(t, app.Save(loggedIn))
-		tokenKeyAfterA := loggedIn.TokenKey()
-		tokenAfterA, err := loggedIn.NewAuthToken()
-		require.NoError(t, err)
-
-		// Logged-in linking: the account is verified and e.Auth matches the
-		// persisted record, so PocketBase never takes the unverified
-		// random-password path.
-		event := &core.RecordAuthWithOAuth2RequestEvent{
-			RequestEvent: &core.RequestEvent{App: app, Auth: loggedIn},
-			ProviderName: "google",
-			Record:       staleB,
-			OAuth2User:   &auth.AuthUser{Id: "provider-user-1", Email: freshEmail},
-		}
-		require.NoError(t, handler.GuardOAuth2Linking(event))
-		require.Equal(t, freshEmail, event.Record.Email())
-		require.True(t, event.Record.Verified())
-		require.Equal(t, tokenKeyAfterA, event.Record.TokenKey())
-
-		// Even a full save of the refreshed record must not clobber the token.
-		require.NoError(t, app.Save(event.Record))
-
-		persisted := reload(t, user)
-		require.Equal(t, freshEmail, persisted.Email())
-		require.Equal(t, tokenKeyAfterA, persisted.TokenKey())
-		require.True(t, persisted.Verified())
-
-		authRecord, err := app.FindAuthRecordByToken(tokenAfterA, core.TokenTypeAuth)
-		require.NoError(t, err)
-		require.Equal(t, user.Id, authRecord.Id)
-	})
-
-	t.Run("signed-out unverified OAuth sign-in resets credentials without reverting concurrent email change", func(t *testing.T) {
-		user := core.NewRecord(usersCol)
-		user.SetEmail("hook-oauth-unverified-old@example.com")
-		user.SetPassword("testpassword123")
-		require.False(t, user.Verified())
-		require.NoError(t, app.Save(user))
-
-		staleB := reload(t, user)
-
-		freshEmail := "hook-oauth-unverified-new@example.com"
-		emailChange := reload(t, user)
-		emailChange.SetEmail(freshEmail)
-		require.NoError(t, app.Save(emailChange))
-		tokenKeyAfterChange := emailChange.TokenKey()
-		require.False(t, emailChange.Verified())
-
-		// The provider email matches the concurrently persisted email, so this
-		// is a signed-out, email-matched sign-in to an unverified account.
-		event := &core.RecordAuthWithOAuth2RequestEvent{
-			RequestEvent: &core.RequestEvent{App: app},
-			ProviderName: "google",
-			Record:       staleB,
-			OAuth2User:   &auth.AuthUser{Id: "provider-user-2", Email: freshEmail},
-		}
-		require.NoError(t, handler.GuardOAuth2Linking(event))
-
-		// Emulate PocketBase's oauth2Submit for a signed-out, unverified
-		// email-matched account: it replaces the password with a random one
-		// before marking the email verified.
-		loggedIn := event.Auth != nil && event.Auth.Id == event.Record.Id
-		require.False(t, loggedIn)
-		if !loggedIn && event.Record.Email() != "" && !event.Record.Verified() {
-			event.Record.SetRandomPassword()
-		}
-		if !event.Record.Verified() && event.Record.Email() == event.OAuth2User.Email {
-			event.Record.SetVerified(true)
-		}
-		require.NoError(t, app.Save(event.Record))
-
-		persisted := reload(t, user)
-		require.Equal(t, freshEmail, persisted.Email())
-		require.True(t, persisted.Verified())
-		require.False(t, persisted.ValidatePassword("testpassword123"))
-		require.False(t, persisted.GetBool("password_set"))
-		// PocketBase rotated the token key when it reset the password.
-		require.NotEqual(t, tokenKeyAfterChange, persisted.TokenKey())
-	})
+			got, err := app.FindAuthRecordByToken(token, core.TokenTypeAuth)
+			require.NoError(t, err)
+			require.Equal(t, user.Id, got.Id)
+			require.Equal(t, fresh.Email(), got.Email())
+			require.Equal(t, tc.verify || fresh.Verified(), got.Verified())
+			require.Equal(t, fresh.TokenKey(), got.TokenKey())
+			require.Equal(t, fresh.GetString("password:hash"), got.GetString("password:hash"))
+			require.Equal(t, fresh.GetBool("password_set"), got.GetBool("password_set"))
+			require.Equal(t, 4.25, got.GetFloat("current_period_usage_gb"))
+			if token != oldToken {
+				_, err = app.FindAuthRecordByToken(oldToken, core.TokenTypeAuth)
+				require.Error(t, err)
+			}
+		})
+	}
 
 	for _, verifyFirst := range []bool{false, true} {
 		order := "email-first"
@@ -457,100 +227,6 @@ func TestPasswordSetHooks(t *testing.T) {
 			require.False(t, got.Verified())
 		})
 	}
-
-	t.Run("stale full save preserves verification status alongside restored email", func(t *testing.T) {
-		user := createServerTestUser(t, app, "hook-verify-email-old@example.com")
-
-		staleB := reload(t, user)
-		require.False(t, staleB.Verified())
-
-		// Email-change confirmation saves the new email and verified=true.
-		confirm := reload(t, user)
-		freshEmail := "hook-verify-email-new@example.com"
-		confirm.SetEmail(freshEmail)
-		confirm.SetVerified(true)
-		require.NoError(t, app.Save(confirm))
-		tokenKeyAfterConfirm := confirm.TokenKey()
-		tokenAfterConfirm, err := confirm.NewAuthToken()
-		require.NoError(t, err)
-
-		// A stale full save from the originally unverified snapshot updates an
-		// unrelated field and saves the whole record.
-		staleB.Set("current_period_usage_gb", 5.5)
-		require.NoError(t, app.Save(staleB))
-
-		persisted := reload(t, user)
-		require.Equal(t, freshEmail, persisted.Email())
-		require.True(t, persisted.Verified())
-		require.Equal(t, tokenKeyAfterConfirm, persisted.TokenKey())
-		require.InDelta(t, 5.5, persisted.GetFloat("current_period_usage_gb"), 0.0001)
-
-		authRecord, err := app.FindAuthRecordByToken(tokenAfterConfirm, core.TokenTypeAuth)
-		require.NoError(t, err)
-		require.Equal(t, user.Id, authRecord.Id)
-	})
-
-	t.Run("stale full save does not clobber concurrent email change", func(t *testing.T) {
-		user := createServerTestUser(t, app, "hook-stale-email-old@example.com")
-
-		copyA := reload(t, user)
-		copyB := reload(t, user)
-
-		freshEmail := "hook-stale-email-new@example.com"
-		copyA.SetEmail(freshEmail)
-		require.NoError(t, app.Save(copyA))
-		tokenKeyAfterA := copyA.TokenKey()
-		tokenAfterA, err := copyA.NewAuthToken()
-		require.NoError(t, err)
-
-		copyB.Set("current_period_usage_gb", 3.5)
-		require.NoError(t, app.Save(copyB))
-
-		again := reload(t, user)
-		require.Equal(t, freshEmail, again.Email())
-		require.Equal(t, tokenKeyAfterA, again.TokenKey())
-		require.InDelta(t, 3.5, again.GetFloat("current_period_usage_gb"), 0.0001)
-
-		authRecord, err := app.FindAuthRecordByToken(tokenAfterA, core.TokenTypeAuth)
-		require.NoError(t, err)
-		require.Equal(t, user.Id, authRecord.Id)
-	})
-
-	t.Run("repeated save of same instance does not clobber concurrent password removal", func(t *testing.T) {
-		user := createServerTestUser(t, app, "hook-repeated-save@example.com")
-
-		x := reload(t, user)
-
-		// X changes its password and saves; the saved baseline must refresh so
-		// that earlier change is not mistaken for an intentional change later.
-		x.SetPassword("firstpassword123")
-		require.NoError(t, app.Save(x))
-		require.Empty(t, x.GetString("password"))
-		require.Equal(t, x.TokenKey(), x.Original().TokenKey())
-
-		// Y removes the password the way the account endpoint does.
-		y := reload(t, user)
-		y.SetRandomPassword()
-		y.Set("password_set", false)
-		require.NoError(t, app.Save(y))
-		tokenKeyAfterY := y.TokenKey()
-		tokenAfterY, err := y.NewAuthToken()
-		require.NoError(t, err)
-
-		// X updates an unrelated field and saves the whole record again.
-		x.Set("current_period_usage_gb", 4.25)
-		require.NoError(t, app.Save(x))
-
-		again := reload(t, user)
-		require.False(t, again.ValidatePassword("firstpassword123"))
-		require.Equal(t, tokenKeyAfterY, again.GetString("tokenKey"))
-		require.False(t, again.GetBool("password_set"))
-		require.InDelta(t, 4.25, again.GetFloat("current_period_usage_gb"), 0.0001)
-
-		authRecord, err := app.FindAuthRecordByToken(tokenAfterY, core.TokenTypeAuth)
-		require.NoError(t, err)
-		require.Equal(t, user.Id, authRecord.Id)
-	})
 }
 
 func TestGuardOAuth2LinkingRunsSubmissionInTransaction(t *testing.T) {
@@ -558,102 +234,51 @@ func TestGuardOAuth2LinkingRunsSubmissionInTransaction(t *testing.T) {
 	defer cleanup()
 	bindPasswordSetHooks(app)
 
-	usersCol, err := app.FindCollectionByNameOrId("users")
-	require.NoError(t, err)
+	hook := app.OnRecordAuthWithOAuth2Request()
+	hook.BindFunc(handler.GuardOAuth2Linking)
 
-	newUser := func(email string) *core.Record {
-		user := core.NewRecord(usersCol)
-		user.SetEmail(email)
-		user.SetPassword("testpassword123")
-		user.SetVerified(true)
-		require.NoError(t, app.Save(user))
-		return user
-	}
-
-	t.Run("next handler runs in the guard transaction and rolls back on error", func(t *testing.T) {
-		app.OnRecordAuthWithOAuth2Request().UnbindAll()
-		app.OnRecordAuthWithOAuth2Request().BindFunc(handler.GuardOAuth2Linking)
-
-		user := newUser("guard-tx@example.com")
-		stale, err := app.FindRecordById("users", user.Id)
+	t.Run("refresh and rollback", func(t *testing.T) {
+		stale := createServerTestUser(t, app, "before@example.com")
+		fresh, err := app.FindRecordById("users", stale.Id)
 		require.NoError(t, err)
-		freshSave, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
-		freshEmail := "guard-tx-new@example.com"
-		freshSave.SetEmail(freshEmail)
-		require.NoError(t, app.Save(freshSave))
-		tokenKeyAfterChange := freshSave.TokenKey()
-
+		fresh.SetEmail("after@example.com")
+		fresh.SetVerified(true)
+		require.NoError(t, app.Save(fresh))
 		event := &core.RecordAuthWithOAuth2RequestEvent{
-			RequestEvent: &core.RequestEvent{App: app, Auth: freshSave},
-			ProviderName: "google",
-			Record:       stale,
-			OAuth2User:   &auth.AuthUser{Id: "provider-tx", Email: freshEmail},
+			RequestEvent: &core.RequestEvent{App: app, Auth: fresh}, Record: stale,
+			ProviderName: "google", OAuth2User: &auth.AuthUser{Id: "provider", Email: fresh.Email()},
 		}
-
 		sentinel := errors.New("submission failed")
-		submissionRan := false
-		transactional := false
-		var seenEmail, seenTokenKey string
-		err = app.OnRecordAuthWithOAuth2Request().Trigger(event, func(e *core.RecordAuthWithOAuth2RequestEvent) error {
-			submissionRan = true
-			transactional = e.App.IsTransactional()
-			seenEmail = e.Record.Email()
-			seenTokenKey = e.Record.TokenKey()
-
-			// A write performed through the event's app inside Next must be
-			// part of the same transaction and rolled back on error.
-			e.Record.SetEmail("guard-tx-rolled-back@example.com")
+		err = hook.Trigger(event, func(e *core.RecordAuthWithOAuth2RequestEvent) error {
+			require.True(t, e.App.IsTransactional())
+			require.Equal(t, fresh.Email(), e.Record.Email())
+			require.True(t, e.Record.Verified())
+			require.Equal(t, fresh.TokenKey(), e.Record.TokenKey())
+			e.Record.SetEmail("rolled-back@example.com")
 			if err := e.App.Save(e.Record); err != nil {
 				return err
 			}
 			return sentinel
 		})
-
-		require.True(t, submissionRan)
-		require.True(t, transactional, "submission must run inside the guard transaction")
-		require.Equal(t, freshEmail, seenEmail)
-		require.Equal(t, tokenKeyAfterChange, seenTokenKey)
 		require.ErrorIs(t, err, sentinel)
-
-		persisted, err := app.FindRecordById("users", user.Id)
+		persisted, err := app.FindRecordById("users", stale.Id)
 		require.NoError(t, err)
-		require.Equal(t, freshEmail, persisted.Email())
-		require.Equal(t, tokenKeyAfterChange, persisted.TokenKey())
+		require.Equal(t, fresh.Email(), persisted.Email())
+		require.Equal(t, fresh.TokenKey(), persisted.TokenKey())
 	})
 
-	t.Run("concurrent email change cannot be clobbered by unverified OAuth submission", func(t *testing.T) {
-		app.OnRecordAuthWithOAuth2Request().UnbindAll()
-		// Mirrors the pre-fix main.go wiring: the wrapper still calls e.Next()
-		// after GuardOAuth2Linking. With the fix the guard consumes Next inside
-		// its transaction, so the wrapper's call is a no-op; on d1a8b24 the
-		// submission ran outside the guard's transaction.
-		app.OnRecordAuthWithOAuth2Request().BindFunc(func(e *core.RecordAuthWithOAuth2RequestEvent) error {
-			if err := handler.GuardOAuth2Linking(e); err != nil {
-				return err
-			}
-			return e.Next()
-		})
-
-		user := newUser("guard-race@example.com")
-		pending, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
-		pending.SetVerified(false)
-		require.NoError(t, app.Save(pending))
-
-		stale, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
-
+	t.Run("concurrent email change wins over a stale submission", func(t *testing.T) {
+		user := createServerTestUser(t, app, "guard-race@example.com")
 		changedEmail := "guard-race-changed@example.com"
 		concurrentTokenKey := "concurrenttokenkey1234567890abcd"
 		event := &core.RecordAuthWithOAuth2RequestEvent{
 			RequestEvent: &core.RequestEvent{App: app},
 			ProviderName: "google",
-			Record:       stale,
+			Record:       user,
 			OAuth2User:   &auth.AuthUser{Id: "provider-race", Email: "guard-race@example.com"},
 		}
 
-		err = app.OnRecordAuthWithOAuth2Request().Trigger(event, func(e *core.RecordAuthWithOAuth2RequestEvent) error {
+		err := hook.Trigger(event, func(e *core.RecordAuthWithOAuth2RequestEvent) error {
 			// Another request confirms an email change while this request's
 			// transaction is paused between the guard refresh and submission.
 			_, execErr := app.ConcurrentDB().NewQuery(

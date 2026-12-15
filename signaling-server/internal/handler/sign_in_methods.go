@@ -3,11 +3,12 @@ package handler
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/router"
 )
 
 // SignInMethod describes one sign-in method for an account.
@@ -24,38 +25,26 @@ type SignInMethodsResponse struct {
 	Token   string         `json:"token,omitempty"`
 }
 
-type handlerError struct {
-	status  int
-	message string
+var providerLabels = map[string]string{providerGoogle: "Google", providerGitHub: "GitHub"}
+
+// BindSignInMethods registers the routes on the authenticated account group.
+func BindSignInMethods(account *router.RouterGroup[*core.RequestEvent]) {
+	account.GET("/sign-in-methods", getSignInMethods)
+	account.POST("/sign-in-methods/password", changeSignInMethod)
+	account.DELETE("/sign-in-methods/{provider}", changeSignInMethod)
 }
 
-func (e *handlerError) Error() string {
-	return e.message
-}
-
-func newHandlerError(status int, message string) error {
-	return &handlerError{status: status, message: message}
-}
-
-func writeHandlerError(e *core.RequestEvent, err error, fallbackStatus int, fallbackMessage string) error {
-	var he *handlerError
-	if errors.As(err, &he) {
-		return jsonErr(e, he.status, he.message)
-	}
-	return jsonErr(e, fallbackStatus, fallbackMessage)
-}
-
-// IsLastUsableSignInMethod reports whether removing provider would leave the
-// account with no usable sign-in method. Rejection happens iff the removed
-// method is usable (available and linked) and it is the only usable method.
-func IsLastUsableSignInMethod(methods []SignInMethod, provider string) bool {
+func isLastUsableSignInMethod(methods []SignInMethod, provider string) bool {
+	last := false
 	for _, m := range methods {
-		if m.Available && m.Linked && m.Provider != provider {
-			return false
+		if m.Linked && m.Available {
+			if m.Provider != provider {
+				return false
+			}
+			last = true
 		}
 	}
-	target := methodByProvider(methods, provider)
-	return target.Available && target.Linked
+	return last
 }
 
 func signInMethods(user *core.Record, links []*core.ExternalAuth) []SignInMethod {
@@ -78,17 +67,12 @@ func signInMethods(user *core.Record, links []*core.ExternalAuth) []SignInMethod
 	return methods
 }
 
-func GetSignInMethods(app core.App) func(*core.RequestEvent) error {
-	return func(e *core.RequestEvent) error {
-		if e.Auth == nil {
-			return jsonErr(e, http.StatusUnauthorized, "authentication required")
-		}
-		links, err := app.FindAllExternalAuthsByRecord(e.Auth)
-		if err != nil {
-			return jsonErr(e, http.StatusInternalServerError, "failed to load sign-in methods")
-		}
-		return e.JSON(http.StatusOK, SignInMethodsResponse{Methods: signInMethods(e.Auth, links)})
+func getSignInMethods(e *core.RequestEvent) error {
+	links, err := e.App.FindAllExternalAuthsByRecord(e.Auth)
+	if err != nil {
+		return jsonErr(e, http.StatusInternalServerError, "failed to load sign-in methods")
 	}
+	return e.JSON(http.StatusOK, SignInMethodsResponse{Methods: signInMethods(e.Auth, links)})
 }
 
 type passwordRequest struct {
@@ -96,140 +80,103 @@ type passwordRequest struct {
 	NewPassword     string `json:"new_password"`
 }
 
-func SetSignInMethodPassword(app core.App) func(*core.RequestEvent) error {
-	return changeSignInMethod(app, providerPassword, false)
-}
-
-func DeleteSignInMethodPassword(app core.App) func(*core.RequestEvent) error {
-	return changeSignInMethod(app, providerPassword, true)
-}
-
-func DeleteSignInMethodOAuth2(app core.App) func(*core.RequestEvent) error {
-	return func(e *core.RequestEvent) error {
-		provider := e.Request.PathValue("provider")
-		if provider != providerGoogle && provider != providerGitHub {
-			return jsonErr(e, http.StatusNotFound, "sign-in method not found")
-		}
-		return changeSignInMethod(app, provider, true)(e)
+func changeSignInMethod(e *core.RequestEvent) error {
+	remove := e.Request.Method == http.MethodDelete
+	provider := providerPassword
+	if remove {
+		provider = e.Request.PathValue("provider")
 	}
-}
-
-// Read and validate inside the same transaction as the write. Two concurrent
-// removals must never both count the other method as their fallback.
-func changeSignInMethod(app core.App, provider string, remove bool) func(*core.RequestEvent) error {
-	return func(e *core.RequestEvent) error {
-		if e.Auth == nil {
-			return jsonErr(e, http.StatusUnauthorized, "authentication required")
+	var req passwordRequest
+	if provider == providerPassword {
+		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+			return jsonErr(e, http.StatusBadRequest, "invalid request body")
 		}
-		var req passwordRequest
+	}
+
+	var resp SignInMethodsResponse
+	// Check the last usable method and write in one transaction so concurrent removals cannot both succeed.
+	err := e.App.RunInTransaction(func(tx core.App) error {
+		user, err := tx.FindRecordById("users", e.Auth.Id)
+		if err != nil {
+			return apis.NewApiError(http.StatusNotFound, "account not found", nil)
+		}
+		links, err := tx.FindAllExternalAuthsByRecord(user)
+		if err != nil {
+			return err
+		}
+		resp.Methods = signInMethods(user, links)
+		index := slices.IndexFunc(resp.Methods, func(m SignInMethod) bool { return m.Provider == provider })
+		if index < 0 {
+			return apis.NewApiError(http.StatusNotFound, "sign-in method not found", nil)
+		}
+		target := &resp.Methods[index]
+		if err := validateMethodChange(*target, remove, user, req); err != nil {
+			return err
+		}
+		if remove && isLastUsableSignInMethod(resp.Methods, provider) {
+			return apis.NewApiError(http.StatusConflict, "At least one sign-in method is required.", nil)
+		}
+
 		if provider == providerPassword {
-			if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
-				return jsonErr(e, http.StatusBadRequest, "invalid request body")
+			if remove {
+				// PocketBase requires a password even for OAuth-only records.
+				user.SetRandomPassword()
+			} else {
+				user.SetPassword(req.NewPassword)
 			}
-		}
-
-		var resp SignInMethodsResponse
-		err := app.RunInTransaction(func(tx core.App) error {
-			user, err := tx.FindRecordById("users", e.Auth.Id)
-			if err != nil {
-				return newHandlerError(http.StatusNotFound, "account not found")
-			}
-			links, err := tx.FindAllExternalAuthsByRecord(user)
-			if err != nil {
-				return err
-			}
-			methods := signInMethods(user, links)
-			target := methodByProvider(methods, provider)
-			if err := validateMethodChange(target, remove, user, req); err != nil {
-				return err
-			}
-			if remove && IsLastUsableSignInMethod(methods, provider) {
-				return newHandlerError(http.StatusConflict, "At least one sign-in method is required.")
-			}
-
-			if provider == providerPassword {
+			user.Set("password_set", !remove)
+			if err := tx.Save(user); err != nil {
 				if remove {
-					// PocketBase requires a password even for OAuth-only records.
-					user.SetRandomPassword()
-				} else {
-					user.SetPassword(req.NewPassword)
-				}
-				user.Set("password_set", !remove)
-				if err := tx.Save(user); err != nil {
-					if remove {
-						return err
-					}
-					return newHandlerError(http.StatusBadRequest, passwordSaveErrorMessage(err))
-				}
-				resp.Token, err = user.NewAuthToken()
-				if err != nil {
 					return err
 				}
-			} else {
-				for _, link := range links {
-					if link.Provider() == provider {
-						if err := tx.Delete(link); err != nil {
-							return err
-						}
+				return apis.NewApiError(http.StatusBadRequest, passwordSaveErrorMessage(err), nil)
+			}
+			resp.Token, err = user.NewAuthToken()
+			if err != nil {
+				return err
+			}
+		} else {
+			for _, link := range links {
+				if link.Provider() == provider {
+					if err := tx.Delete(link); err != nil {
+						return err
 					}
 				}
 			}
-			// Only the requested method changed. Reuse the transaction snapshot.
-			for i := range methods {
-				if methods[i].Provider == provider {
-					methods[i].Linked = !remove
-				}
-			}
-			resp.Methods = methods
-			return nil
-		})
-		if err != nil {
-			return writeHandlerError(e, err, http.StatusInternalServerError, "failed to update sign-in methods")
 		}
-		return e.JSON(http.StatusOK, resp)
+		target.Linked = !remove
+		return nil
+	})
+	if err != nil {
+		var apiErr *router.ApiError
+		if errors.As(err, &apiErr) {
+			return jsonErr(e, apiErr.Status, apiErr.Message)
+		}
+		return jsonErr(e, http.StatusInternalServerError, "failed to update sign-in methods")
 	}
+	return e.JSON(http.StatusOK, resp)
 }
 
 func validateMethodChange(target SignInMethod, remove bool, user *core.Record, req passwordRequest) error {
 	if target.Provider != providerPassword {
 		if !target.Linked {
-			return newHandlerError(http.StatusConflict, fmt.Sprintf("%s sign-in is not connected.", providerLabel(target.Provider)))
+			return apis.NewApiError(http.StatusConflict, providerLabels[target.Provider]+" sign-in is not connected.", nil)
 		}
 		return nil
 	}
 	if !remove && !target.Available {
-		return newHandlerError(http.StatusForbidden, "Password sign-in is disabled.")
+		return apis.NewApiError(http.StatusForbidden, "Password sign-in is disabled.", nil)
 	}
 	if remove && !target.Linked {
-		return newHandlerError(http.StatusConflict, "Password sign-in is not set.")
+		return apis.NewApiError(http.StatusConflict, "Password sign-in is not set.", nil)
 	}
 	if target.Linked && (req.CurrentPassword == "" || !user.ValidatePassword(req.CurrentPassword)) {
-		return newHandlerError(http.StatusBadRequest, "Current password is incorrect.")
+		return apis.NewApiError(http.StatusBadRequest, "Current password is incorrect.", nil)
 	}
 	if !remove && req.NewPassword == "" {
-		return newHandlerError(http.StatusBadRequest, "New password is required.")
+		return apis.NewApiError(http.StatusBadRequest, "New password is required.", nil)
 	}
 	return nil
-}
-
-func methodByProvider(methods []SignInMethod, provider string) SignInMethod {
-	for _, m := range methods {
-		if m.Provider == provider {
-			return m
-		}
-	}
-	return SignInMethod{Provider: provider}
-}
-
-func providerLabel(provider string) string {
-	switch provider {
-	case providerGoogle:
-		return "Google"
-	case providerGitHub:
-		return "GitHub"
-	default:
-		return provider
-	}
 }
 
 func passwordSaveErrorMessage(err error) string {

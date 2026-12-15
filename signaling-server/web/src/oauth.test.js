@@ -1,501 +1,212 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  buildAuthorizeURL,
-  findOAuthProvider,
-  oauthErrorMessage,
-  parseOAuthCallback,
-  relayOAuthCallback,
-  signInWithOAuth,
+  buildAuthorizeURL, findOAuthProvider, oauthErrorMessage, parseOAuthCallback,
+  relayOAuthCallback, signInWithOAuth,
 } from './oauth.js'
 
-const ORIGIN = 'https://sharebridge.test'
-
-function jsonResponse(data, { ok = true, status = 200 } = {}) {
-  return { ok, status, json: async () => data }
+const origin = 'https://sharebridge.test'
+const redirectURL = origin + '/oauth2/callback'
+const provider = {
+  name: 'google', state: 'state', codeVerifier: 'verifier',
+  authURL: 'https://google.example/auth?state=state&code_challenge=abc&redirect_uri=',
 }
+const methods = { oauth2: { enabled: true, providers: [provider] } }
+const credentials = { token: 'jwt', record: { id: 'user-1', email: 'a@example.com' } }
+const callback = { type: 'sharebridge:oauth2', state: 'state', code: 'code' }
+const stall = () => new Promise(() => {})
 
-function createFakeWindow({ onOpen } = {}) {
+// A fresh popup per attempt. Deliver messages only after navigation, just
+// like the callback page, so discovery and callback failures stay independent.
+function attempt(t, {
+  discover = () => Response.json(methods), exchange = () => Response.json(credentials),
+  navigate = send => send(callback), token, blocked = false, timeoutMs = 2000,
+} = {}) {
+  const requests = []
   const listeners = new Set()
   const popup = {
-    closed: false,
-    closeCalls: 0,
-    location: { href: 'about:blank' },
-    close() {
-      this.closed = true
-      this.closeCalls += 1
+    closed: false, closeCalls: 0,
+    close() { this.closed = true; this.closeCalls++ },
+    location: {
+      set href(url) {
+        this.url = url
+        navigate(send, popup)
+      },
     },
+  }
+  function send(data, from = origin, source = popup) {
+    for (const listener of listeners) listener({ origin: from, source, data })
   }
   const win = {
-    listeners,
-    popup,
-    lastOpen: null,
-    open(url, name, features) {
-      this.lastOpen = { url, name, features }
-      if (onOpen) onOpen({ url, win, popup })
-      return popup
+    open(url) {
+      popup.location.url = url
+      return blocked ? null : popup
     },
-    addEventListener(type, fn) {
-      if (type === 'message') listeners.add(fn)
-    },
-    removeEventListener(type, fn) {
-      if (type === 'message') listeners.delete(fn)
-    },
-    dispatchMessage(data, origin = ORIGIN, source = popup) {
-      for (const listener of [...listeners]) listener({ origin, data, source })
-    },
+    addEventListener(type, fn) { if (type === 'message') listeners.add(fn) },
+    removeEventListener(type, fn) { if (type === 'message') listeners.delete(fn) },
   }
-  return win
-}
-
-// Messages arrive after the popup is navigated and the listener is attached.
-function dispatchSoon(win, data, origin = ORIGIN) {
-  setTimeout(() => win.dispatchMessage(data, origin), 0)
-}
-
-function signIn(win, fetchImpl, options = {}) {
-  return signInWithOAuth({
-    provider: 'google', windowRef: win, locationRef: { origin: ORIGIN }, fetchImpl, ...options,
-  })
-}
-
-function validCallbackWindow() {
-  return createFakeWindow({
-    onOpen: ({ win: w }) => {
-      dispatchSoon(w, { type: 'sharebridge:oauth2', code: 'auth-code', state: 'state-123', error: '' })
-    },
-  })
-}
-
-function authMethodsWithGoogle() {
-  return {
-    password: { enabled: true, identityFields: ['email'] },
-    oauth2: {
-      enabled: true,
-      providers: [
-        {
-          name: 'google',
-          displayName: 'Google',
-          state: 'state-123',
-          authURL: 'https://accounts.google.com/o/oauth2/v2/auth?state=state-123&redirect_uri=',
-          codeVerifier: 'verifier-abc',
-        },
-      ],
-    },
+  async function fetchImpl(url, options) {
+    requests.push({ url, ...options })
+    if (url === '/api/collections/users/auth-methods') return discover()
+    assert.equal(url, '/api/collections/users/auth-with-oauth2')
+    return exchange()
   }
+  const result = signInWithOAuth({
+    provider: provider.name, windowRef: win, locationRef: { origin }, token, timeoutMs, fetchImpl,
+  })
+  t.after(() => {
+    assert.equal(listeners.size, 0)
+    if (!blocked) {
+      assert.equal(popup.closed, true)
+      assert.equal(popup.closeCalls, 1)
+    }
+  })
+  return { result, requests, popup }
 }
 
-test('buildAuthorizeURL appends the encoded redirect URL to the provider auth URL', () => {
-  const providerInfo = {
-    authURL: 'https://accounts.google.com/o/oauth2/v2/auth?state=abc&code_challenge=xyz&redirect_uri=',
-  }
-  const redirectURL = `${ORIGIN}/oauth2/callback`
-  assert.equal(
-    buildAuthorizeURL(providerInfo, redirectURL),
-    `${providerInfo.authURL}${encodeURIComponent(redirectURL)}`,
-  )
-})
-
-test('buildAuthorizeURL encodes special characters in the redirect URL', () => {
-  const providerInfo = { authURL: 'https://github.com/login/oauth/authorize?state=s&redirect_uri=' }
-  const redirectURL = `${ORIGIN}/oauth2/callback?next=/account&x=1`
-  const url = buildAuthorizeURL(providerInfo, redirectURL)
-  assert.equal(url, `${providerInfo.authURL}${encodeURIComponent(redirectURL)}`)
-  assert.ok(!url.includes('redirect_uri=https://'))
-})
-
-test('buildAuthorizeURL rejects missing auth URL', () => {
-  assert.throws(() => buildAuthorizeURL({}, `${ORIGIN}/oauth2/callback`), /Missing OAuth authorization URL/)
-})
-
-test('parseOAuthCallback extracts code, state, and error fields', () => {
-  assert.deepEqual(parseOAuthCallback('?code=abc123&state=xyz789'), {
-    code: 'abc123',
-    state: 'xyz789',
-    error: '',
-    errorDescription: '',
+for (const suffix of ['', '?next=/account&x=1']) {
+  test('encodes the redirect URI ' + redirectURL + suffix, () => {
+    assert.equal(buildAuthorizeURL(provider, redirectURL + suffix), provider.authURL + encodeURIComponent(redirectURL + suffix))
   })
+}
 
-  assert.deepEqual(
-    parseOAuthCallback('?error=access_denied&error_description=User%20denied'),
-    { code: '', state: '', error: 'access_denied', errorDescription: 'User denied' },
-  )
-
-  assert.deepEqual(parseOAuthCallback(''), {
-    code: '',
-    state: '',
-    error: '',
-    errorDescription: '',
-  })
+test('missing authorization URL', () => {
+  assert.throws(() => buildAuthorizeURL({}, redirectURL), /Missing OAuth authorization URL/)
 })
 
-test('findOAuthProvider only returns configured, enabled providers', () => {
-  const methods = authMethodsWithGoogle()
-  assert.equal(findOAuthProvider(methods, 'google').name, 'google')
+test('callback query parsing', () => {
+  const empty = { code: '', state: '', error: '', errorDescription: '' }
+  assert.deepEqual(parseOAuthCallback(''), empty)
+  assert.deepEqual(parseOAuthCallback('?code=c&state=s'), { ...empty, code: 'c', state: 's' })
+  assert.deepEqual(parseOAuthCallback('?error=denied&error_description=No%20thanks'),
+    { ...empty, error: 'denied', errorDescription: 'No thanks' })
+})
+
+test('only configured providers are available', () => {
+  assert.equal(findOAuthProvider(methods, 'google'), provider)
   assert.equal(findOAuthProvider(methods, 'github'), null)
-  assert.equal(findOAuthProvider({ oauth2: { enabled: false, providers: methods.oauth2.providers } }, 'google'), null)
+  assert.equal(findOAuthProvider({ oauth2: { enabled: false, providers: [provider] } }, 'google'), null)
   assert.equal(findOAuthProvider(null, 'google'), null)
 })
 
-test('oauthErrorMessage prefers server message and falls back', () => {
-  assert.equal(oauthErrorMessage({ message: 'Failed to authenticate.' }), 'Failed to authenticate.')
-  assert.equal(oauthErrorMessage({}, 'Fallback'), 'Fallback')
-  assert.equal(oauthErrorMessage(null, 'Fallback'), 'Fallback')
+test('uses the server message or a fallback', () => {
+  assert.equal(oauthErrorMessage({ message: 'Denied' }), 'Denied')
+  for (const data of [{}, null]) assert.equal(oauthErrorMessage(data, 'Fallback'), 'Fallback')
 })
 
-test('signInWithOAuth runs the popup flow and links with the current token', async () => {
-  const fetchCalls = []
-  const fetchImpl = async (url, options = {}) => {
-    fetchCalls.push({ url, options })
-    if (url === '/api/collections/users/auth-methods') {
-      return jsonResponse(authMethodsWithGoogle())
-    }
-    if (url === '/api/collections/users/auth-with-oauth2') {
-      return jsonResponse({ token: 'new-jwt', record: { id: 'user-1', email: 'a@example.com' } })
-    }
-    throw new Error(`unexpected fetch: ${url}`)
-  }
-
-  const win = validCallbackWindow()
-
-  const result = await signIn(win, fetchImpl, { token: 'existing-jwt' })
-
-  assert.deepEqual(result, {
-    token: 'new-jwt',
-    record: { id: 'user-1', email: 'a@example.com' },
-  })
-
-  const redirectURL = `${ORIGIN}/oauth2/callback`
-  assert.equal(win.lastOpen.url, 'about:blank')
-  assert.equal(
-    win.popup.location.href,
-    `https://accounts.google.com/o/oauth2/v2/auth?state=state-123&redirect_uri=${encodeURIComponent(redirectURL)}`,
-  )
-
-  assert.equal(fetchCalls.length, 2)
-  const authCall = fetchCalls[1]
-  assert.equal(authCall.options.method, 'POST')
-  assert.equal(authCall.options.headers.Authorization, 'Bearer existing-jwt')
-  assert.deepEqual(JSON.parse(authCall.options.body), {
-    provider: 'google',
-    code: 'auth-code',
-    codeVerifier: 'verifier-abc',
-    redirectURL,
-  })
-})
-
-test('signInWithOAuth omits Authorization when signing in without a token', async () => {
-  const fetchCalls = []
-  const fetchImpl = async (url, options = {}) => {
-    fetchCalls.push({ url, options })
-    if (url === '/api/collections/users/auth-methods') {
-      return jsonResponse(authMethodsWithGoogle())
-    }
-    return jsonResponse({ token: 'jwt', record: { id: 'user-1' } })
-  }
-  const win = validCallbackWindow()
-
-  await signIn(win, fetchImpl)
-
-  const authCall = fetchCalls[1]
-  assert.equal(authCall.options.headers.Authorization, undefined)
-})
-
-test('signInWithOAuth opens the popup synchronously before auth-methods resolves', async () => {
-  let resolveAuthMethods
-  const fetchImpl = async (url) => {
-    if (url === '/api/collections/users/auth-methods') {
-      return new Promise((resolve) => {
-        resolveAuthMethods = resolve
-      })
-    }
-    return jsonResponse({ token: 'jwt', record: { id: 'user-1' } })
-  }
-  const win = validCallbackWindow()
-
-  const pending = signIn(win, fetchImpl)
-
-  // The popup must already exist while the metadata request is still pending.
-  assert.ok(win.lastOpen, 'popup should be opened before any await')
-  assert.equal(win.lastOpen.url, 'about:blank')
-  assert.equal(win.popup.location.href, 'about:blank')
-  assert.equal(win.popup.closed, false)
-
-  resolveAuthMethods(jsonResponse(authMethodsWithGoogle()))
-  await pending
-
-  const redirectURL = `${ORIGIN}/oauth2/callback`
-  assert.equal(
-    win.popup.location.href,
-    `https://accounts.google.com/o/oauth2/v2/auth?state=state-123&redirect_uri=${encodeURIComponent(redirectURL)}`,
-  )
-})
-
-test('signInWithOAuth rejects when the provider is not configured and closes the popup', async () => {
-  const fetchImpl = async () => jsonResponse({ oauth2: { enabled: false, providers: [] }, password: { enabled: true } })
-  const win = createFakeWindow()
-  await assert.rejects(
-    signIn(win, fetchImpl),
-    /not available on this server/,
-  )
-  assert.ok(win.lastOpen)
-  assert.equal(win.popup.closed, true)
-  assert.equal(win.popup.closeCalls, 1)
-  assert.equal(win.popup.location.href, 'about:blank')
-})
-
-test('signInWithOAuth rejects when the popup is blocked', async () => {
-  let fetchCalled = false
-  const fetchImpl = async () => {
-    fetchCalled = true
-    return jsonResponse(authMethodsWithGoogle())
-  }
-  const win = createFakeWindow()
-  win.open = () => null
-  await assert.rejects(
-    signIn(win, fetchImpl),
-    /blocked/,
-  )
-  assert.equal(fetchCalled, false)
-})
-
-test('signInWithOAuth closes the popup when auth-methods fails to load', async () => {
-  const fetchImpl = async () => {
-    throw new Error('network down')
-  }
-  const win = createFakeWindow()
-  await assert.rejects(
-    signIn(win, fetchImpl),
-    /Unable to load sign-in methods\. Check your connection and try again\./,
-  )
-  assert.equal(win.popup.closed, true)
-  assert.equal(win.popup.closeCalls, 1)
-})
-
-test('signInWithOAuth closes the popup when auth-methods returns an error response', async () => {
-  const fetchImpl = async () => jsonResponse({ message: 'error' }, { ok: false, status: 500 })
-  const win = createFakeWindow()
-  await assert.rejects(
-    signIn(win, fetchImpl),
-    /Unable to load sign-in methods\. Please try again\./,
-  )
-  assert.equal(win.popup.closed, true)
-  assert.equal(win.popup.closeCalls, 1)
-})
-
-test('signInWithOAuth rejects a callback whose state does not match', async () => {
-  const fetchImpl = async () => jsonResponse(authMethodsWithGoogle())
-  const win = createFakeWindow({
-    onOpen: ({ win: w }) => {
-      dispatchSoon(w, { type: 'sharebridge:oauth2', code: 'auth-code', state: 'wrong-state', error: '' })
-    },
-  })
-  await assert.rejects(
-    signIn(win, fetchImpl),
-    /did not match/,
-  )
-  assert.equal(win.listeners.size, 0)
-})
-
-test('signInWithOAuth surfaces provider errors from the callback', async () => {
-  const fetchImpl = async () => jsonResponse(authMethodsWithGoogle())
-  const win = createFakeWindow({
-    onOpen: ({ win: w }) => {
-      dispatchSoon(w, {
-        type: 'sharebridge:oauth2',
-        code: '',
-        state: 'state-123',
-        error: 'access_denied',
-        errorDescription: 'User denied access',
-      })
-    },
-  })
-  await assert.rejects(
-    signIn(win, fetchImpl),
-    /User denied access/,
-  )
-})
-
-test('signInWithOAuth surfaces auth-with-oauth2 server errors', async () => {
-  const fetchImpl = async (url) => {
-    if (url === '/api/collections/users/auth-methods') return jsonResponse(authMethodsWithGoogle())
-    return jsonResponse(
-      { message: 'This sign-in account is already linked to another ShareBridge account.' },
-      { ok: false, status: 409 },
-    )
-  }
-  const win = validCallbackWindow()
-  await assert.rejects(signIn(win, fetchImpl, { token: 'existing-jwt' }), /already linked to another ShareBridge account/)
-})
-
-test('signInWithOAuth ignores messages from other origins and windows', async () => {
-  const fetchImpl = async (url) => {
-    if (url === '/api/collections/users/auth-methods') return jsonResponse(authMethodsWithGoogle())
-    return jsonResponse({ token: 'jwt', record: { id: 'user-1' } })
-  }
-  const win = createFakeWindow({
-    onOpen: ({ win: w }) => {
-      setTimeout(() => {
-        w.dispatchMessage({ type: 'sharebridge:oauth2', state: 'wrong-origin' }, 'https://evil.test')
-        w.dispatchMessage({ type: 'sharebridge:oauth2', state: 'wrong-window' }, ORIGIN, {})
-        w.dispatchMessage({ type: 'sharebridge:oauth2', code: 'auth-code', state: 'state-123', error: '' }, ORIGIN)
-      }, 0)
-    },
-  })
-  const result = await signIn(win, fetchImpl)
-  assert.equal(result.token, 'jwt')
-})
-
-test('signInWithOAuth rejects when the popup is closed early and cleans up', async () => {
-  const fetchImpl = async () => jsonResponse(authMethodsWithGoogle())
-  const win = createFakeWindow({
-    onOpen: ({ popup }) => {
-      popup.closed = true
-    },
-  })
-  await assert.rejects(signIn(win, fetchImpl, { timeoutMs: 2000 }), /closed before completing sign-in/)
-  assert.equal(win.listeners.size, 0)
-})
-
-test('signInWithOAuth times out, closes the popup, and cleans up', async () => {
-  const fetchImpl = async () => jsonResponse(authMethodsWithGoogle())
-  const win = createFakeWindow()
-  await assert.rejects(signIn(win, fetchImpl, { timeoutMs: 20 }), /timed out/)
-  assert.equal(win.listeners.size, 0)
-  assert.equal(win.popup.closed, true)
-  assert.equal(win.popup.closeCalls, 1)
-})
-
-test('signInWithOAuth times out and closes the popup when auth-methods fetch stalls', async () => {
-  let signal
-  const fetchImpl = async (url, options = {}) => {
-    signal = options.signal
-    return new Promise(() => {})
-  }
-  const win = createFakeWindow()
-  await assert.rejects(signIn(win, fetchImpl, { timeoutMs: 20 }), /timed out/)
-  assert.ok(signal, 'discovery fetch should receive an abort signal')
-  assert.equal(signal.aborted, true)
-  assert.equal(win.popup.closed, true)
-  assert.equal(win.popup.closeCalls, 1)
-  assert.equal(win.listeners.size, 0)
-})
-
-test('signInWithOAuth times out and closes the popup when auth-methods JSON stalls', async () => {
-  const fetchImpl = async () => ({
-    ok: true,
-    status: 200,
-    json: () => new Promise(() => {}),
-  })
-  const win = createFakeWindow()
-  await assert.rejects(signIn(win, fetchImpl, { timeoutMs: 20 }), /timed out/)
-  assert.equal(win.popup.closed, true)
-  assert.equal(win.popup.closeCalls, 1)
-  assert.equal(win.listeners.size, 0)
-})
-
-test('signInWithOAuth rejects and cleans up when the popup closes during discovery', async () => {
-  let signal
-  let markStarted
-  const fetchStarted = new Promise((resolve) => {
-    markStarted = resolve
-  })
-  const fetchImpl = (url, options = {}) => {
-    signal = options.signal
-    markStarted()
-    return new Promise(() => {})
-  }
-  const win = createFakeWindow()
-  const pending = signIn(win, fetchImpl, { timeoutMs: 5000 })
-
-  await fetchStarted
-  const started = Date.now()
-  win.popup.closed = true
-  await assert.rejects(pending, /closed before completing sign-in/)
-  assert.ok(Date.now() - started < 2000, 'should reject on the popup-close poll, not the timeout')
-  assert.ok(signal, 'discovery fetch should receive an abort signal')
-  assert.equal(signal.aborted, true)
-  assert.equal(win.listeners.size, 0)
-})
-
-for (const [label, methods, pattern] of [
-  ['malformed provider list', { oauth2: { providers: 'bad' } }, /not available on this server/],
-  ['malformed provider', { oauth2: { providers: [null, 'google', { name: 'google' }] } }, /Missing OAuth authorization URL/],
-  ['malformed response', 'not-an-object', /not available on this server/],
-]) {
-  test(`discovery closes the popup for a ${label}`, async () => {
-    const win = createFakeWindow()
-    await assert.rejects(signIn(win, async () => jsonResponse(methods)), pattern)
-    assert.equal(win.popup.closed, true)
-    assert.equal(win.popup.closeCalls, 1)
-    assert.equal(win.listeners.size, 0)
+for (const token of [undefined, 'existing-jwt']) {
+  test(token ? 'links with the current token' : 'signs in without Authorization', async t => {
+    const { result, requests, popup } = attempt(t, { token })
+    assert.deepEqual(await result, credentials)
+    assert.equal(popup.location.url, provider.authURL + encodeURIComponent(redirectURL))
+    assert.equal(requests.length, 2)
+    const post = requests[1]
+    assert.equal(post.method, 'POST')
+    assert.equal(post.headers.Authorization, token && 'Bearer ' + token)
+    assert.deepEqual(JSON.parse(post.body), {
+      provider: 'google', code: 'code', codeVerifier: 'verifier', redirectURL,
+    })
   })
 }
 
-test('signInWithOAuth resolves when the popup closes before a queued callback message is delivered', async () => {
-  const fetchImpl = async (url) => {
-    if (url === '/api/collections/users/auth-methods') return jsonResponse(authMethodsWithGoogle())
-    return jsonResponse({ token: 'jwt', record: { id: 'user-1' } })
-  }
-  const win = createFakeWindow({
-    onOpen: ({ win: w }) => {
-      // The callback page posts its message and then closes. The popup-close
-      // poll fires in that race window, before the queued message is delivered
-      // to the opener. The opener must still accept the message and resolve.
-      setTimeout(() => {
-        w.popup.closed = true
-      }, 0)
-      setTimeout(() => {
-        w.dispatchMessage({
-          type: 'sharebridge:oauth2',
-          code: 'auth-code',
-          state: 'state-123',
-          error: '',
-        })
-      }, 520)
-    },
-  })
-
-  const result = await signIn(win, fetchImpl, { timeoutMs: 5000 })
-
-  assert.equal(result.token, 'jwt')
-  assert.equal(result.record.id, 'user-1')
-  assert.equal(win.popup.closeCalls, 1)
-  assert.equal(win.listeners.size, 0)
+test('opens a blank popup synchronously before discovery finishes', async t => {
+  let finish
+  const { result, popup } = attempt(t, { discover: () => new Promise(resolve => { finish = resolve }) })
+  assert.equal(popup.location.url, 'about:blank')
+  assert.equal(popup.closed, false)
+  finish(Response.json(methods))
+  await result
+  assert.equal(popup.location.url, provider.authURL + encodeURIComponent(redirectURL))
 })
 
-test('signInWithOAuth still rejects when the popup closes before any callback message', async () => {
-  const fetchImpl = async (url) => {
-    if (url === '/api/collections/users/auth-methods') return jsonResponse(authMethodsWithGoogle())
-    return jsonResponse({ token: 'jwt', record: { id: 'user-1' } })
-  }
-  const win = createFakeWindow({
-    onOpen: ({ popup }) => {
-      popup.closed = true
-    },
-  })
-  const started = Date.now()
-  await assert.rejects(signIn(win, fetchImpl, { timeoutMs: 5000 }), /The sign-in window was closed before completing sign-in\./)
-  assert.ok(Date.now() - started < 2000, 'should reject on the popup-close poll, not the timeout')
-  assert.equal(win.listeners.size, 0)
+test('blocked popup skips discovery', async t => {
+  const { result, requests } = attempt(t, { blocked: true })
+  await assert.rejects(result, /blocked/)
+  assert.equal(requests.length, 0)
 })
+
+for (const [label, discover, pattern] of [
+  ['network failure', () => Promise.reject(Error()), /Check your connection/],
+  ['server error', () => new Response(null, { status: 500 }), /Unable to load sign-in methods/],
+  ['disabled', () => Response.json({ oauth2: { enabled: false } }), /not available/],
+  ['bad provider list', () => Response.json({ oauth2: { providers: 'bad' } }), /not available/],
+  ['bad entry', () => Response.json({ oauth2: { providers: [null, 'google', { name: 'google' }] } }), /Missing OAuth/],
+  ['bad payload', () => Response.json('not-an-object'), /not available/],
+]) {
+  test('discovery rejects ' + label, async t => {
+    const { result, popup } = attempt(t, { discover })
+    await assert.rejects(result, pattern)
+    assert.equal(popup.location.url, 'about:blank')
+  })
+}
 
 for (const [field, pattern] of [['state', /invalid request state/], ['codeVerifier', /invalid PKCE verifier/]]) {
   for (const value of [undefined, null, '', '   ', 123]) {
-    test(`rejects ${field} = ${JSON.stringify(value)} before navigating`, async () => {
-      const methods = authMethodsWithGoogle()
-      const provider = methods.oauth2.providers[0]
-      if (value === undefined) delete provider[field]
-      else provider[field] = value
-      const win = createFakeWindow()
-      await assert.rejects(signIn(win, async () => jsonResponse(methods)), pattern)
-      assert.equal(win.popup.closed, true)
-      assert.equal(win.popup.closeCalls, 1)
-      assert.equal(win.popup.location.href, 'about:blank')
-      assert.equal(win.listeners.size, 0)
+    test('rejects ' + field + ' = ' + JSON.stringify(value) + ' before navigating', async t => {
+      const discover = () => Response.json({ oauth2: { providers: [{ ...provider, [field]: value }] } })
+      const { result, popup } = attempt(t, { discover })
+      await assert.rejects(result, pattern)
+      assert.equal(popup.location.url, 'about:blank')
     })
   }
 }
+
+for (const [changes, pattern] of [
+  [{ state: 'wrong' }, /did not match/],
+  [{ error: 'denied', errorDescription: 'User denied access' }, /User denied access/],
+  [{ code: '' }, /authorization code/],
+]) {
+  test('callback error ' + pattern, async t => {
+    const { result, requests } = attempt(t, { navigate: send => send({ ...callback, ...changes }) })
+    await assert.rejects(result, pattern)
+    assert.equal(requests.length, 1)
+  })
+}
+
+test('ignores other origins and windows', async t => {
+  const invalid = { ...callback, state: 'wrong' }
+  const { result } = attempt(t, { navigate(send) {
+    send(invalid, 'https://other.example')
+    send(invalid, origin, {})
+    send(callback)
+  } })
+  assert.deepEqual(await result, credentials)
+})
+
+test('reports a linking conflict', async t => {
+  const exchange = () => Response.json({ message: 'Already linked' }, { status: 409 })
+  await assert.rejects(attempt(t, { exchange, token: 'jwt' }).result, /Already linked/)
+})
+
+for (const [stage, options] of [
+  ['discovery', { discover: stall }],
+  ['JSON parsing', { discover: () => ({ ok: true, json: stall }) }],
+  ['waiting for the callback', { navigate() {} }],
+  ['token exchange', { exchange: stall }],
+]) {
+  test('timeout during ' + stage, async t => {
+    const { result, requests } = attempt(t, { ...options, timeoutMs: 20 })
+    await assert.rejects(result, /timed out/)
+    assert.ok(requests.at(-1).signal.aborted)
+  })
+}
+
+for (const [stage, options] of [['discovery', { discover: stall }], ['callback', { navigate() {} }]]) {
+  test('popup closed during ' + stage, async t => {
+    const { result, requests, popup } = attempt(t, options)
+    popup.closed = true
+    await assert.rejects(result, /closed before completing sign-in/)
+    assert.ok(requests[0].signal.aborted)
+  })
+}
+
+test('accepts a queued message after the close poll but before the grace period expires', async t => {
+  const { result } = attempt(t, { navigate(send, popup) {
+    popup.closed = true
+    setTimeout(() => send(callback), 520)
+  } })
+  assert.deepEqual(await result, credentials)
+})
 
 for (const [label, payload, pattern] of [
   ['an empty object', {}, /did not return a session token/],
@@ -507,41 +218,27 @@ for (const [label, payload, pattern] of [
   ['a missing record id', { token: 'jwt', record: {} }, /did not return an account record/],
   ['an empty record id', { token: 'jwt', record: { id: '' } }, /did not return an account record/],
 ]) {
-  test(`signInWithOAuth rejects an auth response with ${label}`, async () => {
-    const fetchImpl = async (url) => {
-      if (url === '/api/collections/users/auth-methods') return jsonResponse(authMethodsWithGoogle())
-      return jsonResponse(payload)
-    }
-    const win = validCallbackWindow()
-    await assert.rejects(
-      signIn(win, fetchImpl),
-      pattern,
-    )
-    assert.equal(win.listeners.size, 0)
+  test('exchange rejects ' + label, async t => {
+    const exchange = () => Response.json(payload)
+    await assert.rejects(attempt(t, { exchange }).result, pattern)
   })
 }
 
-test('signInWithOAuth returns credentials for a valid auth response', async () => {
-  const fetchImpl = async (url) => {
-    if (url === '/api/collections/users/auth-methods') return jsonResponse(authMethodsWithGoogle())
-    return jsonResponse({ token: 'jwt', record: { id: 'user-1', email: 'a@example.com' } })
-  }
-  const win = validCallbackWindow()
-  const result = await signIn(win, fetchImpl)
-  assert.deepEqual(result, { token: 'jwt', record: { id: 'user-1', email: 'a@example.com' } })
-  assert.equal(win.listeners.size, 0)
+test('returns only the token and account', async t => {
+  const exchange = () => Response.json({ ...credentials, meta: {} })
+  assert.deepEqual(await attempt(t, { exchange }).result, credentials)
 })
 
 test('callback reports denial and never claims success before the exchange', () => {
   const messages = []
   const win = {
-    location: { origin: ORIGIN, search: '?error=access_denied&state=abc' },
+    location: { origin: origin, search: '?error=access_denied&state=abc' },
     opener: { postMessage: (...args) => messages.push(args) },
     setTimeout() {},
   }
   assert.match(relayOAuthCallback(win), /access_denied/)
   assert.equal(messages[0][0].error, 'access_denied')
-  assert.equal(messages[0][1], ORIGIN)
+  assert.equal(messages[0][1], origin)
   win.location.search = '?code=abc&state=xyz'
   assert.match(relayOAuthCallback(win), /finish signing in/)
   assert.equal(messages[1][0].state, 'xyz')

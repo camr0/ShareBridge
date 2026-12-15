@@ -53,8 +53,10 @@ func TestOAuthProviderSignIn(t *testing.T) {
 
 	for _, name := range []string{"google", "github"} {
 		t.Run(name, func(t *testing.T) {
-			var id string
-			for range 2 {
+			// Start with a clean signup, then unlink and repeat against the
+			// same unverified email. Both paths must return the same user.
+			var id, previousKey string
+			for attempt := range 3 {
 				body := `{"provider":"` + name + `","code":"test-code","codeVerifier":"test-verifier","redirectURL":"https://example.com/oauth2/callback"}`
 				req := httptest.NewRequest(http.MethodPost, "/api/collections/users/auth-with-oauth2", strings.NewReader(body))
 				req.Header.Set("Content-Type", "application/json")
@@ -76,6 +78,16 @@ func TestOAuthProviderSignIn(t *testing.T) {
 				require.NoError(t, err)
 				require.Len(t, links, 1)
 				require.Equal(t, name, links[0].Provider())
+				if attempt == 1 {
+					require.NoError(t, app.Delete(links[0]))
+					user.SetVerified(false)
+					user.SetPassword("temporary-password")
+					require.NoError(t, app.Save(user))
+					previousKey = user.TokenKey()
+				} else if attempt == 2 {
+					require.False(t, user.ValidatePassword("temporary-password"))
+					require.NotEqual(t, previousKey, user.TokenKey())
+				}
 			}
 		})
 	}

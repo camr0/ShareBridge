@@ -89,10 +89,7 @@ func main() {
 		accountGroup := router.Group("/api/account")
 		accountGroup.Bind(apis.RequireAuth())
 		accountGroup.GET("", handler.GetAccount(app))
-		accountGroup.GET("/sign-in-methods", handler.GetSignInMethods(app))
-		accountGroup.POST("/sign-in-methods/password", handler.SetSignInMethodPassword(app))
-		accountGroup.DELETE("/sign-in-methods/password", handler.DeleteSignInMethodPassword(app))
-		accountGroup.DELETE("/sign-in-methods/{provider}", handler.DeleteSignInMethodOAuth2(app))
+		handler.BindSignInMethods(accountGroup)
 
 		quotaHandler := handler.GetAccountQuota(app)
 		router.GET("/api/account/quota", wrapHTTP(apiKeyAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

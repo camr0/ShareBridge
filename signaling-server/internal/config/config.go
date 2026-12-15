@@ -79,12 +79,7 @@ func getEnvBool(key string, def bool) bool {
 	if v == "" {
 		return def
 	}
-	switch v {
-	case "false", "0":
-		return false
-	default:
-		return true
-	}
+	return v != "false" && v != "0"
 }
 
 func getEnvDuration(key string, def time.Duration) time.Duration {
@@ -100,14 +95,4 @@ func getEnvDuration(key string, def time.Duration) time.Duration {
 // HasSMTP returns true if SMTP is configured.
 func (c *Config) HasSMTP() bool {
 	return c.SMTPHost != ""
-}
-
-// GoogleConfigured returns true if both Google OAuth credentials are set.
-func (c *Config) GoogleConfigured() bool {
-	return c.GoogleClientID != "" && c.GoogleClientSecret != ""
-}
-
-// GitHubConfigured returns true if both GitHub OAuth credentials are set.
-func (c *Config) GitHubConfigured() bool {
-	return c.GitHubClientID != "" && c.GitHubClientSecret != ""
 }

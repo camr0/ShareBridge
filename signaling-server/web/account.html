@@ -320,47 +320,30 @@
   </div>
 
   <div id="password-modal" class="modal-overlay">
-    <div class="modal">
+    <form class="modal" id="password-form">
       <div id="password-modal-title" class="modal-title">Change password</div>
       <div class="modal-body">
+        <p id="password-remove-hint" hidden>Enter your current password to remove password sign-in from this account.</p>
         <div id="password-current-field" class="modal-field">
           <label for="password-current">Current password</label>
           <input type="password" id="password-current" autocomplete="current-password" placeholder="Enter current password">
         </div>
-        <div class="modal-field">
+        <div class="modal-field new-password-field">
           <label for="password-new">New password</label>
           <input type="password" id="password-new" autocomplete="new-password" placeholder="At least 8 characters">
           <div class="field-hint">Use at least 8 characters.</div>
         </div>
-        <div class="modal-field">
+        <div class="modal-field new-password-field">
           <label for="password-confirm">Confirm new password</label>
           <input type="password" id="password-confirm" autocomplete="new-password" placeholder="Repeat new password">
         </div>
         <div id="password-modal-error" class="error-message hidden"></div>
       </div>
       <div class="modal-footer">
-        <button class="secondary" id="password-cancel-btn">Cancel</button>
+        <button type="button" class="secondary" id="password-cancel-btn">Cancel</button>
         <button id="password-submit-btn">Update password</button>
       </div>
-    </div>
-  </div>
-
-  <div id="remove-password-modal" class="modal-overlay">
-    <div class="modal">
-      <div class="modal-title">Remove password</div>
-      <div class="modal-body">
-        <p>Enter your current password to remove password sign-in from this account.</p>
-        <div class="modal-field">
-          <label for="remove-password-current">Current password</label>
-          <input type="password" id="remove-password-current" autocomplete="current-password" placeholder="Enter current password">
-        </div>
-        <div id="remove-password-error" class="error-message hidden"></div>
-      </div>
-      <div class="modal-footer">
-        <button class="secondary" id="remove-password-cancel-btn">Cancel</button>
-        <button class="danger" id="remove-password-confirm-btn">Remove password</button>
-      </div>
-    </div>
+    </form>
   </div>
 
   <script>
