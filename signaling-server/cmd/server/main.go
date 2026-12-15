@@ -138,15 +138,16 @@ func main() {
 	}
 }
 
-// bindPasswordSetHooks keeps users.password_set in sync with the stored password
-// hash on every create/update. Both hooks run pre-save, before validation.
+// bindPasswordSetHooks keeps users.password_set and the persisted user
+// credentials authoritative on every create/update. Both hooks run pre-save,
+// before validation and before PocketBase's own save execution.
 func bindPasswordSetHooks(app core.App) {
 	app.OnRecordCreate("users").BindFunc(func(e *core.RecordEvent) error {
 		syncPasswordSetOnCreate(e.Record)
 		return e.Next()
 	})
 	app.OnRecordUpdate("users").BindFunc(func(e *core.RecordEvent) error {
-		if err := syncPasswordSetOnUpdate(e.App, e.Record); err != nil {
+		if err := syncUserCredentialsOnUpdate(e.App, e.Record); err != nil {
 			return err
 		}
 		return e.Next()
@@ -161,38 +162,78 @@ func syncPasswordSetOnCreate(record *core.Record) {
 	record.Set("password_set", ok && pv.Plain != "")
 }
 
-// syncPasswordSetOnUpdate keeps password_set authoritative. The flag is derived
-// only from a real password change made by this record instance; a save that
-// only carries a stale or tampered password_set value has it replaced with the
-// persisted one. The flag is true only when a real plaintext password was
-// supplied; random-password replacements (SetRandomPassword or OAuth2's
-// replacement of an unverified account's password) set it false.
-func syncPasswordSetOnUpdate(app core.App, record *core.Record) error {
+// syncUserCredentialsOnUpdate keeps password_set authoritative and protects the
+// persisted credentials from stale full saves.
+//
+// password_set is derived only from a real password change made by this record
+// instance; a save carrying a stale or tampered password_set value has it
+// replaced with the persisted one. The flag is true only when a real plaintext
+// password was supplied; random-password replacements (SetRandomPassword or
+// OAuth2's replacement of an unverified account's password) set it false.
+//
+// Credentials are protected because PocketBase's OAuth2 flow (and similar
+// flows) can load a user record, perform provider network calls, then save the
+// whole record. If the password hash or token key of such a stale snapshot
+// differs from the persisted row, while this record instance never
+// intentionally changed it (no plaintext password and unchanged hash/tokenKey
+// relative to its own Original()), the persisted values are restored before the
+// save instead of clobbering a concurrent credential change.
+func syncUserCredentialsOnUpdate(app core.App, record *core.Record) error {
 	storedRecord, err := app.FindRecordById("users", record.Id)
 	if err != nil {
 		return fmt.Errorf("load stored user %s: %w", record.Id, err)
 	}
 
 	storedFlag := storedRecord.GetBool("password_set")
-	current, ok := record.GetRaw(core.FieldNamePassword).(*core.PasswordFieldValue)
-	if !ok {
-		record.Set("password_set", storedFlag)
-		return nil
+	stored, _ := storedRecord.GetRaw(core.FieldNamePassword).(*core.PasswordFieldValue)
+	storedHash := ""
+	if stored != nil {
+		storedHash = stored.Hash
+	}
+
+	current, _ := record.GetRaw(core.FieldNamePassword).(*core.PasswordFieldValue)
+	currentPlain := ""
+	currentHash := ""
+	if current != nil {
+		currentPlain = current.Plain
+		currentHash = current.Hash
 	}
 
 	// Compare against this record's own loaded state so a stale copy that never
-	// changed its password cannot be mistaken for an intentional removal, and
+	// changed its password cannot be mistaken for an intentional change, and
 	// against the persisted row so repeated saves of one instance stay stable.
 	original, _ := record.Original().GetRaw(core.FieldNamePassword).(*core.PasswordFieldValue)
-	stored, _ := storedRecord.GetRaw(core.FieldNamePassword).(*core.PasswordFieldValue)
-	passwordChanged := current.Plain != "" ||
-		(original != nil && current.Hash != original.Hash && (stored == nil || current.Hash != stored.Hash))
+	originalHash := ""
+	if original != nil {
+		originalHash = original.Hash
+	}
 
+	intentionalHashChange := currentPlain != "" || currentHash != originalHash
+	if !intentionalHashChange && storedHash != "" && currentHash != storedHash {
+		// The record was loaded before a concurrent credential change. Restore
+		// the persisted hash with an empty Plain so PocketBase does not treat
+		// this save as a password change (which would rotate the token key).
+		record.SetRaw(core.FieldNamePassword, &core.PasswordFieldValue{Hash: storedHash})
+		currentHash = storedHash
+	}
+
+	passwordChanged := currentPlain != "" ||
+		(original != nil && currentHash != originalHash && currentHash != storedHash)
 	if !passwordChanged {
 		record.Set("password_set", storedFlag)
-		return nil
+	} else {
+		record.Set("password_set", currentPlain != "")
 	}
-	record.Set("password_set", current.Plain != "")
+
+	// Same protection for the token key: restore the persisted one unless this
+	// record instance intentionally changed it.
+	originalTokenKey := record.Original().GetString(core.FieldNameTokenKey)
+	currentTokenKey := record.TokenKey()
+	storedTokenKey := storedRecord.TokenKey()
+	if currentTokenKey == originalTokenKey && storedTokenKey != "" && currentTokenKey != storedTokenKey {
+		record.SetTokenKey(storedTokenKey)
+	}
+
 	return nil
 }
 

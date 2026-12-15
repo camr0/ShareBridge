@@ -52,6 +52,14 @@ function dispatchSoon(win, data, origin = ORIGIN) {
   setTimeout(() => win.dispatchMessage(data, origin), 0)
 }
 
+function validCallbackWindow() {
+  return createFakeWindow({
+    onOpen: ({ win: w }) => {
+      dispatchSoon(w, { type: 'sharebridge:oauth2', code: 'auth-code', state: 'state-123', error: '' })
+    },
+  })
+}
+
 function authMethodsWithGoogle() {
   return {
     password: { enabled: true, identityFields: ['email'] },
@@ -573,5 +581,147 @@ test('signInWithOAuth closes the popup when the auth-methods payload is malforme
   )
   assert.equal(win.popup.closed, true)
   assert.equal(win.popup.closeCalls, 1)
+  assert.equal(win.listeners.size, 0)
+})
+
+test('signInWithOAuth resolves when the popup closes before a queued callback message is delivered', async () => {
+  const fetchImpl = async (url) => {
+    if (url === '/api/collections/users/auth-methods') return jsonResponse(authMethodsWithGoogle())
+    return jsonResponse({ token: 'jwt', record: { id: 'user-1' } })
+  }
+  const win = createFakeWindow({
+    onOpen: ({ win: w }) => {
+      // The callback page posts its message and then closes. The popup-close
+      // poll fires in that race window, before the queued message is delivered
+      // to the opener. The opener must still accept the message and resolve.
+      setTimeout(() => {
+        w.popup.closed = true
+      }, 0)
+      setTimeout(() => {
+        w.dispatchMessage({
+          type: 'sharebridge:oauth2',
+          code: 'auth-code',
+          state: 'state-123',
+          error: '',
+        })
+      }, 520)
+    },
+  })
+
+  const result = await signInWithOAuth({
+    provider: 'google',
+    fetchImpl,
+    windowRef: win,
+    locationRef: { origin: ORIGIN },
+    timeoutMs: 5000,
+  })
+
+  assert.equal(result.token, 'jwt')
+  assert.equal(result.record.id, 'user-1')
+  assert.equal(win.popup.closeCalls, 1)
+  assert.equal(win.listeners.size, 0)
+})
+
+test('signInWithOAuth still rejects when the popup closes before any callback message', async () => {
+  const fetchImpl = async (url) => {
+    if (url === '/api/collections/users/auth-methods') return jsonResponse(authMethodsWithGoogle())
+    return jsonResponse({ token: 'jwt', record: { id: 'user-1' } })
+  }
+  const win = createFakeWindow({
+    onOpen: ({ popup }) => {
+      popup.closed = true
+    },
+  })
+  const started = Date.now()
+  await assert.rejects(
+    signInWithOAuth({
+      provider: 'google',
+      fetchImpl,
+      windowRef: win,
+      locationRef: { origin: ORIGIN },
+      timeoutMs: 5000,
+    }),
+    /The sign-in window was closed before completing sign-in\./,
+  )
+  assert.ok(Date.now() - started < 2000, 'should reject on the popup-close poll, not the timeout')
+  assert.equal(win.listeners.size, 0)
+})
+
+for (const [label, state] of [
+  ['missing', undefined],
+  ['empty', ''],
+  ['blank', '   '],
+  ['non-string', 123],
+  ['null', null],
+]) {
+  test(`signInWithOAuth rejects a provider with a ${label} state and closes the popup`, async () => {
+    const fetchImpl = async () => {
+      const methods = authMethodsWithGoogle()
+      if (state === undefined) {
+        delete methods.oauth2.providers[0].state
+      } else {
+        methods.oauth2.providers[0].state = state
+      }
+      return jsonResponse(methods)
+    }
+    const win = createFakeWindow()
+    await assert.rejects(
+      signInWithOAuth({
+        provider: 'google',
+        fetchImpl,
+        windowRef: win,
+        locationRef: { origin: ORIGIN },
+      }),
+      /invalid request state/,
+    )
+    assert.equal(win.popup.closed, true)
+    assert.equal(win.popup.closeCalls, 1)
+    assert.equal(win.popup.location.href, 'about:blank')
+    assert.equal(win.listeners.size, 0)
+  })
+}
+
+for (const [label, payload, pattern] of [
+  ['an empty object', {}, /did not return a session token/],
+  ['a missing token', { record: { id: 'user-1' } }, /did not return a session token/],
+  ['an empty token', { token: '', record: { id: 'user-1' } }, /did not return a session token/],
+  ['a non-string token', { token: 42, record: { id: 'user-1' } }, /did not return a session token/],
+  ['a missing record', { token: 'jwt' }, /did not return an account record/],
+  ['a non-object record', { token: 'jwt', record: 'user-1' }, /did not return an account record/],
+  ['a missing record id', { token: 'jwt', record: {} }, /did not return an account record/],
+  ['an empty record id', { token: 'jwt', record: { id: '' } }, /did not return an account record/],
+]) {
+  test(`signInWithOAuth rejects an auth response with ${label}`, async () => {
+    const fetchImpl = async (url) => {
+      if (url === '/api/collections/users/auth-methods') return jsonResponse(authMethodsWithGoogle())
+      return jsonResponse(payload)
+    }
+    const win = validCallbackWindow()
+    await assert.rejects(
+      signInWithOAuth({
+        provider: 'google',
+        fetchImpl,
+        windowRef: win,
+        locationRef: { origin: ORIGIN },
+      }),
+      pattern,
+    )
+    assert.equal(win.listeners.size, 0)
+  })
+}
+
+test('signInWithOAuth returns credentials for a valid auth response', async () => {
+  const fetchImpl = async (url) => {
+    if (url === '/api/collections/users/auth-methods') return jsonResponse(authMethodsWithGoogle())
+    return jsonResponse({ token: 'jwt', record: { id: 'user-1', email: 'a@example.com' } })
+  }
+  const win = validCallbackWindow()
+  const result = await signInWithOAuth({
+    provider: 'google',
+    fetchImpl,
+    windowRef: win,
+    locationRef: { origin: ORIGIN },
+  })
+  assert.deepEqual(result, { token: 'jwt', record: { id: 'user-1', email: 'a@example.com' } })
   assert.equal(win.listeners.size, 0)
 })

@@ -300,9 +300,52 @@ func TestPasswordSetHooks(t *testing.T) {
 		require.InDelta(t, 1.25, again.GetFloat("current_period_usage_gb"), 0.0001)
 	})
 
-	t.Run("stale full save does not clear password_set after concurrent password change", func(t *testing.T) {
+	t.Run("stale full save does not clobber concurrent password change", func(t *testing.T) {
 		user := core.NewRecord(usersCol)
 		user.SetEmail("hook-stale-full@example.com")
+		user.SetPassword("testpassword123")
+		require.NoError(t, app.Save(user))
+
+		initialToken, err := user.NewAuthToken()
+		require.NoError(t, err)
+
+		copyA, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		copyB, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+
+		// A performs a real password change, which rotates the token key.
+		copyA.SetPassword("newpassword456")
+		require.NoError(t, app.Save(copyA))
+		tokenKeyAfterA := copyA.TokenKey()
+		tokenAfterA, err := copyA.NewAuthToken()
+		require.NoError(t, err)
+
+		// B is a stale snapshot: it changes only an unrelated field and saves
+		// the whole record (no IgnoreUnchangedFields), like PocketBase's OAuth2
+		// flow does after its provider network calls.
+		copyB.Set("current_period_usage_gb", 2.0)
+		require.NoError(t, app.Save(copyB))
+
+		again, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		require.True(t, again.ValidatePassword("newpassword456"))
+		require.False(t, again.ValidatePassword("testpassword123"))
+		require.Equal(t, tokenKeyAfterA, again.GetString("tokenKey"))
+		require.True(t, again.GetBool("password_set"))
+		require.InDelta(t, 2.0, again.GetFloat("current_period_usage_gb"), 0.0001)
+
+		// A's fresh token still authenticates; the pre-change one does not.
+		authRecord, err := app.FindAuthRecordByToken(tokenAfterA, core.TokenTypeAuth)
+		require.NoError(t, err)
+		require.Equal(t, user.Id, authRecord.Id)
+		_, err = app.FindAuthRecordByToken(initialToken, core.TokenTypeAuth)
+		require.Error(t, err)
+	})
+
+	t.Run("stale full save does not clobber concurrent password removal", func(t *testing.T) {
+		user := core.NewRecord(usersCol)
+		user.SetEmail("hook-stale-remove@example.com")
 		user.SetPassword("testpassword123")
 		require.NoError(t, app.Save(user))
 
@@ -311,15 +354,28 @@ func TestPasswordSetHooks(t *testing.T) {
 		copyB, err := app.FindRecordById("users", user.Id)
 		require.NoError(t, err)
 
-		copyA.SetPassword("newpassword456")
+		// A removes the password the way the account endpoint does.
+		copyA.SetRandomPassword()
+		copyA.Set("password_set", false)
 		require.NoError(t, app.Save(copyA))
+		tokenKeyAfterA := copyA.TokenKey()
+		tokenAfterA, err := copyA.NewAuthToken()
+		require.NoError(t, err)
 
-		copyB.Set("current_period_usage_gb", 2.0)
+		// B is a stale snapshot loaded before the removal.
+		copyB.SetVerified(true)
 		require.NoError(t, app.Save(copyB))
 
 		again, err := app.FindRecordById("users", user.Id)
 		require.NoError(t, err)
-		require.True(t, again.GetBool("password_set"))
+		require.False(t, again.ValidatePassword("testpassword123"))
+		require.Equal(t, tokenKeyAfterA, again.GetString("tokenKey"))
+		require.False(t, again.GetBool("password_set"))
+		require.True(t, again.Verified())
+
+		authRecord, err := app.FindAuthRecordByToken(tokenAfterA, core.TokenTypeAuth)
+		require.NoError(t, err)
+		require.Equal(t, user.Id, authRecord.Id)
 	})
 }
 

@@ -54,7 +54,11 @@
         } catch (e) {}
         if (delivered) {
           status.textContent = 'Sign-in complete. You can close this window.';
-          window.close();
+          // The opener closes this window once it has accepted the message;
+          // this delayed fallback only cleans up if the opener is gone or
+          // never receives the message. Closing immediately would race the
+          // queued postMessage against the opener's popup-close poll.
+          setTimeout(function () { window.close(); }, 1500);
           return;
         }
       }

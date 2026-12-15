@@ -1,5 +1,9 @@
 const OAUTH_MESSAGE_TYPE = 'sharebridge:oauth2'
 const OAUTH_CALLBACK_PATH = '/oauth2/callback'
+// How long the opener tolerates a closed popup before failing, so a callback
+// message that was posted just before the popup closed can still be delivered
+// and accepted.
+const POPUP_CLOSE_GRACE_MS = 250
 
 // PocketBase's auth-methods response returns each provider's authURL already
 // containing state and PKCE params, ending with "&redirect_uri=".
@@ -88,6 +92,7 @@ export async function signInWithOAuth({
   let abortReason = null
   let timeoutTimer = null
   let closePoll = null
+  let closeGraceTimer = null
   let onMessage = null
   let rejectInterrupted = null
   let resolveCallback = null
@@ -109,9 +114,11 @@ export async function signInWithOAuth({
   const cleanup = () => {
     if (timeoutTimer !== null) clearTimeout(timeoutTimer)
     if (closePoll !== null) clearInterval(closePoll)
+    if (closeGraceTimer !== null) clearTimeout(closeGraceTimer)
     if (onMessage) win.removeEventListener('message', onMessage)
     timeoutTimer = null
     closePoll = null
+    closeGraceTimer = null
     onMessage = null
   }
 
@@ -132,7 +139,7 @@ export async function signInWithOAuth({
     const data = event.data
     if (!data || data.type !== OAUTH_MESSAGE_TYPE) return
     if (!callbackReady) return
-    if (callbackExpectedState && data.state !== callbackExpectedState) {
+    if (data.state !== callbackExpectedState) {
       rejectCallback(new Error('The sign-in response did not match this request. Please try again.'))
       return
     }
@@ -141,6 +148,14 @@ export async function signInWithOAuth({
       clearInterval(closePoll)
       closePoll = null
     }
+    if (closeGraceTimer !== null) {
+      clearTimeout(closeGraceTimer)
+      closeGraceTimer = null
+    }
+    // The opener closes the popup once it has accepted and validated the
+    // callback message. The callback page only self-closes after a delay, so
+    // the popup-close poll can never beat a queued message to the punch.
+    closePopup(popup)
     resolveCallback(data)
   }
   win.addEventListener('message', onMessage)
@@ -151,7 +166,17 @@ export async function signInWithOAuth({
 
   closePoll = setInterval(() => {
     if (!popup.closed) return
-    abortFlow(new Error('The sign-in window was closed before completing sign-in.'))
+    if (closePoll !== null) {
+      clearInterval(closePoll)
+      closePoll = null
+    }
+    if (closeGraceTimer !== null) return
+    // The popup closed, but its callback message may already be queued in the
+    // opener's event loop. Wait a short grace period for it before failing.
+    closeGraceTimer = setTimeout(() => {
+      closeGraceTimer = null
+      abortFlow(new Error('The sign-in window was closed before completing sign-in.'))
+    }, POPUP_CLOSE_GRACE_MS)
   }, 400)
 
   const raceInterrupt = (promise) => Promise.race([promise, interrupted])
@@ -200,6 +225,26 @@ export async function signInWithOAuth({
     } catch (error) {
       throw abortFlow(error)
     }
+    // The provider state is what ties the callback to this request; without a
+    // usable state value state matching would be silently skipped.
+    if (typeof providerInfo.state !== 'string' || !providerInfo.state.trim()) {
+      throw abortFlow(
+        new Error(
+          'Unable to start sign-in: the sign-in provider returned an invalid request state. Please try again.',
+        ),
+      )
+    }
+    if (
+      providerInfo.codeVerifier !== undefined &&
+      providerInfo.codeVerifier !== null &&
+      typeof providerInfo.codeVerifier !== 'string'
+    ) {
+      throw abortFlow(
+        new Error(
+          'Unable to start sign-in: the sign-in provider returned an invalid PKCE verifier. Please try again.',
+        ),
+      )
+    }
     try {
       if (popup.location && typeof popup.location === 'object') {
         popup.location.href = authorizeURL
@@ -210,7 +255,7 @@ export async function signInWithOAuth({
       throw abortFlow(new Error('Unable to open the sign-in window. Please try again.'))
     }
 
-    callbackExpectedState = typeof providerInfo.state === 'string' ? providerInfo.state : ''
+    callbackExpectedState = providerInfo.state
     callbackReady = true
 
     let callbackPayload
@@ -275,6 +320,22 @@ export async function signInWithOAuth({
     if (jsonFailed) {
       throw abortFlow(
         new Error('Unable to complete sign-in. Check your connection and try again.'),
+      )
+    }
+    if (typeof data.token !== 'string' || !data.token) {
+      throw abortFlow(
+        new Error('Sign-in failed: the server did not return a session token. Please try again.'),
+      )
+    }
+    if (
+      !data.record ||
+      typeof data.record !== 'object' ||
+      Array.isArray(data.record) ||
+      typeof data.record.id !== 'string' ||
+      !data.record.id
+    ) {
+      throw abortFlow(
+        new Error('Sign-in failed: the server did not return an account record. Please try again.'),
       )
     }
 
