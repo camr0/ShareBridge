@@ -84,3 +84,58 @@ func TestLoad_DefaultsNoLongerExposeTurnOrPrometheusConfig(t *testing.T) {
 	// from the struct definition (otherwise we'd get compile errors when
 	// trying to remove them from the code that uses them)
 }
+
+func TestLoadAuthSignInConfig(t *testing.T) {
+	t.Run("defaults", func(t *testing.T) {
+		t.Setenv("AUTH_PASSWORD_ENABLED", "")
+		t.Setenv("GOOGLE_CLIENT_ID", "")
+		t.Setenv("GOOGLE_CLIENT_SECRET", "")
+		t.Setenv("GITHUB_CLIENT_ID", "")
+		t.Setenv("GITHUB_CLIENT_SECRET", "")
+
+		cfg := Load()
+		if !cfg.AuthPasswordEnabled {
+			t.Error("AuthPasswordEnabled should default to true")
+		}
+		if cfg.GoogleConfigured() {
+			t.Error("GoogleConfigured should default to false")
+		}
+		if cfg.GitHubConfigured() {
+			t.Error("GitHubConfigured should default to false")
+		}
+	})
+
+	t.Run("only false or zero disables password auth", func(t *testing.T) {
+		for _, value := range []string{"false", "FALSE", "0"} {
+			t.Setenv("AUTH_PASSWORD_ENABLED", value)
+			if Load().AuthPasswordEnabled {
+				t.Errorf("AUTH_PASSWORD_ENABLED=%q should disable password auth", value)
+			}
+		}
+		for _, value := range []string{"true", "1", "yes", "anything"} {
+			t.Setenv("AUTH_PASSWORD_ENABLED", value)
+			if !Load().AuthPasswordEnabled {
+				t.Errorf("AUTH_PASSWORD_ENABLED=%q should keep password auth enabled", value)
+			}
+		}
+	})
+
+	t.Run("providers require both id and secret", func(t *testing.T) {
+		t.Setenv("GOOGLE_CLIENT_ID", "gid")
+		t.Setenv("GOOGLE_CLIENT_SECRET", "")
+		t.Setenv("GITHUB_CLIENT_ID", "")
+		t.Setenv("GITHUB_CLIENT_SECRET", "gsecret")
+
+		cfg := Load()
+		if cfg.GoogleConfigured() || cfg.GitHubConfigured() {
+			t.Error("partially configured providers should not be considered configured")
+		}
+
+		t.Setenv("GOOGLE_CLIENT_SECRET", "gsecret")
+		t.Setenv("GITHUB_CLIENT_ID", "gid")
+		cfg = Load()
+		if !cfg.GoogleConfigured() || !cfg.GitHubConfigured() {
+			t.Error("fully configured providers should be considered configured")
+		}
+	})
+}
