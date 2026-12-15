@@ -1,10 +1,7 @@
 {{define "share-form"}}
 <dialog>
     <article>
-        <header>
-            <h3>Create New Share</h3>
-        </header>
-
+        <header><h3>Create New Share</h3></header>
         <form hx-post="/api/shares" hx-target="#shares-list" hx-swap="beforeend"
               hx-on::after-request="if(event.detail.successful && event.target === this) this.closest('dialog').close()">
             <label for="share-url">
@@ -25,13 +22,11 @@
 
             <label for="password">
                 Password <small>(optional)</small>
-                <input type="password" id="password" name="password"
-                    placeholder="Leave empty if share has no password">
+                <input type="password" id="password" name="password" placeholder="Leave empty if share has no password">
             </label>
 
             <fieldset>
                 <legend>Connection Mode</legend>
-
                 <div class="mode-option{{if .DefaultRelayOnly}} selected{{end}}" id="relay-option">
                     <div class="mode-option-header">
                         <input type="radio" id="mode-relay" name="relay_only" value="true" aria-labelledby="mode-relay-title"{{if .DefaultRelayOnly}} checked{{end}}>
@@ -40,12 +35,7 @@
                             <div class="mode-option-desc">End-to-end encrypted, hides your IP, and provides consistent performance.</div>
                         </div>
                     </div>
-                    <div id="quota-container"
-                         hx-get="/api/quota-inline"
-                         hx-trigger="load"
-                         hx-target="this"
-                         hx-swap="innerHTML">
-                    </div>
+                    <div id="quota-container" hx-get="/api/quota-inline" hx-trigger="load" hx-target="this" hx-swap="innerHTML"></div>
                 </div>
 
                 <div class="mode-option{{if not .DefaultRelayOnly}} selected{{end}}" id="direct-option">
@@ -80,8 +70,7 @@
                 </div>
                 <label for="max-downloads">
                     Max Downloads
-                    <input type="number" id="max-downloads" name="max_downloads"
-                        value="10" min="0">
+                    <input type="number" id="max-downloads" name="max_downloads" value="10" min="0">
                     <small>Limit downloads to prevent link abuse. 0 = unlimited.</small>
                 </label>
             </div>
@@ -89,8 +78,7 @@
             <footer>
                 <div class="grid">
                     <button type="submit" class="primary">Create Share</button>
-                    <button type="button" class="secondary outline"
-                        onclick="this.closest('dialog').close()">Cancel</button>
+                    <button type="button" class="secondary outline" onclick="this.closest('dialog').close()">Cancel</button>
                 </div>
             </footer>
         </form>
@@ -102,36 +90,24 @@
         var dlg = document.currentScript.closest('#modal-container').querySelector('dialog');
         dlg.showModal();
 
-        var directOption = dlg.querySelector('#direct-option');
-        var relayOption  = dlg.querySelector('#relay-option');
-        var modeDirect   = dlg.querySelector('#mode-direct');
-        var modeRelay    = dlg.querySelector('#mode-relay');
-
+        var pairs = [
+            [dlg.querySelector('#direct-option'), dlg.querySelector('#mode-direct'), true],
+            [dlg.querySelector('#relay-option'),  dlg.querySelector('#mode-relay'),  false]
+        ];
         function setMode(direct) {
-            directOption.classList.toggle('selected', direct);
-            relayOption.classList.toggle('selected', !direct);
+            pairs[0][0].classList.toggle('selected', direct);
+            pairs[1][0].classList.toggle('selected', !direct);
         }
-
-        directOption.addEventListener('click', function(e) {
-            if (e.target.tagName !== 'INPUT') { modeDirect.checked = true; }
-            setMode(true);
+        pairs.forEach(function(p) {
+            p[0].addEventListener('click', function(e) { if (e.target.tagName !== 'INPUT') p[1].checked = true; setMode(p[2]); });
+            p[1].addEventListener('change', function() { setMode(p[2]); });
         });
-        relayOption.addEventListener('click', function(e) {
-            if (e.target.tagName !== 'INPUT') { modeRelay.checked = true; }
-            setMode(false);
-        });
-        modeDirect.addEventListener('change', function() { setMode(true); });
-        modeRelay.addEventListener('change',  function() { setMode(false); });
 
-        var expirySelect = dlg.querySelector('#expiry');
-        var expiryHint   = dlg.querySelector('#expiry-hint');
-
+        var expirySelect = dlg.querySelector('#expiry'), expiryHint = dlg.querySelector('#expiry-hint');
         function updateExpiryHint() {
-            var hours = parseInt(expirySelect.value, 10);
-            var expires = new Date(Date.now() + hours * 3600 * 1000);
+            var expires = new Date(Date.now() + parseInt(expirySelect.value, 10) * 3600000);
             expiryHint.textContent = 'Expires ' + expires.toLocaleDateString(undefined, {month: 'short', day: 'numeric', year: 'numeric'}) + ' at ' + expires.toLocaleTimeString(undefined, {hour: 'numeric', minute: '2-digit'});
         }
-
         expirySelect.addEventListener('change', updateExpiryHint);
         updateExpiryHint();
     })();

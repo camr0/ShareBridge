@@ -1,3 +1,4 @@
+{{define "env-note"}}{{if .Var}}<small id="{{.ID}}" class="env-managed-note">Managed by environment variable <code>{{.Var}}</code>. Remove it to edit this in the UI.</small>{{end}}{{end}}
 {{define "content"}}
 <article>
     <header>
@@ -15,30 +16,19 @@
                     Server URL
                     <input type="url" id="signaling-url" name="signaling_url"
                         placeholder="wss://share.example.com" value="{{.Config.SignalingURL}}" required
-                        {{if .EnvManaged.SignalingURL}}disabled aria-describedby="signaling-url-managed"{{end}}>
-                    {{if .EnvManaged.SignalingURL}}
-                    <small id="signaling-url-managed" class="env-managed-note">
-                        Managed by environment variable <code>{{.EnvManaged.SignalingURL}}</code>. Remove it to edit this in the UI.
-                    </small>
-                    {{end}}
+                        {{if .EnvManaged.SignalingURL.Var}}disabled aria-describedby="{{.EnvManaged.SignalingURL.ID}}"{{end}}>
+                    {{template "env-note" .EnvManaged.SignalingURL}}
                 </label>
                 <label for="api-key">
                     API Key
                     <div class="api-key-row">
                         <input type="password" id="api-key" name="api_key"
                             placeholder="ocs_..." value="{{.Config.APIKey}}"
-                            {{if .EnvManaged.APIKey}}disabled aria-describedby="api-key-managed"{{end}}>
-                        <button type="button"
-                            {{if .EnvManaged.APIKey}}disabled{{end}}
-                            onclick="var inp=document.getElementById('api-key'); inp.type=inp.type==='password'?'text':'password'; this.textContent=inp.type==='password'?'Show':'Hide'">
-                            Show
-                        </button>
+                            {{if .EnvManaged.APIKey.Var}}disabled aria-describedby="{{.EnvManaged.APIKey.ID}}"{{end}}>
+                        <button type="button" {{if .EnvManaged.APIKey.Var}}disabled{{end}}
+                            onclick="var inp=document.getElementById('api-key'); inp.type=inp.type==='password'?'text':'password'; this.textContent=inp.type==='password'?'Show':'Hide'">Show</button>
                     </div>
-                    {{if .EnvManaged.APIKey}}
-                    <small id="api-key-managed" class="env-managed-note">
-                        Managed by environment variable <code>{{.EnvManaged.APIKey}}</code>. Remove it to edit this in the UI.
-                    </small>
-                    {{end}}
+                    {{template "env-note" .EnvManaged.APIKey}}
                     <small>Key shown once on creation — enter from your OpenCloud instance</small>
                 </label>
             </div>
@@ -50,12 +40,8 @@
                 Allowed Host
                 <input type="text" id="allowed-host" name="allowed_host"
                     placeholder="opencloud.example.com" value="{{.Config.AllowedHost}}"
-                    {{if .EnvManaged.AllowedHost}}disabled aria-describedby="allowed-host-managed"{{end}}>
-                {{if .EnvManaged.AllowedHost}}
-                <small id="allowed-host-managed" class="env-managed-note">
-                    Managed by environment variable <code>{{.EnvManaged.AllowedHost}}</code>. Remove it to edit this in the UI.
-                </small>
-                {{end}}
+                    {{if .EnvManaged.AllowedHost.Var}}disabled aria-describedby="{{.EnvManaged.AllowedHost.ID}}"{{end}}>
+                {{template "env-note" .EnvManaged.AllowedHost}}
                 <small>Hostname of your OpenCloud instance (used for CORS)</small>
             </label>
         </fieldset>
@@ -66,12 +52,8 @@
                 Allowed Host
                 <input type="text" id="nc-allowed-host" name="nc_allowed_host"
                     placeholder="nextcloud.example.com" value="{{.Config.NCAllowedHost}}"
-                    {{if .EnvManaged.NCAllowedHost}}disabled aria-describedby="nc-allowed-host-managed"{{end}}>
-                {{if .EnvManaged.NCAllowedHost}}
-                <small id="nc-allowed-host-managed" class="env-managed-note">
-                    Managed by environment variable <code>{{.EnvManaged.NCAllowedHost}}</code>. Remove it to edit this in the UI.
-                </small>
-                {{end}}
+                    {{if .EnvManaged.NCAllowedHost.Var}}disabled aria-describedby="{{.EnvManaged.NCAllowedHost.ID}}"{{end}}>
+                {{template "env-note" .EnvManaged.NCAllowedHost}}
                 <small>Hostname of your Nextcloud instance (used for CORS)</small>
             </label>
         </fieldset>
@@ -136,18 +118,13 @@
     </header>
     <table>
         <tbody>
-            <tr>
-                <th>Agent URL</th>
-                <td><code>http://localhost:{{.Config.UIPort}}</code></td>
-            </tr>
+            <tr><th>Agent URL</th><td><code>http://localhost:{{.Config.UIPort}}</code></td></tr>
             <tr>
                 <th>API Key</th>
                 <td>
                     <span id="ext-api-key">{{.Config.AgentAPIKey}}</span>
                     <button type="button"
-                        onclick="navigator.clipboard.writeText(document.getElementById('ext-api-key').textContent).then(() => { this.textContent='Copied!'; setTimeout(() => this.textContent='Copy', 2000); })">
-                        Copy
-                    </button>
+                        onclick="navigator.clipboard.writeText(document.getElementById('ext-api-key').textContent).then(() => { this.textContent='Copied!'; setTimeout(() => this.textContent='Copy', 2000); })">Copy</button>
                 </td>
             </tr>
         </tbody>

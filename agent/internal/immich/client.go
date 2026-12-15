@@ -71,8 +71,7 @@ type Asset struct {
 	ExifInfo         *ExifInfo     `json:"exifInfo"`
 }
 
-// assetDuration accepts both Immich's legacy timestamp strings and its current
-// integer millisecond representation.
+// assetDuration accepts both Immich's legacy timestamp strings and integer milliseconds.
 type assetDuration struct {
 	legacy       string
 	milliseconds *float64
@@ -101,29 +100,26 @@ func (d *assetDuration) UnmarshalJSON(data []byte) error {
 		*d = assetDuration{legacy: legacy}
 		return nil
 	}
-
-	var milliseconds float64
-	if err := json.Unmarshal(data, &milliseconds); err != nil {
+	var ms float64
+	if err := json.Unmarshal(data, &ms); err != nil {
 		return fmt.Errorf("duration must be a string, number, or null: %w", err)
 	}
-	if milliseconds < 0 || math.IsInf(milliseconds, 0) || math.IsNaN(milliseconds) || math.Trunc(milliseconds) != milliseconds {
+	if ms < 0 || math.IsInf(ms, 0) || math.IsNaN(ms) || math.Trunc(ms) != ms {
 		return fmt.Errorf("duration milliseconds must be a non-negative integer")
 	}
-	*d = assetDuration{milliseconds: &milliseconds}
+	*d = assetDuration{milliseconds: &ms}
 	return nil
 }
 
 func (d assetDuration) seconds() *float64 {
 	if d.milliseconds != nil {
-		seconds := *d.milliseconds / 1000
-		return &seconds
+		s := *d.milliseconds / 1000
+		return &s
 	}
 	return parseDurationSeconds(d.legacy)
 }
 
-func legacyAssetDuration(value string) assetDuration {
-	return assetDuration{legacy: value}
-}
+func legacyAssetDuration(value string) assetDuration { return assetDuration{legacy: value} }
 
 type ExifInfo struct {
 	ExifImageWidth  int   `json:"exifImageWidth"`
@@ -138,9 +134,7 @@ func (a Asset) FileSize() int64 {
 	return 0
 }
 
-func (s SharedLink) IsPasswordProtected() bool {
-	return s.Password != ""
-}
+func (s SharedLink) IsPasswordProtected() bool { return s.Password != "" }
 
 type Gallery struct {
 	AlbumName        string
@@ -198,9 +192,7 @@ func New(cfg Config) (*Client, error) {
 				return nil
 			},
 			Transport: &http.Transport{
-				DialContext: (&net.Dialer{
-					Timeout: 10 * time.Second,
-				}).DialContext,
+				DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
 				TLSHandshakeTimeout:   10 * time.Second,
 				ResponseHeaderTimeout: 30 * time.Second,
 			},
@@ -212,27 +204,21 @@ func hostAllowed(got, allowed string) bool {
 	if allowed == "" {
 		return false
 	}
-	return canonicalHost(got) == canonicalHost(allowed)
-}
-
-func canonicalHost(host string) string {
-	return strings.ToLower(strings.TrimSuffix(host, "."))
+	return strings.EqualFold(strings.TrimSuffix(got, "."), strings.TrimSuffix(allowed, "."))
 }
 
 // PollShares lists all shared links (authenticated with API key).
 func (c *Client) PollShares(ctx context.Context) ([]SharedLink, error) {
 	log.Printf("immich poll: GET /api/shared-links host=%s", c.baseURL.Host)
-	u := c.baseURL.ResolveReference(&url.URL{Path: "/api/shared-links"})
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	req, err := c.newRequest(ctx, http.MethodGet, "/api/shared-links", false, nil)
 	if err != nil {
 		return nil, err
 	}
 	if c.apiKey != "" {
 		req.Header.Set("x-api-key", c.apiKey)
 	}
-
 	var shares []SharedLink
-	if err := c.doJSON(req, &shares); err != nil {
+	if err := c.doJSONStatus(req, http.StatusOK, &shares); err != nil {
 		return nil, err
 	}
 	log.Printf("immich poll: loaded %d shared links", len(shares))
@@ -240,10 +226,9 @@ func (c *Client) PollShares(ctx context.Context) ([]SharedLink, error) {
 }
 
 // ValidatePassword tries the Immich share endpoint with a password.
-// Immich validates by accepting/rejecting the request — there is no separate login step.
 func (c *Client) ValidatePassword(ctx context.Context, password string) (bool, error) {
 	log.Printf("immich auth: validating password share=%s", redactKey(c.shareKey))
-	u := c.buildSharedLinkURL()
+	u := c.resolvePath("/api/shared-links/me", true)
 	q := u.Query()
 	q.Set("password", password)
 	u.RawQuery = q.Encode()
@@ -252,7 +237,6 @@ func (c *Client) ValidatePassword(ctx context.Context, password string) (bool, e
 	if err != nil {
 		return false, err
 	}
-
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return false, err
@@ -263,39 +247,35 @@ func (c *Client) ValidatePassword(ctx context.Context, password string) (bool, e
 		log.Printf("immich auth: rejected password status=%d share=%s", resp.StatusCode, redactKey(c.shareKey))
 		return false, nil
 	}
-	// Success — store the password for subsequent asset requests.
 	c.password = password
 	log.Printf("immich auth: password accepted share=%s", redactKey(c.shareKey))
 	return true, nil
 }
 
 // ListGallery returns the album gallery for the shared link.
-// For album-type shares, a second request to /api/albums/{id} populates assets.
 func (c *Client) ListGallery(ctx context.Context) (Gallery, error) {
 	link, err := c.getSharedLink(ctx)
 	if err != nil {
 		return Gallery{}, err
 	}
-	albumID := ""
-	albumName := ""
+	var albumID, albumName string
 	if link.Album != nil {
-		albumID = link.Album.ID
-		albumName = link.Album.Name
+		albumID, albumName = link.Album.ID, link.Album.Name
 	}
 	log.Printf("immich gallery: share=%s type=%s album_id=%s album_name=%q inline_assets=%d",
 		redactKey(c.shareKey), link.Type, albumID, albumName, len(link.Assets))
 
 	assets := link.Assets
-	if len(assets) == 0 && strings.EqualFold(link.Type, "ALBUM") && link.Album != nil && link.Album.ID != "" {
-		assets, err = c.loadAlbumAssets(ctx, link.Album.ID)
-		if err != nil {
+	if len(assets) == 0 && strings.EqualFold(link.Type, "ALBUM") && albumID != "" {
+		if assets, err = c.loadAlbumAssets(ctx, albumID); err != nil {
 			return Gallery{}, err
 		}
 	}
 
 	gallery := Gallery{Items: make([]GalleryItem, 0, len(assets))}
 	if link.Album != nil {
-		gallery.setAlbum(link.Album)
+		gallery.AlbumName = link.Album.Name
+		gallery.AlbumDescription = link.Album.Description
 	}
 	for _, asset := range assets {
 		gallery.Items = append(gallery.Items, galleryItemFromAsset(asset))
@@ -305,17 +285,17 @@ func (c *Client) ListGallery(ctx context.Context) (Gallery, error) {
 }
 
 func (c *Client) loadAlbumAssets(ctx context.Context, albumID string) ([]Asset, error) {
-	version, err := c.getServerVersion(ctx)
-	if err == nil {
+	if version, err := c.getServerVersion(ctx); err == nil {
 		if version.Major >= 3 {
 			log.Printf("immich gallery: using paginated asset search API (Immich v3-compatible)")
 			return c.searchAlbumAssets(ctx, albumID)
 		}
 		log.Printf("immich gallery: using legacy album assets API (Immich v2-compatible)")
 		return c.listAlbumAssets(ctx, albumID)
+	} else {
+		log.Printf("immich gallery: server version detection failed, using capability fallback: %v", err)
 	}
 
-	log.Printf("immich gallery: server version detection failed, using capability fallback: %v", err)
 	assets, legacyErr := c.listAlbumAssets(ctx, albumID)
 	if legacyErr == nil && len(assets) > 0 {
 		log.Printf("immich gallery: capability fallback selected legacy album assets API")
@@ -337,9 +317,9 @@ func (c *Client) getServerVersion(ctx context.Context) (serverVersion, error) {
 	for {
 		c.versionMu.Lock()
 		if c.versionLoaded {
-			version := c.version
+			v := c.version
 			c.versionMu.Unlock()
-			return version, nil
+			return v, nil
 		}
 		if c.versionDone != nil {
 			done := c.versionDone
@@ -351,11 +331,12 @@ func (c *Client) getServerVersion(ctx context.Context) (serverVersion, error) {
 				return serverVersion{}, ctx.Err()
 			}
 		}
-		c.versionDone = make(chan struct{})
-		done := c.versionDone
+		done := make(chan struct{})
+		c.versionDone = done
 		c.versionMu.Unlock()
 
-		version, err := c.fetchServerVersion(ctx)
+		var version serverVersion
+		err := c.doJSONRequest(ctx, http.MethodGet, "/api/server/version", false, nil, http.StatusOK, &version)
 		c.versionMu.Lock()
 		if err == nil {
 			c.version = version
@@ -372,19 +353,6 @@ func (c *Client) getServerVersion(ctx context.Context) (serverVersion, error) {
 	}
 }
 
-func (c *Client) fetchServerVersion(ctx context.Context) (serverVersion, error) {
-	u := c.baseURL.ResolveReference(&url.URL{Path: "/api/server/version"})
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return serverVersion{}, err
-	}
-	var version serverVersion
-	if err := c.doJSON(req, &version); err != nil {
-		return serverVersion{}, err
-	}
-	return version, nil
-}
-
 func (c *Client) GetAlbumDownloadInfo(ctx context.Context) (AlbumDownload, error) {
 	link, err := c.getSharedLink(ctx)
 	if err != nil {
@@ -394,42 +362,25 @@ func (c *Client) GetAlbumDownloadInfo(ctx context.Context) (AlbumDownload, error
 		return AlbumDownload{}, fmt.Errorf("shared link is not an album")
 	}
 
-	payload, err := json.Marshal(struct {
-		AlbumID string `json:"albumId"`
-	}{AlbumID: link.Album.ID})
-	if err != nil {
-		return AlbumDownload{}, err
-	}
-	u := c.baseURL.ResolveReference(&url.URL{Path: "/api/download/info"})
-	c.addSharedLinkParams(u)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(payload))
-	if err != nil {
-		return AlbumDownload{}, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-
 	result := AlbumDownload{AlbumName: link.Album.Name}
-	if err := c.doJSONStatus(req, http.StatusCreated, &result); err != nil {
+	body := struct {
+		AlbumID string `json:"albumId"`
+	}{AlbumID: link.Album.ID}
+	if err := c.doJSONRequest(ctx, http.MethodPost, "/api/download/info", true, body, http.StatusCreated, &result); err != nil {
 		return AlbumDownload{}, err
 	}
 	return result, nil
 }
 
 func (c *Client) DownloadArchive(ctx context.Context, assetIDs []string, w io.Writer) (int64, error) {
-	payload, err := json.Marshal(struct {
+	body := struct {
 		AssetIDs []string `json:"assetIds"`
 		Edited   bool     `json:"edited"`
-	}{AssetIDs: assetIDs, Edited: true})
+	}{AssetIDs: assetIDs, Edited: true}
+	req, err := c.newRequest(ctx, http.MethodPost, "/api/download/archive", true, body)
 	if err != nil {
 		return 0, err
 	}
-	u := c.baseURL.ResolveReference(&url.URL{Path: "/api/download/archive"})
-	c.addSharedLinkParams(u)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(payload))
-	if err != nil {
-		return 0, err
-	}
-	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/octet-stream")
 
 	resp, err := c.httpClient.Do(req)
@@ -445,12 +396,8 @@ func (c *Client) DownloadArchive(ctx context.Context, assetIDs []string, w io.Wr
 
 func (c *Client) getSharedLink(ctx context.Context) (SharedLink, error) {
 	log.Printf("immich gallery: GET /api/shared-links/me share=%s", redactKey(c.shareKey))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.buildSharedLinkURL().String(), nil)
-	if err != nil {
-		return SharedLink{}, err
-	}
 	var link SharedLink
-	if err := c.doJSON(req, &link); err != nil {
+	if err := c.doJSONRequest(ctx, http.MethodGet, "/api/shared-links/me", true, nil, http.StatusOK, &link); err != nil {
 		return SharedLink{}, err
 	}
 	return link, nil
@@ -458,18 +405,10 @@ func (c *Client) getSharedLink(ctx context.Context) (SharedLink, error) {
 
 func (c *Client) listAlbumAssets(ctx context.Context, albumID string) ([]Asset, error) {
 	log.Printf("immich gallery: GET /api/albums/%s share=%s", albumID, redactKey(c.shareKey))
-	u := c.baseURL.ResolveReference(&url.URL{Path: "/api/albums/" + albumID})
-	c.addSharedLinkParams(u)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-
 	var album struct {
 		Assets []Asset `json:"assets"`
 	}
-	if err := c.doJSON(req, &album); err != nil {
+	if err := c.doJSONRequest(ctx, http.MethodGet, "/api/albums/"+albumID, true, nil, http.StatusOK, &album); err != nil {
 		return nil, err
 	}
 	log.Printf("immich gallery: album_id=%s returned %d assets", albumID, len(album.Assets))
@@ -487,29 +426,19 @@ func (c *Client) searchAlbumAssets(ctx context.Context, albumID string) ([]Asset
 		}
 		seenPages[page] = true
 
-		payload, err := json.Marshal(struct {
+		body := struct {
 			AlbumIDs []string `json:"albumIds"`
 			Page     int      `json:"page"`
 			Size     int      `json:"size"`
 			WithExif bool     `json:"withExif"`
-		}{AlbumIDs: []string{albumID}, Page: page, Size: pageSize, WithExif: true})
-		if err != nil {
-			return nil, err
-		}
-		u := c.baseURL.ResolveReference(&url.URL{Path: "/api/search/metadata"})
-		c.addSharedLinkParams(u)
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(payload))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/json")
+		}{AlbumIDs: []string{albumID}, Page: page, Size: pageSize, WithExif: true}
 		var result struct {
 			Assets struct {
 				Items    []Asset `json:"items"`
 				NextPage *string `json:"nextPage"`
 			} `json:"assets"`
 		}
-		if err := c.doJSON(req, &result); err != nil {
+		if err := c.doJSONRequest(ctx, http.MethodPost, "/api/search/metadata", true, body, http.StatusOK, &result); err != nil {
 			return nil, err
 		}
 		assets = append(assets, result.Assets.Items...)
@@ -524,11 +453,6 @@ func (c *Client) searchAlbumAssets(ctx context.Context, albumID string) ([]Asset
 		}
 		page = nextPage
 	}
-}
-
-func (g *Gallery) setAlbum(album *Album) {
-	g.AlbumName = album.Name
-	g.AlbumDescription = album.Description
 }
 
 func galleryItemFromAsset(asset Asset) GalleryItem {
@@ -548,11 +472,11 @@ func galleryItemFromAsset(asset Asset) GalleryItem {
 }
 
 func (c *Client) GetThumbnail(ctx context.Context, id string, w io.Writer) (int64, error) {
-	return c.getAsset(ctx, c.assetURL(id, "/thumbnail"), 0, w)
+	return c.getAsset(ctx, c.assetURL(id, "/thumbnail").String(), 0, w)
 }
 
 func (c *Client) GetPreview(ctx context.Context, id string, w io.Writer) (int64, error) {
-	u, _ := url.Parse(c.assetURL(id, "/thumbnail"))
+	u := c.assetURL(id, "/thumbnail")
 	q := u.Query()
 	q.Set("size", "preview")
 	u.RawQuery = q.Encode()
@@ -560,42 +484,31 @@ func (c *Client) GetPreview(ctx context.Context, id string, w io.Writer) (int64,
 }
 
 func (c *Client) GetAssetInfo(ctx context.Context, id string) (Asset, error) {
-	u := c.baseURL.ResolveReference(&url.URL{
-		Path:    "/api/assets/" + id,
-		RawPath: "/api/assets/" + url.PathEscape(id),
-	})
-	c.addSharedLinkParams(u)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.assetURL(id, "").String(), nil)
 	if err != nil {
 		return Asset{}, err
 	}
 	var asset Asset
-	if err := c.doJSON(req, &asset); err != nil {
+	if err := c.doJSONStatus(req, http.StatusOK, &asset); err != nil {
 		return Asset{}, err
 	}
 	return asset, nil
 }
 
 func (c *Client) GetFile(ctx context.Context, id string, w io.Writer) (int64, error) {
-	return c.getAsset(ctx, c.assetURL(id, "/original"), 0, w)
+	return c.getAsset(ctx, c.assetURL(id, "/original").String(), 0, w)
 }
 
-// GetVideoPlayback returns the transcoded video stream starting from byte 0.
 func (c *Client) GetVideoPlayback(ctx context.Context, id string, w io.Writer) (int64, error) {
-	return c.getAsset(ctx, c.assetURL(id, "/video/playback"), 0, w)
+	return c.getAsset(ctx, c.assetURL(id, "/video/playback").String(), 0, w)
 }
 
-// GetVideoPlaybackRange returns the transcoded video stream starting from startOffset.
-// Sends an HTTP Range request; Immich returns 206 + Content-Range for valid offsets.
 func (c *Client) GetVideoPlaybackRange(ctx context.Context, id string, startOffset int64, w io.Writer) (int64, error) {
-	return c.getAsset(ctx, c.assetURL(id, "/video/playback"), startOffset, w)
+	return c.getAsset(ctx, c.assetURL(id, "/video/playback").String(), startOffset, w)
 }
 
-// HeadVideoPlayback returns the Content-Length of the transcoded video stream,
-// or 0 if Immich doesn't report one (e.g. chunked transfer encoding).
-// Uses a HEAD request so the response body is not consumed.
 func (c *Client) HeadVideoPlayback(ctx context.Context, id string) (int64, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, c.assetURL(id, "/video/playback"), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, c.assetURL(id, "/video/playback").String(), nil)
 	if err != nil {
 		return 0, err
 	}
@@ -618,7 +531,6 @@ func (c *Client) getAsset(ctx context.Context, rawURL string, startOffset int64,
 	if startOffset > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", startOffset))
 	}
-
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return 0, err
@@ -634,20 +546,39 @@ func (c *Client) getAsset(ctx context.Context, rawURL string, startOffset int64,
 	return io.Copy(w, resp.Body)
 }
 
-func (c *Client) doJSON(req *http.Request, out any) error {
-	resp, err := c.httpClient.Do(req)
+func (c *Client) resolvePath(path string, withShareParams bool) *url.URL {
+	u := c.baseURL.ResolveReference(&url.URL{Path: path})
+	if withShareParams {
+		c.addSharedLinkParams(u)
+	}
+	return u
+}
+
+func (c *Client) newRequest(ctx context.Context, method, path string, withShareParams bool, body any) (*http.Request, error) {
+	var bodyReader io.Reader
+	if body != nil {
+		payload, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		bodyReader = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.resolvePath(path, withShareParams).String(), bodyReader)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	return req, nil
+}
+
+func (c *Client) doJSONRequest(ctx context.Context, method, path string, withShareParams bool, body any, status int, out any) error {
+	req, err := c.newRequest(ctx, method, path, withShareParams, body)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return responseStatusError(req, resp)
-	}
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-		return fmt.Errorf("decode response: %w", err)
-	}
-	return nil
+	return c.doJSONStatus(req, status, out)
 }
 
 func (c *Client) doJSONStatus(req *http.Request, status int, out any) error {
@@ -670,12 +601,6 @@ func responseStatusError(req *http.Request, resp *http.Response) error {
 	return fmt.Errorf("%s %s returned %s: %s", req.Method, req.URL.Path, resp.Status, strings.TrimSpace(string(body)))
 }
 
-func (c *Client) buildSharedLinkURL() *url.URL {
-	u := c.baseURL.ResolveReference(&url.URL{Path: "/api/shared-links/me"})
-	c.addSharedLinkParams(u)
-	return u
-}
-
 func (c *Client) addSharedLinkParams(u *url.URL) {
 	q := u.Query()
 	q.Set("key", c.shareKey)
@@ -685,13 +610,13 @@ func (c *Client) addSharedLinkParams(u *url.URL) {
 	u.RawQuery = q.Encode()
 }
 
-func (c *Client) assetURL(id, suffix string) string {
+func (c *Client) assetURL(id, suffix string) *url.URL {
 	u := c.baseURL.ResolveReference(&url.URL{
 		Path:    "/api/assets/" + id + suffix,
 		RawPath: "/api/assets/" + url.PathEscape(id) + suffix,
 	})
 	c.addSharedLinkParams(u)
-	return u.String()
+	return u
 }
 
 func decodeBase64SHA1(input string) string {
@@ -703,23 +628,14 @@ func decodeBase64SHA1(input string) string {
 }
 
 func parseDurationSeconds(input string) *float64 {
-	if input == "" {
-		return nil
-	}
 	parts := strings.Split(input, ":")
 	if len(parts) != 3 {
 		return nil
 	}
-	hours, err := strconv.Atoi(parts[0])
-	if err != nil {
-		return nil
-	}
-	minutes, err := strconv.Atoi(parts[1])
-	if err != nil {
-		return nil
-	}
-	seconds, err := strconv.ParseFloat(parts[2], 64)
-	if err != nil {
+	hours, err1 := strconv.Atoi(parts[0])
+	minutes, err2 := strconv.Atoi(parts[1])
+	seconds, err3 := strconv.ParseFloat(parts[2], 64)
+	if err1 != nil || err2 != nil || err3 != nil {
 		return nil
 	}
 	total := float64(hours*3600+minutes*60) + seconds

@@ -14,27 +14,13 @@ import (
 	"sharebridge/server/internal/relay"
 )
 
-// helloTimeout is the maximum time to wait for a client to send its hello message.
-// This prevents slowloris attacks where malicious clients connect but never send data.
 var helloTimeout = 10 * time.Second
 
-// relayWebSocketReadLimit must exceed the encrypted relay frame cap used by
-// the browser and agent (8 MiB plus framing/cipher overhead).
+// relayWebSocketReadLimit exceeds the 8 MiB encrypted relay frame cap plus overhead.
 const relayWebSocketReadLimit = 10 * 1024 * 1024
 
-// SetHelloTimeout sets the hello timeout (for testing).
-func SetHelloTimeout(d time.Duration) {
-	helloTimeout = d
-}
-
-// HelloTimeout returns the current hello timeout.
-func HelloTimeout() time.Duration {
-	return helloTimeout
-}
-
-type relayHello struct {
-	Token string `json:"token"`
-}
+func SetHelloTimeout(d time.Duration) { helloTimeout = d }
+func HelloTimeout() time.Duration     { return helloTimeout }
 
 func RelayWS(app core.App, reg *relay.Registry, cfg *config.Config) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -45,11 +31,10 @@ func RelayWS(app core.App, reg *relay.Registry, cfg *config.Config) http.Handler
 		defer conn.CloseNow()
 		conn.SetReadLimit(relayWebSocketReadLimit)
 
-		// Only the hello read uses a short timeout. Relay sessions themselves must
-		// live on the request context, not the slowloris protection deadline.
-			helloCtx, cancel := context.WithTimeout(context.Background(), helloTimeout)
-			defer cancel()
-			sessionCtx := context.Background()
+		// Short timeout for hello only; active relay sessions outlive helloTimeout.
+		helloCtx, cancel := context.WithTimeout(context.Background(), helloTimeout)
+		defer cancel()
+		sessionCtx := context.Background()
 
 		_, payload, err := conn.Read(helloCtx)
 		if err != nil {
@@ -58,7 +43,9 @@ func RelayWS(app core.App, reg *relay.Registry, cfg *config.Config) http.Handler
 			return
 		}
 
-		var hello relayHello
+		var hello struct {
+			Token string `json:"token"`
+		}
 		if json.Unmarshal(payload, &hello) != nil {
 			log.Printf("relay_ws: invalid hello JSON")
 			conn.Close(websocket.StatusPolicyViolation, "invalid relay hello")
@@ -66,71 +53,63 @@ func RelayWS(app core.App, reg *relay.Registry, cfg *config.Config) http.Handler
 		}
 
 		now := time.Now()
-
-		// Try agent JWT first
 		if claims, err := relay.VerifyAgentRelayJWT(cfg.RelayJWTSecret, hello.Token, now); err == nil {
-			peer, state, bindErr := reg.BindAgentSocket(claims.SID, claims.AgentID, conn, now)
-			if bindErr != nil {
-				log.Printf("relay_ws: agent bind failed for sid=%s: %v", claims.SID, bindErr)
-				conn.Close(websocket.StatusPolicyViolation, bindErr.Error())
-				return
-			}
-			log.Printf("relay_ws: agent connected sid=%s agent_id=%s", claims.SID, claims.AgentID)
-			if state == relay.StatePendingAgent {
-				peer, bindErr = reg.WaitForBrowser(claims.SID, now)
-				if bindErr != nil {
-					log.Printf("relay_ws: agent wait for browser failed sid=%s: %v", claims.SID, bindErr)
-					conn.Close(websocket.StatusPolicyViolation, bindErr.Error())
-					return
-				}
-				log.Printf("relay_ws: relay pair connected sid=%s", claims.SID)
-				proxyRelayPair(sessionCtx, app, reg, claims.SID, conn, peer, "agent", "browser")
-				return
-			}
-			if state == relay.StateActive {
-				done, watchErr := reg.WatchSession(claims.SID)
-				if watchErr != nil {
-					conn.Close(websocket.StatusPolicyViolation, watchErr.Error())
-					return
-				}
-				<-done
-			}
+			serveRelayPeer(sessionCtx, app, reg, conn, claims.SID, now, "agent", "browser", relay.StatePendingAgent,
+				func() (*websocket.Conn, relay.SessionState, error) {
+					return reg.BindAgentSocket(claims.SID, claims.AgentID, conn, now)
+				}, reg.WaitForBrowser)
 			return
 		}
-
-		// Try browser JWT
 		if claims, err := relay.VerifyBrowserPolicyJWT(cfg.RelayJWTSecret, hello.Token, now); err == nil {
-			peer, state, bindErr := reg.BindBrowserSocket(claims.SID, claims.RegisteredClaims.ID, conn, now)
-			if bindErr != nil {
-				log.Printf("relay_ws: browser bind failed for sid=%s: %v", claims.SID, bindErr)
-				conn.Close(websocket.StatusPolicyViolation, bindErr.Error())
-				return
-			}
-			log.Printf("relay_ws: browser connected sid=%s jti=%s", claims.SID, claims.RegisteredClaims.ID)
-			if state == relay.StatePendingBrowser {
-				peer, bindErr = reg.WaitForAgent(claims.SID, now)
-				if bindErr != nil {
-					log.Printf("relay_ws: browser wait for agent failed sid=%s: %v", claims.SID, bindErr)
-					conn.Close(websocket.StatusPolicyViolation, bindErr.Error())
-					return
-				}
-				log.Printf("relay_ws: relay pair connected sid=%s", claims.SID)
-				proxyRelayPair(sessionCtx, app, reg, claims.SID, conn, peer, "browser", "agent")
-				return
-			}
-			if state == relay.StateActive {
-				done, watchErr := reg.WatchSession(claims.SID)
-				if watchErr != nil {
-					conn.Close(websocket.StatusPolicyViolation, watchErr.Error())
-					return
-				}
-				<-done
-			}
+			serveRelayPeer(sessionCtx, app, reg, conn, claims.SID, now, "browser", "agent", relay.StatePendingBrowser,
+				func() (*websocket.Conn, relay.SessionState, error) {
+					return reg.BindBrowserSocket(claims.SID, claims.RegisteredClaims.ID, conn, now)
+				}, reg.WaitForAgent)
 			return
 		}
 
 		log.Printf("relay_ws: invalid relay token")
 		conn.Close(websocket.StatusPolicyViolation, "invalid relay token")
+	}
+}
+
+func serveRelayPeer(
+	ctx context.Context,
+	app core.App,
+	reg *relay.Registry,
+	conn *websocket.Conn,
+	sid string,
+	now time.Time,
+	role, peerRole string,
+	pendingState relay.SessionState,
+	bind func() (*websocket.Conn, relay.SessionState, error),
+	waitPeer func(string, time.Time) (*websocket.Conn, error),
+) {
+	peer, state, err := bind()
+	if err != nil {
+		log.Printf("relay_ws: %s bind failed for sid=%s: %v", role, sid, err)
+		conn.Close(websocket.StatusPolicyViolation, err.Error())
+		return
+	}
+	log.Printf("relay_ws: %s connected sid=%s", role, sid)
+
+	switch state {
+	case pendingState:
+		peer, err = waitPeer(sid, now)
+		if err != nil {
+			log.Printf("relay_ws: %s wait for %s failed sid=%s: %v", role, peerRole, sid, err)
+			conn.Close(websocket.StatusPolicyViolation, err.Error())
+			return
+		}
+		log.Printf("relay_ws: relay pair connected sid=%s", sid)
+		proxyRelayPair(ctx, app, reg, sid, conn, peer, role, peerRole)
+	case relay.StateActive:
+		done, err := reg.WatchSession(sid)
+		if err != nil {
+			conn.Close(websocket.StatusPolicyViolation, err.Error())
+			return
+		}
+		<-done
 	}
 }
 
@@ -153,19 +132,18 @@ func proxyRelayPair(ctx context.Context, app core.App, reg *relay.Registry, sid 
 }
 
 func forwardRelayFrames(ctx context.Context, reg *relay.Registry, sid string, src, dst *websocket.Conn, srcRole, dstRole string, onClose func(string)) {
+	dir := srcRole + "->" + dstRole
 	for {
 		typ, data, err := src.Read(ctx)
 		if err != nil {
-			trigger := srcRole + "->" + dstRole + " read"
-			log.Printf("relay_ws: forward read failed sid=%s direction=%s->%s: %v", sid, srcRole, dstRole, err)
-			onClose(trigger)
+			log.Printf("relay_ws: forward read failed sid=%s direction=%s: %v", sid, dir, err)
+			onClose(dir + " read")
 			return
 		}
 		reg.AddForwardedBytes(sid, int64(len(data)))
 		if err := dst.Write(ctx, typ, data); err != nil {
-			trigger := srcRole + "->" + dstRole + " write"
-			log.Printf("relay_ws: forward write failed sid=%s direction=%s->%s type=%v bytes=%d: %v", sid, srcRole, dstRole, typ, len(data), err)
-			onClose(trigger)
+			log.Printf("relay_ws: forward write failed sid=%s direction=%s type=%v bytes=%d: %v", sid, dir, typ, len(data), err)
+			onClose(dir + " write")
 			return
 		}
 	}

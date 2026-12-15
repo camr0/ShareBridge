@@ -30,21 +30,13 @@ type AgentRelayClaims struct {
 
 func SignBrowserPolicyJWT(secret string, claims BrowserPolicyClaims, issuedAt time.Time) (string, error) {
 	claims.Purpose = "browser_policy"
-	claims.RegisteredClaims = jwt.RegisteredClaims{
-		ID:        claims.RegisteredClaims.ID,
-		IssuedAt:  jwt.NewNumericDate(issuedAt),
-		ExpiresAt: jwt.NewNumericDate(issuedAt.Add(TokenLifetime)),
-	}
+	claims.RegisteredClaims = registeredClaims(claims.RegisteredClaims.ID, issuedAt)
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(secret))
 }
 
 func VerifyBrowserPolicyJWT(secret, token string, now time.Time) (*BrowserPolicyClaims, error) {
-	parser := jwt.NewParser(jwt.WithTimeFunc(func() time.Time { return now }), jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}))
 	claims := &BrowserPolicyClaims{}
-	_, err := parser.ParseWithClaims(token, claims, func(t *jwt.Token) (any, error) {
-		return []byte(secret), nil
-	})
-	if err != nil {
+	if err := parseJWT(secret, token, now, claims); err != nil {
 		return nil, err
 	}
 	if claims.Purpose != "browser_policy" {
@@ -55,21 +47,13 @@ func VerifyBrowserPolicyJWT(secret, token string, now time.Time) (*BrowserPolicy
 
 func SignAgentRelayJWT(secret string, claims AgentRelayClaims, issuedAt time.Time) (string, error) {
 	claims.Purpose = "agent_relay"
-	claims.RegisteredClaims = jwt.RegisteredClaims{
-		ID:        claims.RegisteredClaims.ID,
-		IssuedAt:  jwt.NewNumericDate(issuedAt),
-		ExpiresAt: jwt.NewNumericDate(issuedAt.Add(TokenLifetime)),
-	}
+	claims.RegisteredClaims = registeredClaims(claims.RegisteredClaims.ID, issuedAt)
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(secret))
 }
 
 func VerifyAgentRelayJWT(secret, token string, now time.Time) (*AgentRelayClaims, error) {
-	parser := jwt.NewParser(jwt.WithTimeFunc(func() time.Time { return now }), jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}))
 	claims := &AgentRelayClaims{}
-	_, err := parser.ParseWithClaims(token, claims, func(t *jwt.Token) (any, error) {
-		return []byte(secret), nil
-	})
-	if err != nil {
+	if err := parseJWT(secret, token, now, claims); err != nil {
 		return nil, err
 	}
 	if claims.Purpose != "agent_relay" {
@@ -78,8 +62,26 @@ func VerifyAgentRelayJWT(secret, token string, now time.Time) (*AgentRelayClaims
 	return claims, nil
 }
 
-func NewSID() string { return newTokenID("sid") }
+func registeredClaims(id string, issuedAt time.Time) jwt.RegisteredClaims {
+	return jwt.RegisteredClaims{
+		ID:        id,
+		IssuedAt:  jwt.NewNumericDate(issuedAt),
+		ExpiresAt: jwt.NewNumericDate(issuedAt.Add(TokenLifetime)),
+	}
+}
 
+func parseJWT(secret, token string, now time.Time, claims jwt.Claims) error {
+	parser := jwt.NewParser(
+		jwt.WithTimeFunc(func() time.Time { return now }),
+		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+	)
+	_, err := parser.ParseWithClaims(token, claims, func(*jwt.Token) (any, error) {
+		return []byte(secret), nil
+	})
+	return err
+}
+
+func NewSID() string { return newTokenID("sid") }
 func NewJTI() string { return newTokenID("jti") }
 
 func newTokenID(prefix string) string {

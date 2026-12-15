@@ -1,7 +1,6 @@
 package cloudwebdav
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
@@ -10,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 	"time"
 )
@@ -26,7 +26,6 @@ const propfindBody = `<?xml version="1.0" encoding="UTF-8"?>
   </D:prop>
 </D:propfind>`
 
-// Backend represents the type of WebDAV backend server.
 type Backend string
 
 const (
@@ -34,84 +33,62 @@ const (
 	BackendNextcloud Backend = "nextcloud"
 )
 
-// FileInfo describes a file or directory in a public WebDAV share.
 type FileInfo struct {
 	Name        string `json:"name"`
 	Size        int64  `json:"size"`
 	ContentType string `json:"mimeType"`
 	IsDir       bool   `json:"isDir"`
-	SHA1        string `json:"-"` // not sent in file_list; passed separately in file_header
-	RequestPath string `json:"-"` // relative GET path; empty means the root shared file
+	SHA1        string `json:"-"`
+	RequestPath string `json:"-"`
 }
 
-// Client provides WebDAV access to public shares exposed by
-// ownCloud-lineage servers such as OpenCloud and Nextcloud.
+// Client provides WebDAV access to public shares exposed by ownCloud-lineage servers.
 type Client struct {
 	baseURL    string
 	selfPath   string
 	token      string
-	password   string  // OpenCloud share password (empty if share is unprotected)
-	backend    Backend // opencloud or nextcloud
+	password   string
+	backend    Backend
 	httpClient *http.Client
 }
 
-// BaseURL returns the WebDAV endpoint URL for testing purposes.
-func (c *Client) BaseURL() string {
-	return c.baseURL
-}
+func (c *Client) BaseURL() string { return c.baseURL }
 
-// New creates a WebDAV client for the given public share URL.
-// shareType must be "opencloud" or "nextcloud" to select the correct WebDAV endpoint.
-// password is the public share password; pass empty string for unprotected shares.
-// allowedHosts lists permitted hostnames (SSRF protection); pass all configured cloud hosts.
+// New creates a WebDAV client for an OpenCloud or Nextcloud public share URL.
 func New(shareType, shareURL string, allowedHosts []string, password string) (*Client, error) {
 	u, err := url.Parse(shareURL)
 	if err != nil {
 		return nil, fmt.Errorf("invalid URL: %w", err)
 	}
-	allowed := false
-	for _, host := range allowedHosts {
-		if host != "" && u.Host == host {
-			allowed = true
-			break
-		}
-	}
-	if !allowed {
+	if u.Host == "" || !slices.Contains(allowedHosts, u.Host) {
 		return nil, fmt.Errorf("host %q not in allowed list", u.Host)
 	}
 
-	// Extract token from path like /s/{token} or /remote.php/dav/public-files/{token}
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 	token := parts[len(parts)-1]
 	if token == "" {
 		return nil, fmt.Errorf("could not extract token from URL")
 	}
 
-	var baseURL, selfPath string
+	var selfPath string
 	switch Backend(shareType) {
 	case BackendOpenCloud:
-		baseURL = fmt.Sprintf("https://%s/remote.php/dav/public-files/%s", u.Host, token)
 		selfPath = "/remote.php/dav/public-files/" + token
 	case BackendNextcloud:
-		baseURL = fmt.Sprintf("https://%s/public.php/dav/files/%s", u.Host, token)
 		selfPath = "/public.php/dav/files/" + token
 	default:
 		return nil, fmt.Errorf("unsupported share type %q", shareType)
 	}
 
 	return &Client{
-		baseURL:  baseURL,
+		baseURL:  "https://" + u.Host + selfPath,
 		selfPath: selfPath,
 		token:    token,
 		password: password,
 		backend:  Backend(shareType),
 		httpClient: &http.Client{
-			// No global Timeout: large file bodies take minutes to stream.
-			// Use transport-level timeouts only (dial, TLS, headers).
 			Transport: &http.Transport{
-				DialContext: (&net.Dialer{
-					Timeout: 10 * time.Second,
-				}).DialContext,
+				DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
 				TLSHandshakeTimeout:   10 * time.Second,
 				ResponseHeaderTimeout: 30 * time.Second,
 			},
@@ -119,27 +96,17 @@ func New(shareType, shareURL string, allowedHosts []string, password string) (*C
 	}, nil
 }
 
-// authHeader returns the Basic Auth header for WebDAV requests.
-// Public WebDAV shares use the token as username, share password (or empty) as password.
-func (c *Client) authHeader() string {
-	auth := base64.StdEncoding.EncodeToString([]byte(c.token + ":" + c.password))
-	return "Basic " + auth
-}
-
-// ListFiles returns file and directory info for the share at the given subpath.
-// Pass "" for the share root. Pass "docs/reports" for a nested subfolder.
-func (c *Client) ListFiles(subpath string) ([]FileInfo, error) {
+func (c *Client) propfind(subpath, depth string) (*multistatus, error) {
 	requestURL := c.baseURL
 	if subpath != "" {
 		requestURL += "/" + subpath
 	}
-
 	req, err := http.NewRequest("PROPFIND", requestURL, strings.NewReader(propfindBody))
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Depth", "1")
-	req.Header.Set("Authorization", c.authHeader())
+	req.SetBasicAuth(c.token, c.password)
+	req.Header.Set("Depth", depth)
 	req.Header.Set("Content-Type", "application/xml")
 
 	resp, err := c.httpClient.Do(req)
@@ -151,124 +118,79 @@ func (c *Client) ListFiles(subpath string) ([]FileInfo, error) {
 	if resp.StatusCode != http.StatusMultiStatus {
 		return nil, fmt.Errorf("PROPFIND returned %s", resp.Status)
 	}
-
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("read response: %w", err)
 	}
+	var ms multistatus
+	if err := xml.Unmarshal(body, &ms); err != nil {
+		return nil, fmt.Errorf("parse XML: %w", err)
+	}
+	return &ms, nil
+}
 
+// ListFiles returns file and directory info for the share at the given subpath.
+func (c *Client) ListFiles(subpath string) ([]FileInfo, error) {
+	ms, err := c.propfind(subpath, "1")
+	if err != nil {
+		return nil, err
+	}
 	selfPath := c.selfPath
 	if subpath != "" {
 		selfPath += "/" + subpath
 	}
-	return parsePROPFIND(body, selfPath)
+	return entriesFromMultistatus(ms, selfPath), nil
 }
 
-// GetFile streams the named file to the writer.
-// Returns number of bytes written.
+// GetFile streams the named file to w and returns bytes written.
 func (c *Client) GetFile(name string, w io.Writer) (int64, error) {
 	requestURL := c.baseURL
 	if name != "" {
 		requestURL += "/" + name
 	}
-
 	req, err := http.NewRequest("GET", requestURL, nil)
 	if err != nil {
 		return 0, err
 	}
-	req.Header.Set("Authorization", c.authHeader())
+	req.SetBasicAuth(c.token, c.password)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return 0, fmt.Errorf("GET request failed: %w", err)
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
 		return 0, fmt.Errorf("GET returned %s", resp.Status)
 	}
-
 	return io.Copy(w, resp.Body)
 }
 
-// GetRootFileID returns the oc:fileid of the shared resource (file or folder).
-//
-// ownCloud-lineage servers behave differently depending on share type:
-//   - Folder share: Depth:0 root entry has oc:fileid directly.
-//   - Single-file share: Depth:0 root is a virtual collection with no oc:fileid;
-//     oc:fileid is only available on the child file at Depth:1.
-//
-// Algorithm: try Depth:0 first; if the root has a fileid it's a folder share and
-// we return immediately. Otherwise fall back to Depth:1 and return the first
-// non-collection child's fileid.
-//
-// Returns empty string without error if oc:fileid is absent (graceful degradation
-// for older servers or non-ownCloud-lineage WebDAV servers).
+// GetRootFileID returns the oc:fileid of the shared resource, trying Depth:0 (folders) then Depth:1 (single files).
 func (c *Client) GetRootFileID() (string, error) {
-	// Step 1: Depth:0 — covers folder shares.
-	fileID, err := c.propfindFileID("0")
-	if err != nil {
-		return "", err
+	if fileID, err := c.propfindFileID("0"); err != nil || fileID != "" {
+		return fileID, err
 	}
-	if fileID != "" {
-		return fileID, nil
-	}
-
-	// Step 2: Depth:1 — covers single-file shares; skip root, read first child.
 	return c.propfindFileID("1")
 }
 
-// propfindFileID issues a PROPFIND with the given Depth and returns the first
-// non-empty oc:fileid found. For Depth:0 it checks the root entry; for Depth:1
-// it skips hrefs ending in "/" and returns the first child's fileid.
 func (c *Client) propfindFileID(depth string) (string, error) {
-	req, err := http.NewRequest("PROPFIND", c.baseURL, strings.NewReader(propfindBody))
+	ms, err := c.propfind("", depth)
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Depth", depth)
-	req.Header.Set("Authorization", c.authHeader())
-	req.Header.Set("Content-Type", "application/xml")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("PROPFIND request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusMultiStatus {
-		return "", fmt.Errorf("PROPFIND returned %s", resp.Status)
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", fmt.Errorf("read response: %w", err)
-	}
-
-	var ms multistatus
-	if err := xml.Unmarshal(body, &ms); err != nil {
-		return "", fmt.Errorf("parse XML: %w", err)
-	}
-
 	for _, r := range ms.Response {
 		href, _ := url.PathUnescape(r.Href)
 		if depth == "1" && strings.HasSuffix(href, "/") {
-			continue // skip collection root when scanning children
+			continue
 		}
-		if fileID := r.Propstat.Prop.FileID; fileID != "" {
-			return fileID, nil
+		if r.Propstat.Prop.FileID != "" {
+			return r.Propstat.Prop.FileID, nil
 		}
 	}
 	return "", nil
 }
 
-// GetSHA1 fetches the SHA1 checksum for a file in a Nextcloud public share
-// from the ShareBridge NC extension endpoint. Returns empty string for
-// OpenCloud backends (checksums arrive via PROPFIND there) or when the NC
-// extension has no checksum stored for the file.
-//
-// subpath is the file path relative to the share root (e.g. "docs/report.pdf").
-// Pass empty string for single-file shares.
+// GetSHA1 fetches the SHA1 checksum for a Nextcloud public share file from the NC extension endpoint.
 func (c *Client) GetSHA1(subpath string) string {
 	if c.backend != BackendNextcloud {
 		return ""
@@ -277,18 +199,12 @@ func (c *Client) GetSHA1(subpath string) string {
 	if err != nil {
 		return ""
 	}
-	params := url.Values{}
-	params.Set("token", c.token)
+	params := url.Values{"token": {c.token}}
 	if subpath != "" {
 		params.Set("path", subpath)
 	}
 	endpoint := fmt.Sprintf("https://%s/apps/sharebridge/api/public/share-checksum?%s", u.Host, params.Encode())
-
-	req, err := http.NewRequest("GET", endpoint, nil)
-	if err != nil {
-		return ""
-	}
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.httpClient.Get(endpoint)
 	if err != nil {
 		return ""
 	}
@@ -296,7 +212,6 @@ func (c *Client) GetSHA1(subpath string) string {
 	if resp.StatusCode != http.StatusOK {
 		return ""
 	}
-
 	var result struct {
 		SHA1 string `json:"sha1"`
 	}
@@ -306,7 +221,6 @@ func (c *Client) GetSHA1(subpath string) string {
 	return result.SHA1
 }
 
-// PROPFIND response parsing types
 type multistatus struct {
 	XMLName  xml.Name   `xml:"multistatus"`
 	Response []response `xml:"response"`
@@ -326,95 +240,70 @@ type response struct {
 				Value    string `xml:",chardata"`
 				Checksum string `xml:"checksum"`
 			} `xml:"checksums"`
-			FileID string `xml:"fileid"` // oc:fileid, matched by local name
+			FileID string `xml:"fileid"`
 		} `xml:"prop"`
 	} `xml:"propstat"`
 }
 
-// parsePROPFIND parses the WebDAV PROPFIND response XML.
-// selfPath is the URL path of the directory being listed (e.g. "/remote.php/dav/public-files/token"
-// for root, or "/remote.php/dav/public-files/token/docs" for a subpath).
-// The self-entry (the directory itself) is excluded; its child collections are returned as IsDir:true.
 func parsePROPFIND(data []byte, selfPath string) ([]FileInfo, error) {
 	var ms multistatus
 	if err := xml.Unmarshal(data, &ms); err != nil {
 		return nil, fmt.Errorf("parse XML: %w", err)
 	}
+	return entriesFromMultistatus(&ms, selfPath), nil
+}
 
+func entriesFromMultistatus(ms *multistatus, selfPath string) []FileInfo {
+	cleanSelf := path.Clean(selfPath)
 	var files []FileInfo
-
 	for _, r := range ms.Response {
 		href, _ := url.PathUnescape(r.Href)
+		cleanHref := path.Clean(href)
+		prop := r.Propstat.Prop
 
-		if r.Propstat.Prop.ResourceType.Collection != nil {
-			// Skip the self-entry (the directory we're listing)
-			if path.Clean(href) == path.Clean(selfPath) {
-				continue
+		if prop.ResourceType.Collection != nil {
+			if cleanHref != cleanSelf {
+				files = append(files, FileInfo{Name: path.Base(href), IsDir: true})
 			}
-			// Include child subdirectories as IsDir entries
-			files = append(files, FileInfo{
-				Name:  path.Base(href),
-				IsDir: true,
-			})
 			continue
 		}
 
-		// Extract filename from href
 		name := path.Base(href)
-		requestPath := strings.TrimPrefix(path.Clean(href), path.Clean(selfPath))
-		requestPath = strings.TrimPrefix(requestPath, "/")
-		if path.Clean(href) == path.Clean(selfPath) {
+		requestPath := strings.TrimPrefix(strings.TrimPrefix(cleanHref, cleanSelf), "/")
+		if cleanHref == cleanSelf {
 			requestPath = ""
-			if r.Propstat.Prop.DisplayName != "" {
-				name = r.Propstat.Prop.DisplayName
+			if prop.DisplayName != "" {
+				name = prop.DisplayName
 			}
 		}
 		if name == "" || name == "." {
 			continue
 		}
 
-		size := int64(0)
-		if r.Propstat.Prop.ContentLength != "" {
-			size, _ = parseInt64(r.Propstat.Prop.ContentLength)
+		var size int64
+		if prop.ContentLength != "" {
+			fmt.Sscanf(prop.ContentLength, "%d", &size)
 		}
-
+		cs := prop.Checksums.Checksum
+		if cs == "" {
+			cs = strings.TrimSpace(prop.Checksums.Value)
+		}
 		files = append(files, FileInfo{
 			Name:        name,
 			Size:        size,
-			ContentType: r.Propstat.Prop.ContentType,
-			IsDir:       false,
-			SHA1:        extractSHA1(checksumString(r.Propstat.Prop.Checksums)),
+			ContentType: prop.ContentType,
+			SHA1:        extractSHA1(cs),
 			RequestPath: requestPath,
 		})
 	}
-
-	return files, nil
+	return files
 }
 
-func parseInt64(s string) (int64, error) {
-	var n int64
-	_, err := fmt.Sscanf(s, "%d", &n)
-	return n, err
-}
-
-// extractSHA1 parses the first SHA1 value from a public-share checksum string.
-// Input format: "SHA1:<hex> MD5:<hex> ADLER32:<hex>" (space-separated, any order).
-// Returns empty string if no SHA1 token is found.
 func extractSHA1(checksumStr string) string {
 	for _, token := range strings.Fields(checksumStr) {
-		if strings.HasPrefix(token, "SHA1:") {
-			return strings.ToLower(token[5:])
+		if hex, ok := strings.CutPrefix(token, "SHA1:"); ok {
+			return strings.ToLower(hex)
 		}
 	}
 	return ""
-}
-
-func checksumString(checksums struct {
-	Value    string `xml:",chardata"`
-	Checksum string `xml:"checksum"`
-}) string {
-	if checksums.Checksum != "" {
-		return checksums.Checksum
-	}
-	return strings.TrimSpace(checksums.Value)
 }

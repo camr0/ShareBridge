@@ -21,17 +21,18 @@ import (
 )
 
 const (
-	chunkSize     = 64 * 1024       // 64KB
-	maxBuffer     = 5 * 1024 * 1024 // 5MB — deep pipeline for smooth streaming
-	sleepInterval = 10 * time.Millisecond
-)
+	chunkSize                      = 64 * 1024       // 64KB
+	maxBuffer                      = 5 * 1024 * 1024 // 5MB — deep pipeline for smooth streaming
+	sleepInterval                  = 10 * time.Millisecond
+	maxConcurrentGalleryThumbnails = 6
+	maxAdvertisedGalleryItems      = 65536
+	maxThumbnailBatchSize          = 120
+	defaultThumbnailGrace          = 5 * time.Second
 
-const maxConcurrentGalleryThumbnails = 6
-
-const (
-	maxAdvertisedGalleryItems = 65536
-	maxThumbnailBatchSize     = 120
-	defaultThumbnailGrace     = 5 * time.Second
+	binaryFrameFileChunk = byte(0x10)
+	binaryFrameThumbnail = byte(0x11)
+	chunkEnvelopeVersion = byte(0x01)
+	chunkEnvelopeSize    = 14 // type + version + uint64 operation + uint32 generation
 )
 
 type thumbnailMode uint8
@@ -42,12 +43,7 @@ const (
 	thumbnailModeLegacy
 )
 
-const (
-	binaryFrameFileChunk = byte(0x10)
-	binaryFrameThumbnail = byte(0x11)
-	chunkEnvelopeVersion = byte(0x01)
-	chunkEnvelopeSize    = 14 // type + version + uint64 operation + uint32 generation
-)
+type ctrl map[string]any
 
 type StorageBackend interface {
 	ListFiles(subpath string) ([]cloudwebdav.FileInfo, error)
@@ -101,19 +97,18 @@ type GalleryItem struct {
 // Authentication is handled at the signaling layer (HMAC pre-challenge)
 // before the WebRTC peer is created — no auth needed here.
 type Manager struct {
-	channels      multilane.ChannelSet
-	control       multilane.Endpoint
-	media         multilane.Endpoint
-	bulk          multilane.Endpoint
-	stripeHost    multilane.DirectStripeHost
-	wtHost        multilane.DirectWebTransportHost
-	stripes       stripePoolState
-	client        StorageBackend
-	gallery       GalleryBackend
-	mediaTransfer atomic.Bool
-	bulkTransfer  atomic.Bool
-	maxDownloads  int
-	downloads     atomic.Int32
+	channels     multilane.ChannelSet
+	control      multilane.Endpoint
+	media        multilane.Endpoint
+	bulk         multilane.Endpoint
+	stripeHost   multilane.DirectStripeHost
+	wtHost       multilane.DirectWebTransportHost
+	stripes      stripePoolState
+	client       StorageBackend
+	gallery      GalleryBackend
+	bulkTransfer atomic.Bool
+	maxDownloads int
+	downloads    atomic.Int32
 
 	mediaMu                 sync.Mutex
 	mediaCancel             context.CancelFunc
@@ -158,45 +153,39 @@ type albumArchiveAck struct {
 
 // NewManager creates a transfer manager with an optional download limit.
 func NewManager(channels multilane.ChannelSet, client StorageBackend, maxDownloads int) *Manager {
-	m := &Manager{
-		channels:        channels,
-		client:          client,
-		maxDownloads:    maxDownloads,
-		albumAckTimeout: 60 * time.Second,
-		thumbnailGrace:  defaultThumbnailGrace,
-	}
-	m.installChannels()
-	return m
+	return newManager(channels, client, nil, maxDownloads)
 }
 
 func NewGalleryManager(channels multilane.ChannelSet, backend GalleryBackend, maxDownloads int) *Manager {
+	return newManager(channels, nil, backend, maxDownloads)
+}
+
+func newManager(channels multilane.ChannelSet, client StorageBackend, gallery GalleryBackend, maxDownloads int) *Manager {
 	m := &Manager{
 		channels:        channels,
-		gallery:         backend,
+		client:          client,
+		gallery:         gallery,
 		maxDownloads:    maxDownloads,
 		albumAckTimeout: 60 * time.Second,
 		thumbnailGrace:  defaultThumbnailGrace,
 	}
-	m.installChannels()
+	if channels != nil {
+		m.control = channels.Endpoint(multilane.LaneControl)
+		m.media = channels.Endpoint(multilane.LaneMedia)
+		m.bulk = channels.Endpoint(multilane.LaneBulk)
+		// Installing the handler can synchronously deliver queued direct_caps.
+		m.initStripeHost()
+		if host, ok := channels.(multilane.DirectWebTransportHost); ok {
+			m.wtHost = host
+		}
+		if lifecycle, ok := channels.(multilane.CloseListenerChannelSet); ok {
+			lifecycle.AddOnClose(m.handleClose)
+		}
+		if m.control != nil {
+			m.control.SetOnMessage(m.HandleMessage)
+		}
+	}
 	return m
-}
-
-func (m *Manager) installChannels() {
-	if m.channels == nil {
-		return
-	}
-	m.control = m.channels.Endpoint(multilane.LaneControl)
-	m.media = m.channels.Endpoint(multilane.LaneMedia)
-	m.bulk = m.channels.Endpoint(multilane.LaneBulk)
-	// Installing the handler can synchronously deliver queued direct_caps.
-	m.initStripeHost()
-	m.initWebTransportHost()
-	if lifecycle, ok := m.channels.(multilane.CloseListenerChannelSet); ok {
-		lifecycle.AddOnClose(m.handleClose)
-	}
-	if m.control != nil {
-		m.control.SetOnMessage(m.HandleMessage)
-	}
 }
 
 func (m *Manager) handleClose() {
@@ -205,6 +194,7 @@ func (m *Manager) handleClose() {
 		m.bulkCancel()
 	}
 	m.bulkMu.Unlock()
+
 	m.stripes.mu.Lock()
 	active := m.stripes.activeTransfer
 	m.stripes.mu.Unlock()
@@ -218,11 +208,9 @@ func (m *Manager) handleClose() {
 	if m.wtHost != nil {
 		m.wtHost.CloseWebTransport()
 	}
+
 	m.galleryMu.Lock()
-	if m.thumbnailFallback != nil {
-		m.thumbnailFallback.Stop()
-		m.thumbnailFallback = nil
-	}
+	m.stopThumbnailFallbackLocked()
 	if m.galleryCancel != nil {
 		m.galleryCancel()
 		m.galleryCancel = nil
@@ -239,8 +227,7 @@ func (m *Manager) HandleOpen() {
 		go m.sendGallery()
 		return
 	}
-	data, _ := json.Marshal(map[string]string{"type": "hello"})
-	_ = m.control.SendText(string(data))
+	_ = m.sendControl(ctrl{"type": "hello"})
 }
 
 // HandleMessage processes incoming DataChannel messages.
@@ -286,9 +273,17 @@ func (m *Manager) HandleMessage(data []byte) {
 	case "direct_rtt":
 		m.handleDirectRTT(msg.RTTMs)
 	case "stripe_answer":
-		m.handleStripeAnswer(msg.StripeID, msg.SDP)
+		if m.stripeHost != nil {
+			if err := m.stripeHost.HandleStripeAnswer(msg.StripeID, msg.SDP); err != nil {
+				log.Printf("transfer: stripe %d answer error: %v", msg.StripeID, err)
+			}
+		}
 	case "stripe_ice":
-		m.handleStripeICE(msg.StripeID, msg.Candidate)
+		if m.stripeHost != nil && len(msg.Candidate) > 0 {
+			if err := m.stripeHost.HandleStripeICE(msg.StripeID, msg.Candidate); err != nil {
+				log.Printf("transfer: stripe %d ice error: %v", msg.StripeID, err)
+			}
+		}
 	case "list_request":
 		m.handleListRequest(msg.Path, msg.RequestID)
 	case "file_request":
@@ -308,23 +303,30 @@ func (m *Manager) HandleMessage(data []byte) {
 			m.sendError("media", msg.RequestID, "asset_preview_seek: operation_id required")
 			return
 		}
-		parentOperation, err := strconv.ParseUint(msg.OperationID, 10, 64)
-		if err != nil || parentOperation == 0 {
+		parentOp, err := strconv.ParseUint(msg.OperationID, 10, 64)
+		if err != nil || parentOp == 0 {
 			m.sendError("media", msg.RequestID, "asset_preview_seek: invalid operation_id")
 			return
 		}
-		m.handleAssetPreviewSeek(msg.ID, msg.Quality, msg.StartOffset, msg.Generation, msg.RequestID, parentOperation)
+		m.handleAssetPreviewSeek(msg.ID, msg.Quality, msg.StartOffset, msg.Generation, msg.RequestID, parentOp)
 	default:
 		m.sendError("connection", msg.RequestID, "unknown message type: "+msg.Type)
 	}
 }
 
+func (m *Manager) downloadLimitReached(requestID string) bool {
+	if m.maxDownloads <= 0 || int(m.downloads.Load()) < m.maxDownloads {
+		return false
+	}
+	m.sendError("bulk", requestID, "share has reached its download limit")
+	if m.OnSessionExpired != nil {
+		m.OnSessionExpired()
+	}
+	return true
+}
+
 func (m *Manager) handleAlbumDownloadRequest(requestID string) {
-	if m.maxDownloads > 0 && int(m.downloads.Load()) >= m.maxDownloads {
-		m.sendError("bulk", requestID, "share has reached its download limit")
-		if m.OnSessionExpired != nil {
-			m.OnSessionExpired()
-		}
+	if m.downloadLimitReached(requestID) {
 		return
 	}
 	if requestID == "" {
@@ -368,78 +370,54 @@ func (m *Manager) handleAlbumArchiveAck(batchID string, partIndex int, rawOperat
 	if batch == nil || batch.requestID != batchID {
 		return
 	}
-	ack := albumArchiveAck{partIndex: partIndex, operationID: operationID, ok: ok}
 	select {
-	case batch.ack <- ack:
+	case batch.ack <- albumArchiveAck{partIndex: partIndex, operationID: operationID, ok: ok}:
 	default:
 	}
 }
 
 func (m *Manager) streamAlbumDownload(ctx context.Context, backend AlbumDownloadBackend, batch *albumBatch, operationID uint64, download AlbumDownload) {
-	currentOperation := operationID
-	defer func() { m.finishAlbumBatch(batch, currentOperation) }()
+	currentOp := operationID
+	defer func() { m.finishAlbumBatch(batch, currentOp) }()
 	if len(download.Archives) == 0 {
-		m.sendBulkErrorIfActive(currentOperation, batch.requestID, "album contains no downloadable assets")
+		m.sendBulkErrorIfActive(currentOp, batch.requestID, "album contains no downloadable assets")
 		return
 	}
 
 	var totalBytes int64
 	for index, archive := range download.Archives {
 		if index > 0 {
-			nextOperation, ok := m.advanceBulkOperation(currentOperation)
+			nextOp, ok := m.advanceBulkOperation(currentOp)
 			if !ok {
 				return
 			}
-			currentOperation = nextOperation
+			currentOp = nextOp
 		}
 		partIndex := index + 1
-		header := struct {
-			Type           string `json:"type"`
-			Name           string `json:"name"`
-			Size           int64  `json:"size"`
-			EstimatedSize  int64  `json:"estimated_size"`
-			MimeType       string `json:"mimeType"`
-			BinaryEnvelope bool   `json:"binary_envelope"`
-			Scope          string `json:"scope"`
-			RequestID      string `json:"request_id"`
-			OperationID    string `json:"operation_id"`
-			BatchID        string `json:"batch_id"`
-			PartIndex      int    `json:"part_index"`
-			PartCount      int    `json:"part_count"`
-		}{
-			Type: "file_header", Name: albumArchiveName(download.AlbumName, partIndex, len(download.Archives), time.Now()),
-			Size: 0, EstimatedSize: archive.EstimatedSize, MimeType: "application/zip", BinaryEnvelope: true,
-			Scope: "bulk", RequestID: batch.requestID, OperationID: operationIDString(currentOperation),
-			BatchID: batch.requestID, PartIndex: partIndex, PartCount: len(download.Archives),
+		suffix := ""
+		if len(download.Archives) > 1 {
+			suffix = "+" + strconv.Itoa(partIndex)
 		}
-		headerData, _ := json.Marshal(header)
-		if err := m.control.SendText(string(headerData)); err != nil {
+		archiveName := download.AlbumName + suffix + "-" + time.Now().Format("20060102_150405") + ".zip"
+		if err := m.sendControl(ctrl{
+			"type": "file_header", "name": archiveName,
+			"size": int64(0), "estimated_size": archive.EstimatedSize, "mimeType": "application/zip",
+			"binary_envelope": true, "scope": "bulk", "request_id": batch.requestID, "operation_id": operationIDString(currentOp),
+			"batch_id": batch.requestID, "part_index": partIndex, "part_count": len(download.Archives),
+		}); err != nil {
 			return
 		}
 
-		partBytes, partChunks, err := m.streamAlbumArchive(ctx, backend, archive.AssetIDs, currentOperation)
+		partBytes, partChunks, _, err := m.pumpBulk(ctx, currentOp, func(w io.Writer) error {
+			_, err := backend.StreamAlbumArchive(ctx, archive.AssetIDs, w)
+			return err
+		})
 		if err != nil {
-			m.sendBulkErrorIfActive(currentOperation, batch.requestID, "album archive transfer failed: "+err.Error())
+			m.sendBulkErrorIfActive(currentOp, batch.requestID, "album archive transfer failed: "+err.Error())
 			return
 		}
 		totalBytes += partBytes
-		var totalChunksPtr *int64
-		var transport string
-		if partChunks >= 0 {
-			totalChunksPtr = &partChunks
-		} else if partChunks == bulkTransportWebTransport {
-			transport = "webtransport"
-		}
-		end, _ := json.Marshal(struct {
-			Type        string `json:"type"`
-			Scope       string `json:"scope"`
-			RequestID   string `json:"request_id"`
-			OperationID string `json:"operation_id"`
-			BytesSent   string `json:"bytes_sent"`
-			TotalChunks *int64 `json:"total_chunks,omitempty"`
-			Transport   string `json:"transport,omitempty"`
-		}{"chunk_end", "bulk", batch.requestID, operationIDString(currentOperation), strconv.FormatInt(partBytes, 10), totalChunksPtr, transport})
-		if err := m.control.SendText(string(end)); err != nil {
+		if err := m.sendChunkEnd(batch.requestID, currentOp, partBytes, partChunks); err != nil {
 			return
 		}
 
@@ -447,19 +425,15 @@ func (m *Manager) streamAlbumDownload(ctx context.Context, backend AlbumDownload
 		var ack albumArchiveAck
 		select {
 		case ack = <-batch.ack:
-			if !timer.Stop() {
-				<-timer.C
-			}
+			timer.Stop()
 		case <-timer.C:
-			m.sendBulkErrorIfActive(currentOperation, batch.requestID, "album download acknowledgement timed out")
+			m.sendBulkErrorIfActive(currentOp, batch.requestID, "album download acknowledgement timed out")
 			return
 		case <-ctx.Done():
-			if !timer.Stop() {
-				<-timer.C
-			}
+			timer.Stop()
 			return
 		}
-		if !ack.ok || ack.partIndex != partIndex || ack.operationID != currentOperation {
+		if !ack.ok || ack.partIndex != partIndex || ack.operationID != currentOp {
 			return
 		}
 	}
@@ -468,30 +442,17 @@ func (m *Manager) streamAlbumDownload(ctx context.Context, backend AlbumDownload
 	if m.OnDownloadComplete != nil {
 		m.OnDownloadComplete(totalBytes)
 	}
-	complete, _ := json.Marshal(struct {
-		Type      string `json:"type"`
-		BatchID   string `json:"batch_id"`
-		PartCount int    `json:"part_count"`
-		BytesSent string `json:"bytes_sent"`
-	}{"album_download_complete", batch.requestID, len(download.Archives), strconv.FormatInt(totalBytes, 10)})
-	_ = m.control.SendText(string(complete))
-}
-
-func (m *Manager) streamAlbumArchive(ctx context.Context, backend AlbumDownloadBackend, assetIDs []string, operationID uint64) (int64, int64, error) {
-	total, totalChunks, _, err := m.pumpBulk(ctx, operationID, func(w io.Writer) error {
-		_, err := backend.StreamAlbumArchive(ctx, assetIDs, w)
-		return err
+	_ = m.sendControl(ctrl{
+		"type": "album_download_complete", "batch_id": batch.requestID,
+		"part_count": len(download.Archives), "bytes_sent": strconv.FormatInt(totalBytes, 10),
 	})
-	return total, totalChunks, err
 }
 
-func albumArchiveName(albumName string, partIndex, partCount int, now time.Time) string {
-	base := albumName + ".zip"
-	suffix := ""
-	if partCount > 1 {
-		suffix = "+" + strconv.Itoa(partIndex)
+func (m *Manager) stopThumbnailFallbackLocked() {
+	if m.thumbnailFallback != nil {
+		m.thumbnailFallback.Stop()
+		m.thumbnailFallback = nil
 	}
-	return strings.Replace(base, ".zip", suffix+"-"+now.Format("20060102_150405")+".zip", 1)
 }
 
 func (m *Manager) sendGallery() {
@@ -506,9 +467,7 @@ func (m *Manager) sendGallery() {
 	}
 
 	m.galleryMu.Lock()
-	if m.thumbnailFallback != nil {
-		m.thumbnailFallback.Stop()
-	}
+	m.stopThumbnailFallbackLocked()
 	if m.galleryCancel != nil {
 		m.galleryCancel()
 	}
@@ -523,16 +482,12 @@ func (m *Manager) sendGallery() {
 	m.thumbnailBatchActive = false
 	m.thumbnailBatchRequestID = ""
 	m.thumbnailSeenRequestIDs = make(map[string]struct{})
-	m.thumbnailFallback = nil
 	m.galleryMu.Unlock()
 
-	data, _ := json.Marshal(struct {
-		Type          string `json:"type"`
-		ThumbnailMode string `json:"thumbnailMode"`
-		Gallery
-	}{Type: "thumbnail_list", ThumbnailMode: "pull-v1", Gallery: gallery})
-	log.Printf("transfer gallery: sending thumbnail_list items=%d bytes=%d", len(gallery.Items), len(data))
-	if err := m.control.SendText(string(data)); err != nil {
+	if err := m.sendControl(ctrl{
+		"type": "thumbnail_list", "thumbnailMode": "pull-v1",
+		"albumName": gallery.AlbumName, "albumDescription": gallery.AlbumDescription, "items": gallery.Items,
+	}); err != nil {
 		log.Printf("transfer gallery: send thumbnail_list failed: %v", err)
 		return
 	}
@@ -553,23 +508,19 @@ func (m *Manager) startLegacyThumbnailFallback(generation uint64) {
 		m.galleryMu.Unlock()
 		return
 	}
-	if m.thumbnailFallback != nil {
-		m.thumbnailFallback.Stop()
-	}
+	m.stopThumbnailFallbackLocked()
 	m.thumbnailMode = thumbnailModeLegacy
-	m.thumbnailFallback = nil
 	items := append([]GalleryItem(nil), m.galleryItems...)
 	ctx := m.galleryContext
 	m.galleryMu.Unlock()
 
 	sent, failed, failedIndices := m.sendGalleryThumbnails(ctx, generation, items, 0)
 	log.Printf("transfer gallery: legacy thumbnail stream finished sent=%d failed=%d", sent, failed)
-	data, _ := json.Marshal(struct {
-		Type          string `json:"type"`
-		Sent          int    `json:"sent"`
-		Failed        int    `json:"failed"`
-		FailedIndices []int  `json:"failed_indices,omitempty"`
-	}{Type: "thumbnail_complete", Sent: sent, Failed: failed, FailedIndices: failedIndices})
+	msg := ctrl{"type": "thumbnail_complete", "sent": sent, "failed": failed}
+	if len(failedIndices) > 0 {
+		msg["failed_indices"] = failedIndices
+	}
+	data, _ := json.Marshal(msg)
 	m.galleryMu.Lock()
 	if m.galleryGeneration != generation || m.thumbnailMode != thumbnailModeLegacy || ctx.Err() != nil {
 		m.galleryMu.Unlock()
@@ -593,56 +544,45 @@ func (m *Manager) handleThumbnailBatchRequest(start, count int, requestID string
 	}
 
 	m.galleryMu.Lock()
-	if start >= len(m.galleryItems) {
-		m.galleryMu.Unlock()
-		m.sendError("media", requestID, "thumbnail batch start outside gallery")
-		return
+	var errMsg string
+	_, seen := m.thumbnailSeenRequestIDs[requestID]
+	switch {
+	case start >= len(m.galleryItems):
+		errMsg = "thumbnail batch start outside gallery"
+	case m.thumbnailMode == thumbnailModeLegacy:
+		errMsg = "thumbnail batch unavailable after legacy stream started"
+	case seen:
+		errMsg = "thumbnail batch request_id already used"
+	case m.thumbnailBatchActive:
+		errMsg = "thumbnail batch already active"
 	}
-	if m.thumbnailMode == thumbnailModeLegacy {
+	if errMsg != "" {
 		m.galleryMu.Unlock()
-		m.sendError("media", requestID, "thumbnail batch unavailable after legacy stream started")
-		return
-	}
-	if _, seen := m.thumbnailSeenRequestIDs[requestID]; seen {
-		m.galleryMu.Unlock()
-		m.sendError("media", requestID, "thumbnail batch request_id already used")
-		return
-	}
-	if m.thumbnailBatchActive {
-		m.galleryMu.Unlock()
-		m.sendError("media", requestID, "thumbnail batch already active")
+		m.sendError("media", requestID, errMsg)
 		return
 	}
 	if m.thumbnailMode == thumbnailModeWaiting {
 		m.thumbnailMode = thumbnailModePull
-		if m.thumbnailFallback != nil {
-			m.thumbnailFallback.Stop()
-			m.thumbnailFallback = nil
-		}
+		m.stopThumbnailFallbackLocked()
 	}
-	end := min(start+count, len(m.galleryItems))
-	items := append([]GalleryItem(nil), m.galleryItems[start:end]...)
-	generation := m.galleryGeneration
-	ctx := m.galleryContext
+	items := append([]GalleryItem(nil), m.galleryItems[start:min(start+count, len(m.galleryItems))]...)
+	generation, ctx := m.galleryGeneration, m.galleryContext
 	m.thumbnailSeenRequestIDs[requestID] = struct{}{}
 	m.thumbnailBatchActive = true
 	m.thumbnailBatchRequestID = requestID
 	m.galleryMu.Unlock()
+
 	go m.sendThumbnailBatch(ctx, generation, start, items, requestID)
 }
 
 func (m *Manager) sendThumbnailBatch(ctx context.Context, generation uint64, start int, items []GalleryItem, requestID string) {
 	sent, failed, failedIndices := m.sendGalleryThumbnails(ctx, generation, items, start)
 	log.Printf("transfer gallery: thumbnail batch start=%d count=%d sent=%d failed=%d", start, len(items), sent, failed)
-	data, _ := json.Marshal(struct {
-		Type          string `json:"type"`
-		RequestID     string `json:"request_id,omitempty"`
-		Start         int    `json:"start"`
-		Count         int    `json:"count"`
-		Sent          int    `json:"sent"`
-		Failed        int    `json:"failed"`
-		FailedIndices []int  `json:"failed_indices,omitempty"`
-	}{Type: "thumbnail_batch_complete", RequestID: requestID, Start: start, Count: len(items), Sent: sent, Failed: failed, FailedIndices: failedIndices})
+	msg := ctrl{"type": "thumbnail_batch_complete", "request_id": requestID, "start": start, "count": len(items), "sent": sent, "failed": failed}
+	if len(failedIndices) > 0 {
+		msg["failed_indices"] = failedIndices
+	}
+	data, _ := json.Marshal(msg)
 	m.galleryMu.Lock()
 	if m.galleryGeneration != generation || m.thumbnailMode != thumbnailModePull || m.thumbnailBatchRequestID != requestID || ctx.Err() != nil {
 		m.galleryMu.Unlock()
@@ -657,117 +597,92 @@ func (m *Manager) sendThumbnailBatch(ctx context.Context, generation uint64, sta
 	}
 }
 
-type thumbnailJob struct {
-	index int
-	item  GalleryItem
-}
-
-type thumbnailResult struct {
-	index int
-	id    string
-	data  []byte
-	err   error
-}
-
 func (m *Manager) sendGalleryThumbnails(ctx context.Context, generation uint64, items []GalleryItem, indexOffset int) (int, int, []int) {
 	total := len(items)
 	if total == 0 {
 		return 0, 0, nil
 	}
+	type thumbResult struct {
+		index int
+		id    string
+		data  []byte
+		err   error
+	}
+
 	workCtx, cancelWork := context.WithCancel(ctx)
 	defer cancelWork()
 
-	workers := maxConcurrentGalleryThumbnails
-	if total < workers {
-		workers = total
-	}
-	jobs := make(chan thumbnailJob)
-	results := make(chan thumbnailResult, workers)
+	workers := min(total, maxConcurrentGalleryThumbnails)
+	jobs := make(chan int)
+	results := make(chan thumbResult, workers)
 	var wg sync.WaitGroup
 
-	for worker := 0; worker < workers; worker++ {
+	for range workers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for job := range jobs {
+			for i := range jobs {
 				if workCtx.Err() != nil {
 					return
 				}
 				var buf bytes.Buffer
-				_, err := m.gallery.GetThumbnail(workCtx, job.item.ID, &buf)
-				result := thumbnailResult{
-					index: job.index,
-					id:    job.item.ID,
-					data:  buf.Bytes(),
-					err:   err,
-				}
+				_, err := m.gallery.GetThumbnail(workCtx, items[i].ID, &buf)
 				select {
-				case results <- result:
+				case results <- thumbResult{index: indexOffset + i, id: items[i].ID, data: buf.Bytes(), err: err}:
 				case <-workCtx.Done():
 					return
 				}
 			}
 		}()
 	}
-
 	go func() {
 		defer close(jobs)
-		for i := 0; i < total; i++ {
+		for i := range total {
 			select {
-			case jobs <- thumbnailJob{index: indexOffset + i, item: items[i]}:
+			case jobs <- i:
 			case <-workCtx.Done():
 				return
 			}
 		}
 	}()
-
 	go func() {
 		wg.Wait()
 		close(results)
 	}()
 
-	sentThumbs := 0
-	failedThumbs := 0
-	failedIndices := make([]int, 0)
-	accounted := make(map[int]struct{}, total)
-	for result := range results {
-		accounted[result.index] = struct{}{}
-		if result.err != nil {
-			failedThumbs++
-			failedIndices = append(failedIndices, result.index)
-			log.Printf("transfer gallery: thumbnail fetch failed index=%d id=%s: %v", result.index, result.id, result.err)
+	var sentThumbs int
+	var failedIndices []int
+	accounted := make([]bool, total)
+	for res := range results {
+		accounted[res.index-indexOffset] = true
+		if res.err != nil {
+			failedIndices = append(failedIndices, res.index)
+			log.Printf("transfer gallery: thumbnail fetch failed index=%d id=%s: %v", res.index, res.id, res.err)
 			continue
 		}
-		if err := m.sendThumbnailWithBackpressure(workCtx, generation, encodeThumbnailFrame(uint16(result.index), result.data)); err != nil {
-			log.Printf("transfer gallery: thumbnail send failed index=%d id=%s bytes=%d: %v", result.index, result.id, len(result.data), err)
-			failedThumbs++
-			failedIndices = append(failedIndices, result.index)
+		if err := m.sendThumbnailWithBackpressure(workCtx, generation, encodeThumbnailFrame(uint16(res.index), res.data)); err != nil {
+			log.Printf("transfer gallery: thumbnail send failed index=%d id=%s bytes=%d: %v", res.index, res.id, len(res.data), err)
+			failedIndices = append(failedIndices, res.index)
 			cancelWork()
 			continue
 		}
 		sentThumbs++
 	}
 	if ctx.Err() == nil {
-		for index := indexOffset; index < indexOffset+total; index++ {
-			if _, ok := accounted[index]; !ok {
-				failedThumbs++
-				failedIndices = append(failedIndices, index)
+		for i, ok := range accounted {
+			if !ok {
+				failedIndices = append(failedIndices, indexOffset+i)
 			}
 		}
 	}
 	sort.Ints(failedIndices)
-	return sentThumbs, failedThumbs, failedIndices
+	return sentThumbs, len(failedIndices), failedIndices
 }
 
 func (m *Manager) sendThumbnailWithBackpressure(ctx context.Context, generation uint64, data []byte) error {
-	for m.media.BufferedAmount() > maxBuffer {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(sleepInterval):
-		}
+	if err := waitBackpressure(ctx, m.media); err != nil {
+		return err
 	}
-
 	m.galleryMu.Lock()
 	defer m.galleryMu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -780,375 +695,202 @@ func (m *Manager) sendThumbnailWithBackpressure(ctx context.Context, generation 
 }
 
 func (m *Manager) handleListRequest(subpath, requestID string) {
-	if m.maxDownloads > 0 && int(m.downloads.Load()) >= m.maxDownloads {
-		m.sendError("bulk", requestID, "share has reached its download limit")
-		if m.OnSessionExpired != nil {
-			m.OnSessionExpired()
-		}
+	if m.downloadLimitReached(requestID) {
 		return
 	}
-
 	if m.client == nil {
 		m.sendError("connection", requestID, "share unavailable: client not initialized")
 		return
 	}
-
 	files, err := m.client.ListFiles(subpath)
 	if err != nil {
 		m.sendError("connection", requestID, "share unavailable: "+err.Error())
 		return
 	}
-
-	resp := struct {
-		Type  string                 `json:"type"`
-		Files []cloudwebdav.FileInfo `json:"files"`
-	}{
-		Type:  "file_list",
-		Files: files,
-	}
-
-	data, err := json.Marshal(resp)
-	if err != nil {
-		m.sendError("connection", requestID, "internal error")
-		return
-	}
-	_ = m.control.SendText(string(data))
+	_ = m.sendControl(ctrl{"type": "file_list", "files": files})
 }
 
 func (m *Manager) handleFileRequest(filePath, requestID string) {
-	if m.maxDownloads > 0 && int(m.downloads.Load()) >= m.maxDownloads {
-		m.sendError("bulk", requestID, "share has reached its download limit")
-		if m.OnSessionExpired != nil {
-			m.OnSessionExpired()
-		}
+	if m.downloadLimitReached(requestID) {
 		return
 	}
-
 	if strings.Contains(filePath, "..") {
 		m.sendError("bulk", requestID, "invalid path")
 		return
 	}
-
 	if filePath == "" {
 		m.sendError("bulk", requestID, "file path required")
 		return
 	}
-
 	operationID, ok := m.acquireBulk(requestID)
 	if !ok {
 		return
 	}
-
-	dir := path.Dir(filePath)
-	name := path.Base(filePath)
+	dir, name := path.Dir(filePath), path.Base(filePath)
 	if dir == "." {
 		dir = ""
 	}
-
 	if m.client == nil {
-		m.sendBulkErrorIfActive(operationID, requestID, "share unavailable: client not initialized")
-		m.releaseBulk(operationID)
+		m.failBulk(operationID, requestID, "share unavailable: client not initialized")
 		return
 	}
-
 	files, err := m.client.ListFiles(dir)
 	if err != nil {
-		m.sendBulkErrorIfActive(operationID, requestID, "share unavailable")
-		m.releaseBulk(operationID)
+		m.failBulk(operationID, requestID, "share unavailable")
 		return
 	}
 
 	var fileInfo *cloudwebdav.FileInfo
-	for _, f := range files {
-		if f.Name == name {
-			fi := f
-			fileInfo = &fi
+	for i := range files {
+		if files[i].Name == name {
+			fileInfo = &files[i]
 			break
 		}
 	}
 	if fileInfo == nil {
-		m.sendBulkErrorIfActive(operationID, requestID, "file not found: "+name)
-		m.releaseBulk(operationID)
+		m.failBulk(operationID, requestID, "file not found: "+name)
 		return
 	}
 
 	sha1 := fileInfo.SHA1
 	if sha1 == "" {
-		// Nextcloud public shares don't expose oc:checksums in PROPFIND.
-		// Fall back to the ShareBridge NC extension endpoint.
+		// Nextcloud public shares don't expose oc:checksums in PROPFIND; fall back to the NC extension endpoint.
 		sha1 = m.client.GetSHA1(filePath)
 	}
-
-	header := struct {
-		Type           string `json:"type"`
-		Name           string `json:"name"`
-		Size           int64  `json:"size"`
-		MimeType       string `json:"mimeType"`
-		SHA1           string `json:"sha1,omitempty"`
-		BinaryEnvelope bool   `json:"binary_envelope"`
-		Scope          string `json:"scope"`
-		RequestID      string `json:"request_id,omitempty"`
-		OperationID    string `json:"operation_id"`
-	}{
-		Type:           "file_header",
-		Name:           fileInfo.Name,
-		Size:           fileInfo.Size,
-		MimeType:       fileInfo.ContentType,
-		SHA1:           sha1,
-		BinaryEnvelope: true,
-		Scope:          "bulk",
-		RequestID:      requestID,
-		OperationID:    operationIDString(operationID),
-	}
-	headerData, _ := json.Marshal(header)
-	if err := m.control.SendText(string(headerData)); err != nil {
+	if err := m.sendFileHeader(fileInfo.Name, fileInfo.Size, fileInfo.ContentType, sha1, requestID, operationID); err != nil {
 		m.releaseBulk(operationID)
 		return
 	}
 
-	go m.streamFile(resolveRequestPath(dir, fileInfo), requestID, operationID)
+	reqPath := fileInfo.RequestPath
+	if reqPath != "" && dir != "" {
+		reqPath = path.Join(dir, reqPath)
+	}
+	go m.streamFile(reqPath, requestID, operationID)
 }
 
-func (m *Manager) handleAssetRequest(id string, quality string, requestID string) {
+func (m *Manager) handleAssetRequest(id, quality, requestID string) {
 	log.Printf("transfer: asset_request id=%s quality=%s", id, quality)
-	if m.maxDownloads > 0 && int(m.downloads.Load()) >= m.maxDownloads {
-		m.sendError("bulk", requestID, "share has reached its download limit")
-		if m.OnSessionExpired != nil {
-			m.OnSessionExpired()
-		}
+	if m.downloadLimitReached(requestID) {
 		return
 	}
-
 	if id == "" {
 		m.sendError("bulk", requestID, "asset id required")
 		return
 	}
-
-	quality, ok := normalizeAssetQuality(quality)
-	if !ok {
+	switch quality {
+	case "", "original":
+		quality = "original"
+	case "thumbnail", "video":
+	default:
 		m.sendError("bulk", requestID, "unsupported asset quality: "+quality)
 		return
 	}
-
 	operationID, ok := m.acquireBulk(requestID)
 	if !ok {
 		return
 	}
-
 	if m.gallery == nil {
-		m.sendBulkErrorIfActive(operationID, requestID, "share unavailable: client not initialized")
-		m.releaseBulk(operationID)
+		m.failBulk(operationID, requestID, "share unavailable: client not initialized")
 		return
 	}
 
 	assetName, assetSize, assetMimeType, err := m.gallery.GetAssetInfo(context.Background(), id)
 	if err != nil {
-		m.sendBulkErrorIfActive(operationID, requestID, "asset info unavailable: "+err.Error())
-		m.releaseBulk(operationID)
+		m.failBulk(operationID, requestID, "asset info unavailable: "+err.Error())
 		log.Printf("transfer: GetAssetInfo failed id=%s: %v", id, err)
 		return
 	}
-
-	header := struct {
-		Type           string `json:"type"`
-		Name           string `json:"name"`
-		Size           int64  `json:"size"`
-		MimeType       string `json:"mimeType"`
-		SHA1           string `json:"sha1,omitempty"`
-		BinaryEnvelope bool   `json:"binary_envelope"`
-		Scope          string `json:"scope"`
-		RequestID      string `json:"request_id,omitempty"`
-		OperationID    string `json:"operation_id"`
-	}{
-		Type:           "file_header",
-		Name:           assetName,
-		Size:           assetSize,
-		MimeType:       assetMimeType,
-		SHA1:           "",
-		BinaryEnvelope: true,
-		Scope:          "bulk",
-		RequestID:      requestID,
-		OperationID:    operationIDString(operationID),
-	}
-	headerData, _ := json.Marshal(header)
-	if err := m.control.SendText(string(headerData)); err != nil {
+	if err := m.sendFileHeader(assetName, assetSize, assetMimeType, "", requestID, operationID); err != nil {
 		log.Printf("transfer: file_header send failed: %v", err)
 		m.releaseBulk(operationID)
 		return
 	}
 
-	go func() { m.streamAsset(id, quality, requestID, operationID) }()
+	go m.streamBulk(requestID, operationID, func(ctx context.Context, w io.Writer) error {
+		if quality == "thumbnail" {
+			_, err := m.gallery.GetThumbnail(ctx, id, w)
+			return err
+		}
+		_, err := m.gallery.GetAsset(ctx, id, quality, w)
+		return err
+	})
 }
 
-func (m *Manager) handleAssetPreviewRequest(id string, quality string, generation int, requestID string) {
+func (m *Manager) handleAssetPreviewRequest(id, quality string, generation int, requestID string) {
 	log.Printf("transfer: asset_preview_request id=%s quality=%s generation=%d", id, quality, generation)
-	if id == "" {
-		m.sendError("media", requestID, "asset id required")
+	normalized, qualityOK := normalizePreviewQuality(quality)
+	var errMsg string
+	switch {
+	case id == "":
+		errMsg = "asset id required"
+	case !qualityOK:
+		errMsg = "unsupported preview quality: " + quality
+	case m.gallery == nil:
+		errMsg = "share unavailable: client not initialized"
+	case generation < 0 || uint64(generation) > uint64(^uint32(0)):
+		errMsg = "preview generation out of range"
+	}
+	if errMsg != "" {
+		m.sendError("media", requestID, errMsg)
 		return
 	}
+	quality = normalized
 
-	quality, ok := normalizePreviewQuality(quality)
-	if !ok {
-		m.sendError("media", requestID, "unsupported preview quality: "+quality)
-		return
-	}
-
-	if m.gallery == nil {
-		m.sendError("media", requestID, "share unavailable: client not initialized")
-		return
-	}
-	if generation < 0 || uint64(generation) > uint64(^uint32(0)) {
-		m.sendError("media", requestID, "preview generation out of range")
-		return
-	}
-
-	ctx, mediaOperation := m.beginMedia(id, quality, uint32(generation))
+	m.mediaMu.Lock()
+	ctx, mediaOperation := m.beginMediaLocked(id, quality, uint32(generation))
+	m.mediaMu.Unlock()
 
 	mimeType := "image/jpeg"
+	_, previewSize, _, _ := m.gallery.GetAssetInfo(context.Background(), id)
+	var genPtr *int
+	var offsetPtr *int64
+	streamGen := uint32(0)
 	if quality == "video" {
 		mimeType = "video/mp4"
-	}
-
-	// Get file size for Content-Length. For video, prefer the transcoded
-	// Content-Length from Immich's /video/playback endpoint via HEAD so
-	// the browser can calculate accurate byte offsets for seeking.
-	// Never forward the original asset size for video — it can differ
-	// significantly from the transcoded stream and Chrome will mis-seek.
-	_, previewSize, _, _ := m.gallery.GetAssetInfo(context.Background(), id)
-	if quality == "video" {
-		transcodedSize, err := m.gallery.HeadVideoPlayback(context.Background(), id)
-		if err == nil && transcodedSize > 0 {
+		// Prefer transcoded Content-Length so Chrome calculates accurate seek offsets.
+		if transcodedSize, err := m.gallery.HeadVideoPlayback(context.Background(), id); err == nil && transcodedSize > 0 {
 			log.Printf("transfer: video preview using transcoded size=%d (original=%d)", transcodedSize, previewSize)
 			previewSize = transcodedSize
 		} else {
-			// No accurate size available — don't mislead Chrome with the
-			// original file size.  The SW will serve without Content-Length
-			// and Chrome can still seek via byte-range probes after parsing
-			// the moov atom.
 			log.Printf("transfer: video preview no transcoded size (head_err=%v), omitting Content-Length", err)
 			previewSize = 0
 		}
-
-		header := struct {
-			Type           string `json:"type"`
-			ID             string `json:"id"`
-			MimeType       string `json:"mimeType"`
-			Size           int64  `json:"size"`
-			BinaryEnvelope bool   `json:"binary_envelope"`
-			Generation     int    `json:"generation"`
-			ByteOffset     int64  `json:"byte_offset"`
-			Scope          string `json:"scope"`
-			RequestID      string `json:"request_id,omitempty"`
-			OperationID    string `json:"operation_id"`
-		}{
-			Type:           "asset_preview_header",
-			ID:             id,
-			MimeType:       mimeType,
-			Size:           previewSize,
-			BinaryEnvelope: true,
-			Generation:     generation,
-			ByteOffset:     0,
-			Scope:          "media",
-			RequestID:      requestID,
-			OperationID:    operationIDString(mediaOperation),
-		}
-		headerData, _ := json.Marshal(header)
-		if err := m.sendMediaControlIfCurrent(mediaOperation, string(headerData)); err != nil {
-			log.Printf("transfer: asset_preview_header send failed id=%s: %v", id, err)
-			m.finishMedia(mediaOperation)
-			return
-		}
-		log.Printf("transfer: asset_preview_header sent id=%s mime=%s size=%d generation=%d", id, mimeType, previewSize, generation)
-
-		go m.streamAssetPreview(ctx, id, quality, uint32(generation), chunkSize, mediaOperation, requestID)
-		return
+		zeroOffset := int64(0)
+		genPtr, offsetPtr, streamGen = &generation, &zeroOffset, uint32(generation)
 	}
 
-	// Non-video preview path (unchanged).
-	header := struct {
-		Type           string `json:"type"`
-		ID             string `json:"id"`
-		MimeType       string `json:"mimeType"`
-		Size           int64  `json:"size"`
-		BinaryEnvelope bool   `json:"binary_envelope"`
-		Scope          string `json:"scope"`
-		RequestID      string `json:"request_id,omitempty"`
-		OperationID    string `json:"operation_id"`
-	}{
-		Type:           "asset_preview_header",
-		ID:             id,
-		MimeType:       mimeType,
-		Size:           previewSize,
-		BinaryEnvelope: true,
-		Scope:          "media",
-		RequestID:      requestID,
-		OperationID:    operationIDString(mediaOperation),
-	}
-	headerData, _ := json.Marshal(header)
-	if err := m.sendMediaControlIfCurrent(mediaOperation, string(headerData)); err != nil {
+	if err := m.sendPreviewHeader(mediaOperation, id, mimeType, requestID, previewSize, genPtr, offsetPtr); err != nil {
 		log.Printf("transfer: asset_preview_header send failed id=%s: %v", id, err)
 		m.finishMedia(mediaOperation)
 		return
 	}
-	log.Printf("transfer: asset_preview_header sent id=%s mime=%s size=%d", id, mimeType, previewSize)
+	log.Printf("transfer: asset_preview_header sent id=%s mime=%s size=%d generation=%d", id, mimeType, previewSize, streamGen)
 
-	go m.streamAssetPreview(ctx, id, quality, 0, chunkSize, mediaOperation, requestID)
+	go func() {
+		pr, pw := io.Pipe()
+		defer pr.Close()
+		go func() {
+			_, err := m.gallery.GetAsset(ctx, id, quality, pw)
+			pw.CloseWithError(err)
+		}()
+		m.streamAssetPreviewFromReader(ctx, id, pr, streamGen, mediaOperation, requestID)
+	}()
 }
 
 func (m *Manager) streamFile(filePath, requestID string, operationID uint64) {
-	defer m.releaseBulk(operationID)
-
-	ctx := m.bulkContext()
-	totalBytes, totalChunks, sendFailed, err := m.pumpBulk(ctx, operationID, func(w io.Writer) error {
+	m.streamBulk(requestID, operationID, func(_ context.Context, w io.Writer) error {
 		_, err := m.client.GetFile(filePath, w)
 		return err
 	})
-	if err != nil {
-		if !sendFailed {
-			m.sendBulkErrorIfActive(operationID, requestID, "transfer failed: "+err.Error())
-		}
-		return
-	}
-
-	var totalChunksPtr *int64
-	var transport string
-	if totalChunks >= 0 {
-		totalChunksPtr = &totalChunks
-	} else if totalChunks == bulkTransportWebTransport {
-		transport = "webtransport"
-	}
-	end := struct {
-		Type        string `json:"type"`
-		Scope       string `json:"scope"`
-		RequestID   string `json:"request_id,omitempty"`
-		OperationID string `json:"operation_id"`
-		BytesSent   string `json:"bytes_sent"`
-		TotalChunks *int64 `json:"total_chunks,omitempty"`
-		Transport   string `json:"transport,omitempty"`
-	}{Type: "chunk_end", Scope: "bulk", RequestID: requestID, OperationID: operationIDString(operationID), BytesSent: strconv.FormatInt(totalBytes, 10), TotalChunks: totalChunksPtr, Transport: transport}
-	endData, _ := json.Marshal(end)
-	if err := m.control.SendText(string(endData)); err != nil {
-		return
-	}
-
-	m.downloads.Add(1)
-	if m.OnDownloadComplete != nil {
-		m.OnDownloadComplete(totalBytes)
-	}
 }
 
-func (m *Manager) streamAsset(id string, quality string, requestID string, operationID uint64) {
+func (m *Manager) streamBulk(requestID string, operationID uint64, produce func(context.Context, io.Writer) error) {
 	defer m.releaseBulk(operationID)
 
 	ctx := m.bulkContext()
 	totalBytes, totalChunks, sendFailed, err := m.pumpBulk(ctx, operationID, func(w io.Writer) error {
-		var err error
-		if quality == "thumbnail" {
-			_, err = m.gallery.GetThumbnail(ctx, id, w)
-		} else {
-			_, err = m.gallery.GetAsset(ctx, id, quality, w)
-		}
-		return err
+		return produce(ctx, w)
 	})
 	if err != nil {
 		if !sendFailed {
@@ -1156,113 +898,62 @@ func (m *Manager) streamAsset(id string, quality string, requestID string, opera
 		}
 		return
 	}
-
-	var totalChunksPtr *int64
-	var transport string
-	if totalChunks >= 0 {
-		totalChunksPtr = &totalChunks
-	} else if totalChunks == bulkTransportWebTransport {
-		transport = "webtransport"
-	}
-	end := struct {
-		Type        string `json:"type"`
-		Scope       string `json:"scope"`
-		RequestID   string `json:"request_id,omitempty"`
-		OperationID string `json:"operation_id"`
-		BytesSent   string `json:"bytes_sent"`
-		TotalChunks *int64 `json:"total_chunks,omitempty"`
-		Transport   string `json:"transport,omitempty"`
-	}{Type: "chunk_end", Scope: "bulk", RequestID: requestID, OperationID: operationIDString(operationID), BytesSent: strconv.FormatInt(totalBytes, 10), TotalChunks: totalChunksPtr, Transport: transport}
-	endData, _ := json.Marshal(end)
-	if err := m.control.SendText(string(endData)); err != nil {
+	if err := m.sendChunkEnd(requestID, operationID, totalBytes, totalChunks); err != nil {
 		return
 	}
-
 	m.downloads.Add(1)
 	if m.OnDownloadComplete != nil {
 		m.OnDownloadComplete(totalBytes)
 	}
 }
 
-func (m *Manager) handleAssetPreviewSeek(id string, quality string, startOffset int64, generation int, requestID string, parentOperation uint64) {
+func (m *Manager) handleAssetPreviewSeek(id, quality string, startOffset int64, generation int, requestID string, parentOperation uint64) {
 	log.Printf("transfer: asset_preview_seek id=%s start_offset=%d generation=%d", id, startOffset, generation)
-	if id == "" || quality == "" {
-		m.sendMediaErrorIfActive(parentOperation, requestID, "asset_preview_seek: id and quality required")
-		return
+	normalizedQuality, qualityOK := normalizePreviewQuality(quality)
+	var errMsg string
+	switch {
+	case id == "" || quality == "":
+		errMsg = "asset_preview_seek: id and quality required"
+	case startOffset < 0:
+		errMsg = "asset_preview_seek: start_offset must be >= 0"
+	case !qualityOK || normalizedQuality != "video":
+		errMsg = "asset_preview_seek: video quality required"
+	case generation <= 0 || uint64(generation) > uint64(^uint32(0)):
+		errMsg = "asset_preview_seek: generation out of range"
+	case m.gallery == nil:
+		errMsg = "share unavailable: client not initialized"
 	}
-	if startOffset < 0 {
-		m.sendMediaErrorIfActive(parentOperation, requestID, "asset_preview_seek: start_offset must be >= 0")
-		return
-	}
-	normalizedQuality, ok := normalizePreviewQuality(quality)
-	if !ok || normalizedQuality != "video" {
-		m.sendMediaErrorIfActive(parentOperation, requestID, "asset_preview_seek: video quality required")
-		return
-	}
-	if generation <= 0 || uint64(generation) > uint64(^uint32(0)) {
-		m.sendMediaErrorIfActive(parentOperation, requestID, "asset_preview_seek: generation out of range")
-		return
-	}
-	if m.gallery == nil {
-		m.sendMediaErrorIfActive(parentOperation, requestID, "share unavailable: client not initialized")
+	if errMsg != "" {
+		m.sendMediaErrorIfActive(parentOperation, requestID, errMsg)
 		return
 	}
 	if !m.isCurrentMediaOperation(parentOperation, id, normalizedQuality) {
 		return
 	}
 
-	// Single GET with first-byte validation — do NOT cancel the old stream yet.
-	// We validate the Immich Range request succeeds before tearing anything down.
+	// Single GET with first-byte validation before cancelling the old stream.
 	pr, pw := io.Pipe()
-
 	go func() {
 		_, err := m.gallery.GetAssetRange(context.Background(), id, quality, startOffset, pw)
 		pw.CloseWithError(err)
 	}()
 
-	// Read first byte to validate the Immich response arrived.
 	firstByte := make([]byte, 1)
-	_, readErr := io.ReadFull(pr, firstByte)
-	if readErr != nil {
+	if _, readErr := io.ReadFull(pr, firstByte); readErr != nil {
 		pr.Close()
 		log.Printf("transfer: seek validation failed id=%s start_offset=%d: %v", id, startOffset, readErr)
 		m.sendMediaErrorIfActive(parentOperation, requestID, "preview seek failed: "+readErr.Error())
 		return
 	}
 
-	// Validation succeeded. Atomically accept only a strictly newer generation;
-	// a delayed older seek is stale and must not replace the active media stream.
+	// Accept only a strictly newer generation so delayed seeks cannot replace an active stream.
 	ctx, mediaOperation, accepted := m.beginMediaIfNewer(parentOperation, id, normalizedQuality, uint32(generation))
 	if !accepted {
 		_ = pr.Close()
 		return
 	}
 
-	// Send header with byte_offset so the page knows where this stream starts.
-	header := struct {
-		Type           string `json:"type"`
-		ID             string `json:"id"`
-		MimeType       string `json:"mimeType"`
-		Size           int64  `json:"size"`
-		BinaryEnvelope bool   `json:"binary_envelope"`
-		Generation     int    `json:"generation"`
-		ByteOffset     int64  `json:"byte_offset"`
-		Scope          string `json:"scope"`
-		RequestID      string `json:"request_id,omitempty"`
-		OperationID    string `json:"operation_id"`
-	}{
-		Type:           "asset_preview_header",
-		ID:             id,
-		MimeType:       "video/mp4",
-		BinaryEnvelope: true,
-		Generation:     generation,
-		ByteOffset:     startOffset,
-		Scope:          "media",
-		RequestID:      requestID,
-		OperationID:    operationIDString(mediaOperation),
-	}
-	headerData, _ := json.Marshal(header)
-	if err := m.sendMediaControlIfCurrent(mediaOperation, string(headerData)); err != nil {
+	if err := m.sendPreviewHeader(mediaOperation, id, "video/mp4", requestID, 0, &generation, &startOffset); err != nil {
 		log.Printf("transfer: seek header send failed id=%s: %v", id, err)
 		pr.Close()
 		m.finishMedia(mediaOperation)
@@ -1270,42 +961,22 @@ func (m *Manager) handleAssetPreviewSeek(id string, quality string, startOffset 
 	}
 	log.Printf("transfer: seek header sent id=%s byte_offset=%d generation=%d", id, startOffset, generation)
 
-	// Prepend the already-read byte and stream from the pipe via a fresh goroutine.
-	reader := io.MultiReader(bytes.NewReader(firstByte), pr)
-	go m.streamAssetPreviewFromReader(ctx, id, reader, uint32(generation), chunkSize, mediaOperation, requestID)
-}
-
-func (m *Manager) streamAssetPreview(ctx context.Context, id string, quality string, generation uint32, bufSize int, mediaOperation uint64, requestID string) {
-	pr, pw := io.Pipe()
-	defer pr.Close()
-
-	go func() {
-		_, err := m.gallery.GetAsset(ctx, id, quality, pw)
-		pw.CloseWithError(err)
-	}()
-
-	m.streamAssetPreviewFromReader(ctx, id, pr, generation, bufSize, mediaOperation, requestID)
+	go m.streamAssetPreviewFromReader(ctx, id, io.MultiReader(bytes.NewReader(firstByte), pr), uint32(generation), mediaOperation, requestID)
 }
 
 // streamAssetPreviewFromReader streams chunks from reader, guarded by both the
 // media operation and the video generation.
-func (m *Manager) streamAssetPreviewFromReader(ctx context.Context, id string, reader io.Reader, generation uint32, bufSize int, mediaOperation uint64, requestID string) {
+func (m *Manager) streamAssetPreviewFromReader(ctx context.Context, id string, reader io.Reader, generation uint32, mediaOperation uint64, requestID string) {
 	defer m.finishMedia(mediaOperation)
 
 	var totalBytes int64
 	var transferErr error
 	chunksSent := 0
-	if bufSize <= 0 || bufSize > chunkSize {
-		bufSize = chunkSize
-	}
-	buf := make([]byte, bufSize)
+	buf := make([]byte, chunkSize)
 	for {
-		// Check generation before every read. If stale, abort immediately.
-		select {
-		case <-ctx.Done():
+		if ctx.Err() != nil {
 			log.Printf("transfer: preview stream cancelled generation=%d bytes=%d", generation, totalBytes)
 			return
-		default:
 		}
 		if m.currentGeneration.Load() != generation {
 			log.Printf("transfer: preview stale generation=%d (current=%d), aborting", generation, m.currentGeneration.Load())
@@ -1323,9 +994,8 @@ func (m *Manager) streamAssetPreviewFromReader(ctx context.Context, id string, r
 			if chunksSent == 1 {
 				log.Printf("transfer: preview first chunk generation=%d size=%d", generation, n)
 			}
-			frame := encodeChunkFrame(mediaOperation, generation, buf[:n])
-			if chunkSendErr := m.sendInteractiveMedia(ctx, mediaOperation, frame); chunkSendErr != nil {
-				log.Printf("transfer: preview send failed generation=%d bytes=%d chunks=%d: %v", generation, totalBytes, chunksSent, chunkSendErr)
+			if sendErr := m.sendInteractiveMedia(ctx, mediaOperation, encodeChunkFrame(mediaOperation, generation, buf[:n])); sendErr != nil {
+				log.Printf("transfer: preview send failed generation=%d bytes=%d chunks=%d: %v", generation, totalBytes, chunksSent, sendErr)
 				return
 			}
 		}
@@ -1342,41 +1012,23 @@ func (m *Manager) streamAssetPreviewFromReader(ctx context.Context, id string, r
 	}
 
 	log.Printf("transfer: preview finished generation=%d bytes=%d err=%v", generation, totalBytes, transferErr)
-	if transferErr != nil {
+	if transferErr != nil || ctx.Err() != nil || m.mediaOperation.Load() != mediaOperation || m.currentGeneration.Load() != generation {
 		return
 	}
-
-	// Only send end if we're still the active generation.
-	if ctx.Err() == nil && m.mediaOperation.Load() == mediaOperation && m.currentGeneration.Load() == generation {
-		end := struct {
-			Type        string `json:"type"`
-			ID          string `json:"id"`
-			Generation  int    `json:"generation"`
-			Scope       string `json:"scope"`
-			RequestID   string `json:"request_id,omitempty"`
-			OperationID string `json:"operation_id"`
-			BytesSent   string `json:"bytes_sent"`
-		}{Type: "asset_preview_end", ID: id, Generation: int(generation), Scope: "media", RequestID: requestID, OperationID: operationIDString(mediaOperation), BytesSent: strconv.FormatInt(totalBytes, 10)}
-		endData, _ := json.Marshal(end)
-		_ = m.sendMediaControlIfCurrent(mediaOperation, string(endData))
+	end := ctrl{
+		"type": "asset_preview_end", "id": id, "generation": int(generation),
+		"scope": "media", "operation_id": operationIDString(mediaOperation), "bytes_sent": strconv.FormatInt(totalBytes, 10),
 	}
-}
-
-func resolveRequestPath(dir string, fileInfo *cloudwebdav.FileInfo) string {
-	if fileInfo.RequestPath == "" {
-		return ""
+	if requestID != "" {
+		end["request_id"] = requestID
 	}
-	if dir == "" {
-		return fileInfo.RequestPath
-	}
-	return path.Join(dir, fileInfo.RequestPath)
+	_ = m.sendMediaControlIfCurrent(mediaOperation, end)
 }
 
 func encodeThumbnailFrame(index uint16, jpg []byte) []byte {
 	out := make([]byte, 3+len(jpg))
 	out[0] = binaryFrameThumbnail
-	out[1] = byte(index >> 8)
-	out[2] = byte(index)
+	binary.BigEndian.PutUint16(out[1:3], index)
 	copy(out[3:], jpg)
 	return out
 }
@@ -1405,23 +1057,7 @@ func decodeChunkFrame(frame []byte) (uint64, uint32, []byte, error) {
 	if frame[1] != chunkEnvelopeVersion {
 		return 0, 0, nil, fmt.Errorf("unsupported chunk envelope version: %d", frame[1])
 	}
-	operationID := binary.BigEndian.Uint64(frame[2:10])
-	generation := binary.BigEndian.Uint32(frame[10:14])
-	payload := append([]byte(nil), frame[chunkEnvelopeSize:]...)
-	return operationID, generation, payload, nil
-}
-
-func normalizeAssetQuality(quality string) (string, bool) {
-	switch quality {
-	case "", "original":
-		return "original", true
-	case "thumbnail":
-		return "thumbnail", true
-	case "video":
-		return "video", true
-	default:
-		return quality, false
-	}
+	return binary.BigEndian.Uint64(frame[2:10]), binary.BigEndian.Uint32(frame[10:14]), append([]byte(nil), frame[chunkEnvelopeSize:]...), nil
 }
 
 func normalizePreviewQuality(quality string) (string, bool) {
@@ -1439,8 +1075,7 @@ func (m *Manager) acquireBulk(requestID string) (uint64, bool) {
 	m.bulkMu.Lock()
 	defer m.bulkMu.Unlock()
 	if m.bulkTransfer.Load() {
-		// This error belongs to the rejected request, not the active download.
-		// Do not attach the active operation_id or the browser could abort it.
+		// Belongs to the rejected request, not the active download — omit active operation_id.
 		m.sendError("bulk", requestID, "transfer in progress")
 		return 0, false
 	}
@@ -1466,8 +1101,7 @@ func (m *Manager) releaseBulk(operation uint64) {
 		if m.bulkCancel != nil {
 			m.bulkCancel()
 		}
-		m.bulkCancel = nil
-		m.bulkCtx = nil
+		m.bulkCancel, m.bulkCtx = nil, nil
 		m.bulkOperation.Store(0)
 		m.bulkTransfer.Store(false)
 	}
@@ -1494,13 +1128,6 @@ func (m *Manager) finishAlbumBatch(batch *albumBatch, operationID uint64) {
 	m.releaseBulk(operationID)
 }
 
-func (m *Manager) beginMedia(id, quality string, generation uint32) (context.Context, uint64) {
-	m.mediaMu.Lock()
-	ctx, operation := m.beginMediaLocked(id, quality, generation)
-	m.mediaMu.Unlock()
-	return ctx, operation
-}
-
 func (m *Manager) beginMediaIfNewer(parentOperation uint64, id, quality string, generation uint32) (context.Context, uint64, bool) {
 	m.mediaMu.Lock()
 	defer m.mediaMu.Unlock()
@@ -1525,17 +1152,15 @@ func (m *Manager) beginMediaLocked(id, quality string, generation uint32) (conte
 	m.mediaCancel = cancel
 	operation := m.nextOperationID()
 	m.mediaOperation.Store(operation)
-	m.mediaID = id
-	m.mediaQuality = quality
+	m.mediaID, m.mediaQuality = id, quality
 	m.currentGeneration.Store(generation)
-	m.mediaTransfer.Store(true)
 	return ctx, operation
 }
 
 func (m *Manager) nextOperationID() uint64 {
 	for {
-		if operation := m.operationSequence.Add(1); operation != 0 {
-			return operation
+		if op := m.operationSequence.Add(1); op != 0 {
+			return op
 		}
 	}
 }
@@ -1551,12 +1176,11 @@ func (m *Manager) finishMedia(operation uint64) {
 			m.mediaCancel()
 		}
 		m.mediaCancel = nil
-		m.mediaTransfer.Store(false)
 	}
 	m.mediaMu.Unlock()
 }
 
-func (m *Manager) sendWithBackpressure(ctx context.Context, endpoint multilane.Endpoint, class multilane.TrafficClass, data []byte) error {
+func waitBackpressure(ctx context.Context, endpoint multilane.Endpoint) error {
 	for endpoint.BufferedAmount() > maxBuffer {
 		select {
 		case <-ctx.Done():
@@ -1564,24 +1188,22 @@ func (m *Manager) sendWithBackpressure(ctx context.Context, endpoint multilane.E
 		case <-time.After(sleepInterval):
 		}
 	}
-	if err := ctx.Err(); err != nil {
+	return ctx.Err()
+}
+
+func (m *Manager) sendWithBackpressure(ctx context.Context, endpoint multilane.Endpoint, class multilane.TrafficClass, data []byte) error {
+	if err := waitBackpressure(ctx, endpoint); err != nil {
 		return err
 	}
 	return endpoint.SendBinaryClass(class, data)
 }
 
 func (m *Manager) sendInteractiveMedia(ctx context.Context, operation uint64, data []byte) error {
-	for m.media.BufferedAmount() > maxBuffer {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(sleepInterval):
-		}
+	if err := waitBackpressure(ctx, m.media); err != nil {
+		return err
 	}
-
-	// Serialize the final active-operation check with beginMedia. A replaced
-	// stream either finishes this frame before the replacement header or is
-	// rejected here, so stale bytes cannot follow a replacement lifecycle.
+	// Serialize the active-operation check with beginMediaLocked so stale bytes
+	// cannot follow a replacement header.
 	m.mediaMu.Lock()
 	defer m.mediaMu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -1593,71 +1215,107 @@ func (m *Manager) sendInteractiveMedia(ctx context.Context, operation uint64, da
 	return m.media.SendBinaryClass(multilane.ClassInteractiveMedia, data)
 }
 
-func (m *Manager) sendMediaControlIfCurrent(operation uint64, text string) error {
-	// Control and media use independent physical channels. Holding mediaMu makes
-	// the active-operation check and its lifecycle send indivisible relative to
-	// replacement; Task 8 can then buffer early binary frames by operation_id.
+func (m *Manager) sendControl(v any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return m.control.SendText(string(data))
+}
+
+func (m *Manager) sendFileHeader(name string, size int64, mimeType, sha1, requestID string, operationID uint64) error {
+	msg := ctrl{
+		"type": "file_header", "name": name, "size": size, "mimeType": mimeType,
+		"binary_envelope": true, "scope": "bulk", "operation_id": operationIDString(operationID),
+	}
+	if sha1 != "" {
+		msg["sha1"] = sha1
+	}
+	if requestID != "" {
+		msg["request_id"] = requestID
+	}
+	return m.sendControl(msg)
+}
+
+func (m *Manager) sendChunkEnd(requestID string, operationID uint64, bytesSent, totalChunks int64) error {
+	msg := ctrl{
+		"type": "chunk_end", "scope": "bulk",
+		"operation_id": operationIDString(operationID), "bytes_sent": strconv.FormatInt(bytesSent, 10),
+	}
+	if requestID != "" {
+		msg["request_id"] = requestID
+	}
+	if totalChunks >= 0 {
+		msg["total_chunks"] = totalChunks
+	} else if totalChunks == bulkTransportWebTransport {
+		msg["transport"] = "webtransport"
+	}
+	return m.sendControl(msg)
+}
+
+func (m *Manager) sendPreviewHeader(operation uint64, id, mimeType, requestID string, size int64, generation *int, byteOffset *int64) error {
+	hdr := ctrl{
+		"type": "asset_preview_header", "id": id, "mimeType": mimeType, "size": size,
+		"binary_envelope": true, "scope": "media", "operation_id": operationIDString(operation),
+	}
+	if requestID != "" {
+		hdr["request_id"] = requestID
+	}
+	if generation != nil {
+		hdr["generation"] = *generation
+	}
+	if byteOffset != nil {
+		hdr["byte_offset"] = *byteOffset
+	}
+	return m.sendMediaControlIfCurrent(operation, hdr)
+}
+
+func (m *Manager) failBulk(operation uint64, requestID, message string) {
+	m.sendBulkErrorIfActive(operation, requestID, message)
+	m.releaseBulk(operation)
+}
+
+func (m *Manager) sendMediaControlIfCurrent(operation uint64, v any) error {
+	data, _ := json.Marshal(v)
+	// Hold mediaMu so the active-operation check and lifecycle send are atomic
+	// relative to replacement.
 	m.mediaMu.Lock()
 	defer m.mediaMu.Unlock()
 	if m.mediaOperation.Load() != operation {
 		return context.Canceled
 	}
-	return m.control.SendText(text)
+	return m.control.SendText(string(data))
 }
 
 func (m *Manager) sendMediaErrorIfActive(operation uint64, requestID, message string) {
 	m.mediaMu.Lock()
 	defer m.mediaMu.Unlock()
-	if m.mediaOperation.Load() != operation {
-		return
+	if m.mediaOperation.Load() == operation && operation != 0 {
+		m.sendErrorOp("media", requestID, operation, message)
 	}
-	m.sendOperationError("media", requestID, operation, message)
 }
 
 func (m *Manager) sendBulkErrorIfActive(operation uint64, requestID, message string) {
 	m.bulkMu.Lock()
 	defer m.bulkMu.Unlock()
-	if m.bulkOperation.Load() != operation || !m.bulkTransfer.Load() {
-		return
+	if m.bulkOperation.Load() == operation && m.bulkTransfer.Load() && operation != 0 {
+		m.sendErrorOp("bulk", requestID, operation, message)
 	}
-	m.sendOperationError("bulk", requestID, operation, message)
-}
-
-func (m *Manager) sendOperationError(scope, requestID string, operation uint64, message string) {
-	if operation == 0 {
-		return
-	}
-	errMsg := struct {
-		Type        string `json:"type"`
-		Scope       string `json:"scope"`
-		RequestID   string `json:"request_id,omitempty"`
-		OperationID string `json:"operation_id"`
-		Message     string `json:"message"`
-	}{
-		Type:        "error",
-		Scope:       scope,
-		RequestID:   requestID,
-		OperationID: operationIDString(operation),
-		Message:     message,
-	}
-	data, _ := json.Marshal(errMsg)
-	_ = m.control.SendText(string(data))
 }
 
 func (m *Manager) sendError(scope, requestID, message string) {
-	errMsg := struct {
-		Type      string `json:"type"`
-		Scope     string `json:"scope"`
-		RequestID string `json:"request_id,omitempty"`
-		Message   string `json:"message"`
-	}{
-		Type:      "error",
-		Scope:     scope,
-		RequestID: requestID,
-		Message:   message,
+	m.sendErrorOp(scope, requestID, 0, message)
+}
+
+func (m *Manager) sendErrorOp(scope, requestID string, operation uint64, message string) {
+	msg := ctrl{"type": "error", "scope": scope, "message": message}
+	if requestID != "" {
+		msg["request_id"] = requestID
 	}
-	data, _ := json.Marshal(errMsg)
-	_ = m.control.SendText(string(data))
+	if operation != 0 {
+		msg["operation_id"] = operationIDString(operation)
+	}
+	_ = m.sendControl(msg)
 }
 
 // SetDownloadCount initializes the download counter from persisted state.

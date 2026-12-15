@@ -24,81 +24,51 @@ func main() {
 	h := hub.New()
 	reg := relay.NewRegistry(cfg.RelayPendingWaitWindow)
 
-	app := pocketbase.NewWithConfig(pocketbase.Config{
-		DefaultDataDir: cfg.DataDir,
-	})
+	app := pocketbase.NewWithConfig(pocketbase.Config{DefaultDataDir: cfg.DataDir})
 
-	// IMPORTANT: wire PocketBase to cfg.DataDir and cfg.Port explicitly.
-
-	// Configure SMTP if provided (must be done before Bootstrap so email flows work).
 	if cfg.HasSMTP() {
 		app.OnBootstrap().BindFunc(func(e *core.BootstrapEvent) error {
-			settings := app.Settings()
-			settings.SMTP.Enabled = true
-			settings.SMTP.Host = cfg.SMTPHost
-			smtpPort, _ := strconv.Atoi(cfg.SMTPPort)
-			settings.SMTP.Port = smtpPort
-			settings.SMTP.Username = cfg.SMTPUser
-			settings.SMTP.Password = cfg.SMTPPassword
+			s := app.Settings()
+			s.SMTP.Enabled = true
+			s.SMTP.Host = cfg.SMTPHost
+			s.SMTP.Port, _ = strconv.Atoi(cfg.SMTPPort)
+			s.SMTP.Username = cfg.SMTPUser
+			s.SMTP.Password = cfg.SMTPPassword
 			return e.Next()
 		})
 	}
 
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
 		router := se.Router
+		apiKeyAuth := middleware.APIKeyAuth(app)
 
 		// WebSocket endpoints
-		router.GET("/ws/agent", func(e *core.RequestEvent) error {
-			// Apply API key auth middleware then handler
-			authMiddleware := middleware.APIKeyAuth(app)
-			handlerFunc := handler.AgentWS(app, h, reg, cfg)
-			authMiddleware(http.HandlerFunc(handlerFunc)).ServeHTTP(e.Response, e.Request)
-			return nil
-		})
+		router.GET("/ws/agent", wrapHTTP(apiKeyAuth(handler.AgentWS(app, h, reg, cfg))))
+		router.GET("/ws/client", wrapHTTP(handler.BrowserWS(app, h, cfg)))
+		router.GET("/ws/relay", wrapHTTP(handler.RelayWS(app, reg, cfg)))
 
-		router.GET("/ws/client", func(e *core.RequestEvent) error {
-			handler.BrowserWS(app, h, cfg)(e.Response, e.Request)
-			return nil
-		})
-
-		router.GET("/ws/relay", func(e *core.RequestEvent) error {
-			handler.RelayWS(app, reg, cfg)(e.Response, e.Request)
-			return nil
-		})
-
-		// Public session info endpoint
+		// Public session & share routes
 		router.GET("/sessions/{code}", handler.GetSessionInfo(app, h))
-
-		// Redirect /share/{code} to the canonical path based on share type.
-		// Immich creates share links with /share/ prefix — this catches those
-		// and redirects to /i/{key} for Immich or /s/{code} for regular shares.
 		router.GET("/share/{code}", serveShareRedirect(app))
-
-		// Direct link route - serves file client; JS reads code from window.location
-		router.GET("/s/{code}", handler.ServeFileNoCache("./web/index.html"))
 		router.GET("/i/{key}", handler.ServeSessionFileNoCache(app, "./web/index.html", "key", "immich"))
 
-		// Homepage (marketing)
-		router.GET("/", handler.ServeFileNoCache("./web/home.html"))
-
-		// File transfer client (manual join)
-		router.GET("/join", handler.ServeFileNoCache("./web/index.html"))
-
-		// Static assets for file client
-			router.GET("/sw.js", handler.ServeFileNoCache("./web/sw.js"))
-
-
-		router.GET("/app.js", handler.ServeFileNoCache("./web/app.js"))
+		staticFiles := [][2]string{
+			{"/", "./web/home.html"},
+			{"/s/{code}", "./web/index.html"},
+			{"/join", "./web/index.html"},
+			{"/sw.js", "./web/sw.js"},
+			{"/app.js", "./web/app.js"},
+			{"/register", "./web/register.html"},
+			{"/login", "./web/login.html"},
+			{"/account", "./web/account.html"},
+		}
+		for _, r := range staticFiles {
+			router.GET(r[0], handler.ServeFileNoCache(r[1]))
+		}
 		router.GET("/src/{path...}", handler.ServeDirNoCache("./web/src"))
 		router.GET("/noise-p256/{path...}", handler.ServeDirNoCache("./web/noise-p256"))
 
-		// User-facing pages (placeholders - full implementation in Task 10)
-		router.GET("/register", handler.ServeFileNoCache("./web/register.html"))
-		router.GET("/login", handler.ServeFileNoCache("./web/login.html"))
-		router.GET("/account", handler.ServeFileNoCache("./web/account.html"))
-
-		// User-scoped API key management (requires JWT auth)
-		// Uses Bind middleware for auth (apis.RequireAuth returns *hook.Handler)
+		// Authenticated API key management
 		apiKeys := router.Group("/api/keys")
 		apiKeys.Bind(apis.RequireAuth())
 		apiKeys.POST("", handler.CreateAPIKey(app))
@@ -107,43 +77,26 @@ func main() {
 		apiKeys.DELETE("/{id}", handler.RevokeAPIKey(app, h))
 
 		// Account endpoints
-		// GET /api/account - JWT auth for browser account dashboard
 		accountGroup := router.Group("/api/account")
 		accountGroup.Bind(apis.RequireAuth())
 		accountGroup.GET("", handler.GetAccount(app))
 
-		// GET /api/account/quota - API key auth for agent to fetch quota info
-		router.GET("/api/account/quota", func(e *core.RequestEvent) error {
-			authMiddleware := middleware.APIKeyAuth(app)
-			handlerFunc := handler.GetAccountQuota(app)
-			authMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				requestEvent := new(core.RequestEvent)
-				requestEvent.App = app
-				requestEvent.Request = r
-				requestEvent.Response = w
-				err := handlerFunc(requestEvent)
-				if err != nil {
-					_ = err
-				}
-			})).ServeHTTP(e.Response, e.Request)
-			return nil
-		})
+		quotaHandler := handler.GetAccountQuota(app)
+		router.GET("/api/account/quota", wrapHTTP(apiKeyAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ev := &core.RequestEvent{App: app}
+			ev.Request, ev.Response = r, w
+			_ = quotaHandler(ev)
+		}))))
 
-		// Cron: clean up expired sessions every 5 minutes
 		app.Cron().MustAdd("expiry_cleanup", "*/5 * * * *", func() {
 			if err := deleteExpiredSessions(app); err != nil {
 				log.Printf("error cleaning expired sessions: %v", err)
 			}
 		})
-
-		// Relay registry entries are short-lived and in-memory only. Clean up
-		// expired pending sessions so direct-mode success does not leak them until
-		// process restart.
 		app.Cron().MustAdd("relay_registry_cleanup", "* * * * *", func() {
 			reg.CleanupExpired(time.Now().UTC())
 		})
 
-		// Initialize quota fields when a new user registers.
 		app.OnRecordCreate("users").BindFunc(func(e *core.RecordEvent) error {
 			now := time.Now().UTC()
 			e.Record.Set("relay_quota_gb", cfg.DefaultQuotaGB)
@@ -156,15 +109,19 @@ func main() {
 
 		log.Printf("signaling server listening on :%s", cfg.Port)
 		log.Printf("pocketbase data dir: %s", cfg.DataDir)
-
 		return se.Next()
 	})
 
-	// Set the listen address explicitly from config.
 	os.Args = append(os.Args, "--http=0.0.0.0:"+cfg.Port)
-
 	if err := app.Start(); err != nil {
 		log.Fatal(err)
+	}
+}
+
+func wrapHTTP(h http.Handler) func(*core.RequestEvent) error {
+	return func(e *core.RequestEvent) error {
+		h.ServeHTTP(e.Response, e.Request)
+		return nil
 	}
 }
 
@@ -173,40 +130,31 @@ func deleteExpiredSessions(app core.App) error {
 	if err != nil {
 		return err
 	}
-
 	now := time.Now().UTC()
 	for _, record := range records {
-		expiresAt := record.GetDateTime("expires_at")
-		if expiresAt.IsZero() || expiresAt.Time().After(now) {
-			continue
-		}
-		if err := app.Delete(record); err != nil {
-			return fmt.Errorf("delete expired session %s: %w", record.Id, err)
+		if expiresAt := record.GetDateTime("expires_at"); !expiresAt.IsZero() && !expiresAt.Time().After(now) {
+			if err := app.Delete(record); err != nil {
+				return fmt.Errorf("delete expired session %s: %w", record.Id, err)
+			}
 		}
 	}
-
 	return nil
 }
 
-// serveShareRedirect looks up a share code and redirects to the canonical
-// path: /i/{key} for Immich album shares, /s/{code} for everything else.
 func serveShareRedirect(app core.App) func(*core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
 		code := e.Request.PathValue("code")
 		if code == "" {
 			return e.NotFoundError("session not found", nil)
 		}
-		records, err := app.FindRecordsByFilter(
-			"sessions", "code = {:code}", "", 1, 0,
-			map[string]any{"code": code},
-		)
+		records, err := app.FindRecordsByFilter("sessions", "code = {:code}", "", 1, 0, map[string]any{"code": code})
 		if err != nil || len(records) == 0 {
 			return e.NotFoundError("session not found", nil)
 		}
-		shareType := records[0].GetString("share_type")
-		if shareType == "immich" {
-			return e.Redirect(http.StatusFound, "/i/"+code)
+		prefix := "/s/"
+		if records[0].GetString("share_type") == "immich" {
+			prefix = "/i/"
 		}
-		return e.Redirect(http.StatusFound, "/s/"+code)
+		return e.Redirect(http.StatusFound, prefix+code)
 	}
 }

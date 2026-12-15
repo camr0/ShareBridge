@@ -8,7 +8,6 @@ import (
 	"sharebridge/server/internal/middleware"
 )
 
-// QuotaInfo represents quota information for an account
 type QuotaInfo struct {
 	LimitGB        float64   `json:"limit_gb"`
 	UsedGB         float64   `json:"used_gb"`
@@ -18,29 +17,18 @@ type QuotaInfo struct {
 	PercentageUsed int       `json:"percentage_used"`
 }
 
-// AccountResponse represents account information for the dashboard
 type AccountResponse struct {
 	ID    string    `json:"id"`
 	Email string    `json:"email"`
 	Quota QuotaInfo `json:"quota"`
 }
 
-// buildQuotaResponse constructs a QuotaInfo from raw quota data.
-// Calculates remaining and percentage values.
 func buildQuotaResponse(limitGB, usedGB float64, periodStart, periodEnd time.Time) QuotaInfo {
-	remainingGB := limitGB - usedGB
-	if remainingGB < 0 {
-		remainingGB = 0
-	}
-
+	remainingGB := max(0, limitGB-usedGB)
 	percentageUsed := 0
 	if limitGB > 0 {
-		percentageUsed = int((usedGB / limitGB) * 100.0)
-		if percentageUsed > 100 {
-			percentageUsed = 100
-		}
+		percentageUsed = min(100, int((usedGB/limitGB)*100.0))
 	}
-
 	return QuotaInfo{
 		LimitGB:        limitGB,
 		UsedGB:         usedGB,
@@ -51,77 +39,47 @@ func buildQuotaResponse(limitGB, usedGB float64, periodStart, periodEnd time.Tim
 	}
 }
 
-// GetAccount returns account information for the authenticated user.
-// Requires JWT authentication via apis.RequireAuth middleware.
-// GET /api/account
+func quotaFromRecord(user *core.Record) QuotaInfo {
+	var periodStart, periodEnd time.Time
+	if dt := user.GetDateTime("quota_period_start"); !dt.IsZero() {
+		periodStart = dt.Time()
+	}
+	if dt := user.GetDateTime("quota_period_end"); !dt.IsZero() {
+		periodEnd = dt.Time()
+	}
+	return buildQuotaResponse(
+		user.GetFloat("relay_quota_gb"),
+		user.GetFloat("current_period_usage_gb"),
+		periodStart,
+		periodEnd,
+	)
+}
+
+// GetAccount returns account information for the JWT-authenticated user (GET /api/account).
 func GetAccount(app core.App) func(*core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
-		authRecord := e.Auth
-		if authRecord == nil {
-			return e.JSON(http.StatusUnauthorized, map[string]string{"error": "authentication required"})
+		if e.Auth == nil {
+			return jsonErr(e, http.StatusUnauthorized, "authentication required")
 		}
-
-		// Get quota fields from user record
-		relayQuotaGB := authRecord.GetFloat("relay_quota_gb")
-		currentUsageGB := authRecord.GetFloat("current_period_usage_gb")
-
-		var periodStart, periodEnd time.Time
-
-		periodStartTime := authRecord.GetDateTime("quota_period_start")
-		if !periodStartTime.IsZero() {
-			periodStart = periodStartTime.Time()
-		}
-
-		periodEndTime := authRecord.GetDateTime("quota_period_end")
-		if !periodEndTime.IsZero() {
-			periodEnd = periodEndTime.Time()
-		}
-
-		quota := buildQuotaResponse(relayQuotaGB, currentUsageGB, periodStart, periodEnd)
-
 		return e.JSON(http.StatusOK, AccountResponse{
-			ID:    authRecord.Id,
-			Email: authRecord.Email(),
-			Quota: quota,
+			ID:    e.Auth.Id,
+			Email: e.Auth.Email(),
+			Quota: quotaFromRecord(e.Auth),
 		})
 	}
 }
 
-// GetAccountQuota returns quota information for an account.
-// Requires API key authentication via middleware.APIKeyAuth.
-// GET /api/account/quota
+// GetAccountQuota returns quota info for the API-key-authenticated account (GET /api/account/quota).
 func GetAccountQuota(app core.App) func(*core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
-		// Extract account_id from context (set by APIKeyAuth middleware)
 		accountID := middleware.GetAccountID(e.Request.Context())
 		if accountID == "" {
-			return e.JSON(http.StatusUnauthorized, map[string]string{"error": "authentication required"})
+			return jsonErr(e, http.StatusUnauthorized, "authentication required")
 		}
-
-		// Fetch the user record
 		user, err := app.FindRecordById("users", accountID)
 		if err != nil {
-			return e.JSON(http.StatusNotFound, map[string]string{"error": "account not found"})
+			return jsonErr(e, http.StatusNotFound, "account not found")
 		}
-
-		// Get quota fields from user record
-		relayQuotaGB := user.GetFloat("relay_quota_gb")
-		currentUsageGB := user.GetFloat("current_period_usage_gb")
-
-		var periodStart, periodEnd time.Time
-
-		periodStartTime := user.GetDateTime("quota_period_start")
-		if !periodStartTime.IsZero() {
-			periodStart = periodStartTime.Time()
-		}
-
-		periodEndTime := user.GetDateTime("quota_period_end")
-		if !periodEndTime.IsZero() {
-			periodEnd = periodEndTime.Time()
-		}
-
-		quota := buildQuotaResponse(relayQuotaGB, currentUsageGB, periodStart, periodEnd)
-
-		return e.JSON(http.StatusOK, quota)
+		return e.JSON(http.StatusOK, quotaFromRecord(user))
 	}
 }

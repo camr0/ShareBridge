@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -48,10 +47,26 @@ func decodeBulkAckFrame(data []byte) (operationID, nextIndex, uniqueBytes uint64
 	if len(data) < bulkAckFrameSize || data[0] != binaryFrameBulkAck || data[1] != chunkEnvelopeVersion {
 		return 0, 0, 0, false
 	}
-	operationID = binary.BigEndian.Uint64(data[2:10])
-	nextIndex = binary.BigEndian.Uint64(data[10:18])
-	uniqueBytes = binary.BigEndian.Uint64(data[18:26])
-	return operationID, nextIndex, uniqueBytes, true
+	return binary.BigEndian.Uint64(data[2:10]), binary.BigEndian.Uint64(data[10:18]), binary.BigEndian.Uint64(data[18:26]), true
+}
+
+func notify(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func atomicMax(a *atomic.Int64, v int64) bool {
+	for {
+		cur := a.Load()
+		if v <= cur {
+			return false
+		}
+		if a.CompareAndSwap(cur, v) {
+			return true
+		}
+	}
 }
 
 type stripePoolState struct {
@@ -61,7 +76,6 @@ type stripePoolState struct {
 	rtt            time.Duration
 	auxStripes     map[int]multilane.BulkStripe
 	activeTransfer *stripedTransfer
-	ackHandler     func([]byte)
 }
 
 func (m *Manager) initStripeHost() {
@@ -73,12 +87,6 @@ func (m *Manager) initStripeHost() {
 	m.stripes.auxStripes = make(map[int]multilane.BulkStripe)
 	if primary := host.PrimaryBulkStripe(); primary != nil {
 		primary.SetOnMessage(m.handleBulkAckMessage)
-	}
-}
-
-func (m *Manager) initWebTransportHost() {
-	if host, ok := m.channels.(multilane.DirectWebTransportHost); ok {
-		m.wtHost = host
 	}
 }
 
@@ -110,30 +118,18 @@ func (m *Manager) handleDirectCaps(stripedBulk bool, maxStripes int, ts float64)
 	var wtOffer *multilane.DirectWebTransportOffer
 	if m.wtHost != nil {
 		wtOffer = m.wtHost.RegisterWebTransport(func() {
-			msg, _ := json.Marshal(struct {
-				Type string `json:"type"`
-			}{Type: "wt_ready"})
-			_ = m.control.SendText(string(msg))
+			_ = m.sendControl(ctrl{"type": "wt_ready"})
 		})
 	}
 	if !canStripe && wtOffer == nil {
 		return
 	}
 
-	ack, _ := json.Marshal(struct {
-		Type         string                             `json:"type"`
-		BulkCancel   bool                               `json:"bulk_cancel"`
-		StripedBulk  bool                               `json:"striped_bulk"`
-		TS           float64                            `json:"ts"`
-		WebTransport *multilane.DirectWebTransportOffer `json:"webtransport,omitempty"`
-	}{
-		Type:         "direct_caps_ack",
-		BulkCancel:   true,
-		StripedBulk:  canStripe,
-		TS:           ts,
-		WebTransport: wtOffer,
-	})
-	_ = m.control.SendText(string(ack))
+	ack := ctrl{"type": "direct_caps_ack", "bulk_cancel": true, "striped_bulk": canStripe, "ts": ts}
+	if wtOffer != nil {
+		ack["webtransport"] = wtOffer
+	}
+	_ = m.sendControl(ack)
 }
 
 type wtCountingWriter struct {
@@ -163,10 +159,8 @@ func (w *wtCountingWriter) ReadFrom(r io.Reader) (int64, error) {
 		nr, er := r.Read(buf)
 		if nr > 0 {
 			nw, ew := w.raw.Write(buf[:nr])
-			if nw > 0 {
-				w.total += int64(nw)
-				copied += int64(nw)
-			}
+			w.total += int64(nw)
+			copied += int64(nw)
 			if ew != nil {
 				w.writeErr = ew
 				return copied, ew
@@ -176,16 +170,16 @@ func (w *wtCountingWriter) ReadFrom(r io.Reader) (int64, error) {
 				return copied, io.ErrShortWrite
 			}
 		}
+		if er == io.EOF {
+			return copied, nil
+		}
 		if er != nil {
-			if er == io.EOF {
-				return copied, nil
-			}
 			return copied, er
 		}
 	}
 }
 
-func (m *Manager) pumpBulkWebTransport(ctx context.Context, _ uint64, stream io.WriteCloser, produce func(io.Writer) error) (total int64, totalChunks int64, sendFailed bool, err error) {
+func (m *Manager) pumpBulkWebTransport(ctx context.Context, _ uint64, stream io.WriteCloser, produce func(io.Writer) error) (int64, int64, bool, error) {
 	if w, ok := stream.(interface{ SetWriteDeadline(time.Time) error }); ok {
 		stop := context.AfterFunc(ctx, func() { _ = w.SetWriteDeadline(time.Now()) })
 		defer stop()
@@ -193,19 +187,20 @@ func (m *Manager) pumpBulkWebTransport(ctx context.Context, _ uint64, stream io.
 	bw := bufio.NewWriterSize(stream, wtWriteBufferSize)
 	cw := &wtCountingWriter{raw: stream, bw: bw}
 
-	produceErr := produce(cw)
-	if produceErr != nil {
-		_ = stream.Close()
-		if cw.writeErr != nil {
-			m.wtHost.CloseWebTransport()
-			return cw.total, bulkTransportWebTransport, true, cw.writeErr
-		}
-		return cw.total, bulkTransportWebTransport, false, produceErr
-	}
-	if err := bw.Flush(); err != nil {
+	failTransport := func(err error) (int64, int64, bool, error) {
 		_ = stream.Close()
 		m.wtHost.CloseWebTransport()
 		return cw.total, bulkTransportWebTransport, true, err
+	}
+	if err := produce(cw); err != nil {
+		if cw.writeErr != nil {
+			return failTransport(cw.writeErr)
+		}
+		_ = stream.Close()
+		return cw.total, bulkTransportWebTransport, false, err
+	}
+	if err := bw.Flush(); err != nil {
+		return failTransport(err)
 	}
 	if err := stream.Close(); err != nil {
 		m.wtHost.CloseWebTransport()
@@ -218,10 +213,7 @@ func (m *Manager) handleDirectRTT(rttMs float64) {
 	if m.stripeHost == nil {
 		return
 	}
-	if rttMs < 1 {
-		rttMs = 1
-	}
-	rtt := time.Duration(rttMs * float64(time.Millisecond))
+	rtt := time.Duration(max(rttMs, 1) * float64(time.Millisecond))
 	m.stripes.mu.Lock()
 	if !m.stripes.enabled {
 		m.stripes.mu.Unlock()
@@ -229,39 +221,26 @@ func (m *Manager) handleDirectRTT(rttMs float64) {
 	}
 	m.stripes.rtt = rtt
 	auxCount := m.stripes.maxStripes - 1
-	if rtt < highRTTThreshold && auxCount > lowRTTMaxAuxStripes {
-		auxCount = lowRTTMaxAuxStripes
+	if rtt < highRTTThreshold {
+		auxCount = min(auxCount, lowRTTMaxAuxStripes)
 	}
 	m.stripes.mu.Unlock()
-
 	if auxCount <= 0 {
 		return
 	}
+
 	m.stripeHost.OpenAuxStripes(
 		auxCount,
 		rtt,
 		func(stripeID int, sdp string) {
-			msg, _ := json.Marshal(struct {
-				Type     string `json:"type"`
-				StripeID int    `json:"stripe_id"`
-				SDP      string `json:"sdp"`
-			}{Type: "stripe_offer", StripeID: stripeID, SDP: sdp})
-			_ = m.control.SendText(string(msg))
+			_ = m.sendControl(ctrl{"type": "stripe_offer", "stripe_id": stripeID, "sdp": sdp})
 		},
 		func(stripeID int, candidateJSON []byte) {
-			msg, _ := json.Marshal(struct {
-				Type      string          `json:"type"`
-				StripeID  int             `json:"stripe_id"`
-				Candidate json.RawMessage `json:"candidate"`
-			}{Type: "stripe_ice", StripeID: stripeID, Candidate: candidateJSON})
-			_ = m.control.SendText(string(msg))
+			_ = m.sendControl(ctrl{"type": "stripe_ice", "stripe_id": stripeID, "candidate": json.RawMessage(candidateJSON)})
 		},
 		func(stripe multilane.BulkStripe) {
 			stripe.SetOnMessage(m.handleBulkAckMessage)
 			m.stripes.mu.Lock()
-			if m.stripes.auxStripes == nil {
-				m.stripes.auxStripes = make(map[int]multilane.BulkStripe)
-			}
 			m.stripes.auxStripes[stripe.StripeID()] = stripe
 			active := m.stripes.activeTransfer
 			m.stripes.mu.Unlock()
@@ -275,28 +254,10 @@ func (m *Manager) handleDirectRTT(rttMs float64) {
 			active := m.stripes.activeTransfer
 			m.stripes.mu.Unlock()
 			if active != nil {
-				active.noteStripeClosed(stripeID)
+				active.noteStripeClosed()
 			}
 		},
 	)
-}
-
-func (m *Manager) handleStripeAnswer(stripeID int, sdp string) {
-	if m.stripeHost == nil {
-		return
-	}
-	if err := m.stripeHost.HandleStripeAnswer(stripeID, sdp); err != nil {
-		log.Printf("transfer: stripe %d answer error: %v", stripeID, err)
-	}
-}
-
-func (m *Manager) handleStripeICE(stripeID int, candidate json.RawMessage) {
-	if m.stripeHost == nil || len(candidate) == 0 {
-		return
-	}
-	if err := m.stripeHost.HandleStripeICE(stripeID, candidate); err != nil {
-		log.Printf("transfer: stripe %d ice error: %v", stripeID, err)
-	}
 }
 
 func (m *Manager) handleBulkAckMessage(data []byte) {
@@ -339,7 +300,6 @@ type stripedTransfer struct {
 	estRateBps       atomic.Int64 // observed delivery rate (bytes/sec), 0 until first window
 	openCount        atomic.Int32
 	auxOpenCount     atomic.Int32
-	primaryClosed    atomic.Bool
 
 	rateMu       sync.Mutex
 	rateLastAt   time.Time
@@ -358,27 +318,20 @@ func (t *stripedTransfer) finishSignal() {
 	t.doneOnce.Do(func() { close(t.doneCh) })
 }
 
-func (t *stripedTransfer) wakeAckWaiters() {
+func (t *stripedTransfer) isStopped() bool {
 	select {
-	case t.ackWakeCh <- struct{}{}:
+	case <-t.doneCh:
+		return true
+	case <-t.ctx.Done():
+		return true
 	default:
+		return false
 	}
 }
 
 func (t *stripedTransfer) onAck(nextIdx, uniqueBytes int64, now time.Time) {
-	advanced := false
-	for {
-		cur := t.ackedIdx.Load()
-		if nextIdx <= cur {
-			break
-		}
-		if t.ackedIdx.CompareAndSwap(cur, nextIdx) {
-			t.lastFrontierNano.Store(now.UnixNano())
-			advanced = true
-			break
-		}
-	}
-	if advanced {
+	if atomicMax(&t.ackedIdx, nextIdx) {
+		t.lastFrontierNano.Store(now.UnixNano())
 		t.inflightMu.Lock()
 		for k := range t.inflight {
 			if k < nextIdx {
@@ -387,21 +340,12 @@ func (t *stripedTransfer) onAck(nextIdx, uniqueBytes int64, now time.Time) {
 			}
 		}
 		t.inflightMu.Unlock()
-		t.wakeAckWaiters()
+		notify(t.ackWakeCh)
 	}
-
-	for {
-		cur := t.ackedBytes.Load()
-		if uniqueBytes <= cur {
-			break
-		}
-		if t.ackedBytes.CompareAndSwap(cur, uniqueBytes) {
-			t.host.OnPacerAck(uniqueBytes, now)
-			t.updateRateEstimate(uniqueBytes, now)
-			break
-		}
+	if atomicMax(&t.ackedBytes, uniqueBytes) {
+		t.host.OnPacerAck(uniqueBytes, now)
+		t.updateRateEstimate(uniqueBytes, now)
 	}
-
 	if tc := t.totalChunks.Load(); tc >= 0 && t.ackedIdx.Load() >= tc {
 		t.finishSignal()
 	}
@@ -410,8 +354,7 @@ func (t *stripedTransfer) onAck(nextIdx, uniqueBytes int64, now time.Time) {
 func (t *stripedTransfer) updateRateEstimate(uniqueBytes int64, now time.Time) {
 	t.rateMu.Lock()
 	if t.rateLastAt.IsZero() {
-		t.rateLastAt = now
-		t.rateLastByte = uniqueBytes
+		t.rateLastAt, t.rateLastByte = now, uniqueBytes
 		t.rateMu.Unlock()
 		return
 	}
@@ -421,34 +364,21 @@ func (t *stripedTransfer) updateRateEstimate(uniqueBytes int64, now time.Time) {
 		return
 	}
 	dBytes := uniqueBytes - t.rateLastByte
-	t.rateLastAt = now
-	t.rateLastByte = uniqueBytes
+	t.rateLastAt, t.rateLastByte = now, uniqueBytes
 	t.rateMu.Unlock()
 	if dBytes <= 0 {
 		return
 	}
 	inst := int64(float64(dBytes) / dt.Seconds())
-	prev := t.estRateBps.Load()
-	if prev == 0 || inst > prev {
+	if prev := t.estRateBps.Load(); prev == 0 || inst > prev {
 		t.estRateBps.Store(inst)
 	} else {
 		t.estRateBps.Store((prev*3 + inst) / 4)
 	}
 }
 
-func (t *stripedTransfer) wakeAuxWaiters() {
-	select {
-	case t.auxWakeCh <- struct{}{}:
-	default:
-	}
-}
-
-// primaryYieldsBulk reports whether stripe 0 (primary PC, created before RTT is
-// known and therefore running stock cwndCAStep=0) should yield bulk work to the
-// faster RTT-tuned auxiliary stripes on high-RTT WANs. Keeping stripe 0 out of
-// bulk prevents it from head-of-line blocking the 32 MiB reorder window and
-// keeps control/ACK latency uncongested, while still falling back immediately
-// if auxiliary stripes drop below 2.
+// primaryYieldsBulk reports whether stripe 0 (stock cwndCAStep=0) should yield
+// bulk work to >=2 RTT-tuned auxiliary stripes on high-RTT WANs.
 func (t *stripedTransfer) primaryYieldsBulk() bool {
 	return t.rtt >= highRTTThreshold && t.auxOpenCount.Load() >= 2
 }
@@ -458,45 +388,31 @@ func (t *stripedTransfer) highWaterBytes() uint64 {
 	if t.primaryYieldsBulk() {
 		n = t.auxOpenCount.Load()
 	}
-	if n < 1 {
-		n = 1
-	}
+	n = max(n, 1)
 	maxHW := uint64(multiStripeHighWater)
 	if n == 1 {
 		maxHW = singleStripeHighWater
 	}
-	rate := t.estRateBps.Load()
 	if t.rtt < 10*time.Millisecond {
 		return maxHW
 	}
+	rate := t.estRateBps.Load()
 	if rate <= 0 {
 		if n == 1 {
 			return singleStripeHighWater
 		}
 		return initialStripeHighWater
 	}
-	// Size per-stripe send buffer to ~2.5x BDP/N (clamped to [64 KiB, maxHW]) so
-	// high-BDP WANs unlock up to 768 KiB/stripe while constrained/policed
-	// low-BDP links stay tight instead of over-queuing into shallow buffers.
-	bdpBytes := float64(rate) * t.rtt.Seconds()
-	hw := uint64((bdpBytes * 2.5) / float64(n))
-	if hw < minStripeHighWater {
-		hw = minStripeHighWater
-	}
-	if hw > maxHW {
-		hw = maxHW
-	}
-	return hw
+	// Size per-stripe send buffer to ~2.5x BDP/N, clamped to [64 KiB, maxHW].
+	hw := uint64((float64(rate) * t.rtt.Seconds() * 2.5) / float64(n))
+	return min(max(hw, minStripeHighWater), maxHW)
 }
 
-func (t *stripedTransfer) noteStripeClosed(stripeID int) {
+func (t *stripedTransfer) noteStripeClosed() {
 	// Force immediate frontier hedge on surviving stripes so chunks in flight
 	// on the closed stripe are rescued without waiting for a timeout.
 	t.lastFrontierNano.Store(0)
-	t.wakeAckWaiters()
-	if stripeID == 0 {
-		t.primaryClosed.Store(true)
-	}
+	notify(t.ackWakeCh)
 }
 
 func (t *stripedTransfer) addStripe(stripe multilane.BulkStripe) {
@@ -505,16 +421,7 @@ func (t *stripedTransfer) addStripe(stripe multilane.BulkStripe) {
 	}
 	id := stripe.StripeID()
 	t.workerMu.Lock()
-	select {
-	case <-t.doneCh:
-		t.workerMu.Unlock()
-		return
-	case <-t.ctx.Done():
-		t.workerMu.Unlock()
-		return
-	default:
-	}
-	if t.started[id] {
+	if t.isStopped() || t.started[id] {
 		t.workerMu.Unlock()
 		return
 	}
@@ -522,12 +429,27 @@ func (t *stripedTransfer) addStripe(stripe multilane.BulkStripe) {
 	t.openCount.Add(1)
 	if id > 0 {
 		t.auxOpenCount.Add(1)
-		t.wakeAuxWaiters()
+		notify(t.auxWakeCh)
 	}
 	t.wg.Add(1)
 	t.workerMu.Unlock()
 
 	go t.runStripeWorker(stripe)
+}
+
+func (t *stripedTransfer) tryTakeHedge(h hedgeItem, stripeID int) (int64, bool) {
+	if h.idx < t.ackedIdx.Load() {
+		return -1, false
+	}
+	if h.avoidStripe == stripeID && t.openCount.Load() > 1 {
+		select {
+		case t.hedgeCh <- h:
+		default:
+		}
+		time.Sleep(2 * time.Millisecond)
+		return -1, false
+	}
+	return h.idx, true
 }
 
 func (t *stripedTransfer) runStripeWorker(stripe multilane.BulkStripe) {
@@ -536,33 +458,18 @@ func (t *stripedTransfer) runStripeWorker(stripe multilane.BulkStripe) {
 		t.openCount.Add(-1)
 		if stripeID > 0 {
 			t.auxOpenCount.Add(-1)
-			t.wakeAuxWaiters()
+			notify(t.auxWakeCh)
 		}
-		t.noteStripeClosed(stripeID)
+		t.noteStripeClosed()
 		t.wg.Done()
 	}()
 
 	lowCh := make(chan struct{}, 1)
 	stripe.SetBufferedAmountLowThreshold(multiStripeHighWater)
-	stripe.OnBufferedAmountLow(func() {
-		select {
-		case lowCh <- struct{}{}:
-		default:
-		}
-	})
+	stripe.OnBufferedAmountLow(func() { notify(lowCh) })
 
-	for {
-		select {
-		case <-t.doneCh:
-			return
-		case <-t.ctx.Done():
-			return
-		default:
-		}
-
-		// On high-RTT WANs, once >=2 fast RTT-tuned aux stripes are open, let
-		// stripe 0 stay idle for bulk so its stock cwndCAStep=0 association
-		// never HoL-blocks the reorder window or delays reverse bulk ACKs.
+	workCh := t.workCh
+	for !t.isStopped() {
 		if stripeID == 0 && t.primaryYieldsBulk() {
 			select {
 			case <-t.doneCh:
@@ -575,89 +482,53 @@ func (t *stripedTransfer) runStripeWorker(stripe multilane.BulkStripe) {
 			continue
 		}
 
-		// Wait for send-buffer headroom on THIS stripe BEFORE pulling a chunk,
-		// so a stalled stripe never grabs and HoL-pins future chunks.
-		hw := t.highWaterBytes()
-		if stripe.BufferedAmount() > hw {
+		// Wait for send-buffer headroom on THIS stripe BEFORE pulling a chunk.
+		for hw := t.highWaterBytes(); stripe.BufferedAmount() > hw; hw = t.highWaterBytes() {
+			if !stripe.IsOpen() {
+				return
+			}
 			stripe.SetBufferedAmountLowThreshold(hw)
-			for stripe.BufferedAmount() > t.highWaterBytes() {
-				if !stripe.IsOpen() {
-					return
-				}
-				select {
-				case <-t.doneCh:
-					return
-				case <-t.ctx.Done():
-					return
-				case <-lowCh:
-				case <-time.After(5 * time.Millisecond):
-				}
+			select {
+			case <-t.doneCh:
+				return
+			case <-t.ctx.Done():
+				return
+			case <-lowCh:
+			case <-time.After(5 * time.Millisecond):
 			}
 		}
 
-		var idx int64 = -1
-		var isHedge bool
-
+		idx := int64(-1)
 		// Priority 1: serve a hedged frontier chunk (avoiding its stalled stripe).
 		select {
 		case h := <-t.hedgeCh:
-			if h.idx >= t.ackedIdx.Load() {
-				if h.avoidStripe == stripeID && t.openCount.Load() > 1 {
-					select {
-					case t.hedgeCh <- h:
-					default:
-					}
-					time.Sleep(2 * time.Millisecond)
-					continue
-				}
-				idx = h.idx
-				isHedge = true
+			if cIdx, ok := t.tryTakeHedge(h, stripeID); ok {
+				idx = cIdx
+			} else {
+				continue
 			}
 		default:
 		}
 
-		if !isHedge {
+		if idx < 0 {
 			select {
 			case <-t.doneCh:
 				return
 			case <-t.ctx.Done():
 				return
 			case h := <-t.hedgeCh:
-				if h.idx >= t.ackedIdx.Load() {
-					if h.avoidStripe == stripeID && t.openCount.Load() > 1 {
-						select {
-						case t.hedgeCh <- h:
-						default:
-						}
-						time.Sleep(2 * time.Millisecond)
-						continue
-					}
-					idx = h.idx
-					isHedge = true
-				}
-			case cIdx, ok := <-t.workCh:
-				if !ok {
-					// All new chunks issued; stay alive to help hedge any tail stalls
-					// until all chunks are acked.
-					select {
-					case <-t.doneCh:
-						return
-					case <-t.ctx.Done():
-						return
-					case h := <-t.hedgeCh:
-						if h.idx >= t.ackedIdx.Load() {
-							idx = h.idx
-							isHedge = true
-						}
-					case <-time.After(15 * time.Millisecond):
-						continue
-					}
-				} else {
+				if cIdx, ok := t.tryTakeHedge(h, stripeID); ok {
 					idx = cIdx
 				}
+			case cIdx, ok := <-workCh:
+				if !ok {
+					// All new chunks issued; stay alive for tail hedges until doneCh.
+					workCh = nil
+					continue
+				}
+				idx = cIdx
 			}
 		}
-
 		if idx < 0 {
 			continue
 		}
@@ -668,12 +539,10 @@ func (t *stripedTransfer) runStripeWorker(stripe multilane.BulkStripe) {
 			t.chunkOwner[idx] = stripeID
 		}
 		t.inflightMu.Unlock()
-		if frame == nil {
-			continue
-		}
-
-		if err := stripe.SendBinary(frame); err != nil {
-			return
+		if frame != nil {
+			if err := stripe.SendBinary(frame); err != nil {
+				return
+			}
 		}
 	}
 }
@@ -682,14 +551,7 @@ func (t *stripedTransfer) hedgeDelay() time.Duration {
 	if t.rtt <= 15*time.Millisecond {
 		return 120 * time.Millisecond
 	}
-	d := 3 * t.rtt
-	if d < 180*time.Millisecond {
-		d = 180 * time.Millisecond
-	}
-	if d > 350*time.Millisecond {
-		d = 350 * time.Millisecond
-	}
-	return d
+	return min(max(3*t.rtt, 180*time.Millisecond), 350*time.Millisecond)
 }
 
 func (t *stripedTransfer) runHedger(ackTimeout time.Duration) {
@@ -708,8 +570,7 @@ func (t *stripedTransfer) runHedger(ackTimeout time.Duration) {
 		case <-t.ctx.Done():
 			return
 		case now := <-tick.C:
-			front := t.ackedIdx.Load()
-			issued := t.issuedIdx.Load()
+			front, issued := t.ackedIdx.Load(), t.issuedIdx.Load()
 			if tc := t.totalChunks.Load(); tc >= 0 && front >= tc {
 				t.finishSignal()
 				return
@@ -718,8 +579,7 @@ func (t *stripedTransfer) runHedger(ackTimeout time.Duration) {
 				pendingSince = time.Time{}
 				continue
 			}
-			// Only count time with outstanding data. Slow backend reads and
-			// stripe closures must not be mistaken for a missing browser ACK.
+			// Only count time with outstanding data.
 			if pendingSince.IsZero() || pendingIdx != front {
 				pendingSince, pendingIdx = now, front
 				for idx := range lastHedged {
@@ -731,15 +591,10 @@ func (t *stripedTransfer) runHedger(ackTimeout time.Duration) {
 				t.cancel()
 				return
 			}
-			lastMove := time.Unix(0, t.lastFrontierNano.Load())
-			if now.Sub(lastMove) < hedgeDur {
+			if now.Sub(time.Unix(0, t.lastFrontierNano.Load())) < hedgeDur {
 				continue
 			}
-			for k := int64(0); k < 4; k++ {
-				cIdx := front + k
-				if cIdx >= issued {
-					break
-				}
+			for cIdx := front; cIdx < min(front+4, issued); cIdx++ {
 				if prev, ok := lastHedged[cIdx]; ok && now.Sub(prev) < hedgeDur {
 					continue
 				}
@@ -831,6 +686,21 @@ func (m *Manager) pumpBulkStriped(ctx context.Context, operationID uint64, produ
 	defer stop()
 	go func() { pipe.CloseWithError(produce(pipe)) }()
 
+	waitStripe := func(stillWaiting func() bool, wake <-chan struct{}, poll time.Duration, closedMsg string) error {
+		for stillWaiting() {
+			if tr.openCount.Load() <= 0 {
+				return errors.New(closedMsg)
+			}
+			select {
+			case <-wake:
+			case <-tCtx.Done():
+				return tCtx.Err()
+			case <-time.After(poll):
+			}
+		}
+		return nil
+	}
+
 	var nextIdx int64
 	for {
 		frame, readErr := pipe.Next()
@@ -846,40 +716,30 @@ func (m *Manager) pumpBulkStriped(ctx context.Context, operationID uint64, produ
 		}
 
 		// Bound sender lead ahead of browser in-order frontier to <= 32 MiB.
-		for (nextIdx-tr.ackedIdx.Load())*int64(chunkSize) >= stripeReorderWindow {
-			if tr.openCount.Load() <= 0 {
-				return total, 0, true, errors.New("all direct bulk stripes closed")
-			}
-			select {
-			case <-tCtx.Done():
-				return total, 0, true, tCtx.Err()
-			case <-tr.ackWakeCh:
-			case <-time.After(10 * time.Millisecond):
-			}
+		if err := waitStripe(func() bool { return (nextIdx-tr.ackedIdx.Load())*int64(chunkSize) >= stripeReorderWindow }, tr.ackWakeCh, 10*time.Millisecond, "all direct bulk stripes closed"); err != nil {
+			return total, 0, true, err
 		}
 
 		idx := nextIdx
-		indexedFrame := encodeIndexedChunkFrame(operationID, 0, uint64(idx), payload)
 		tr.inflightMu.Lock()
-		tr.inflight[idx] = indexedFrame
+		tr.inflight[idx] = encodeIndexedChunkFrame(operationID, 0, uint64(idx), payload)
 		tr.inflightMu.Unlock()
 		tr.issuedIdx.Store(idx + 1)
 		nextIdx++
 		total += int64(len(payload))
 
-		for {
+		for queued := false; !queued; {
 			if tr.openCount.Load() <= 0 {
 				return total, 0, true, errors.New("all direct bulk stripes closed")
 			}
 			select {
 			case tr.workCh <- idx:
-				goto queued
+				queued = true
 			case <-tCtx.Done():
 				return total, 0, true, tCtx.Err()
 			case <-time.After(20 * time.Millisecond):
 			}
 		}
-	queued:
 	}
 
 	close(tr.workCh)
@@ -889,18 +749,9 @@ func (m *Manager) pumpBulkStriped(ctx context.Context, operationID uint64, produ
 		return total, nextIdx, false, nil
 	}
 
-	// Wait for browser to acknowledge all chunks in order (hedger rescues any tail stall).
-	for tr.ackedIdx.Load() < nextIdx {
-		if tr.openCount.Load() <= 0 {
-			return total, 0, true, errors.New("direct bulk stripes closed before tail ack")
-		}
-		select {
-		case <-tr.doneCh:
-			return total, nextIdx, false, nil
-		case <-tCtx.Done():
-			return total, 0, true, tCtx.Err()
-		case <-time.After(25 * time.Millisecond):
-		}
+	// Wait for browser to acknowledge all chunks in order (hedger rescues tail stalls).
+	if err := waitStripe(func() bool { return tr.ackedIdx.Load() < nextIdx }, tr.doneCh, 25*time.Millisecond, "direct bulk stripes closed before tail ack"); err != nil {
+		return total, 0, true, err
 	}
 	return total, nextIdx, false, nil
 }
