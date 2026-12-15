@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -23,6 +24,13 @@ type Config struct {
 
 	// Bandwidth quota — tracked server-side for future tier enforcement
 	DefaultQuotaGB float64
+
+	// Sign-in methods — applied to the users auth collection at startup
+	AuthPasswordEnabled bool
+	GoogleClientID      string
+	GoogleClientSecret  string
+	GitHubClientID      string
+	GitHubClientSecret  string
 }
 
 func Load() *Config {
@@ -40,6 +48,12 @@ func Load() *Config {
 		SMTPPassword: getEnv("SMTP_PASSWORD", ""),
 
 		DefaultQuotaGB: getEnvFloat("DEFAULT_QUOTA_GB", 50.0),
+
+		AuthPasswordEnabled: getEnvBool("AUTH_PASSWORD_ENABLED", true),
+		GoogleClientID:      getEnv("GOOGLE_CLIENT_ID", ""),
+		GoogleClientSecret:  getEnv("GOOGLE_CLIENT_SECRET", ""),
+		GitHubClientID:      getEnv("GITHUB_CLIENT_ID", ""),
+		GitHubClientSecret:  getEnv("GITHUB_CLIENT_SECRET", ""),
 	}
 }
 
@@ -60,6 +74,19 @@ func getEnvFloat(key string, def float64) float64 {
 	return def
 }
 
+func getEnvBool(key string, def bool) bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+	if v == "" {
+		return def
+	}
+	switch v {
+	case "false", "0":
+		return false
+	default:
+		return true
+	}
+}
+
 func getEnvDuration(key string, def time.Duration) time.Duration {
 	if v := os.Getenv(key); v != "" {
 		d, err := time.ParseDuration(v)
@@ -73,4 +100,14 @@ func getEnvDuration(key string, def time.Duration) time.Duration {
 // HasSMTP returns true if SMTP is configured.
 func (c *Config) HasSMTP() bool {
 	return c.SMTPHost != ""
+}
+
+// GoogleConfigured returns true if both Google OAuth credentials are set.
+func (c *Config) GoogleConfigured() bool {
+	return c.GoogleClientID != "" && c.GoogleClientSecret != ""
+}
+
+// GitHubConfigured returns true if both GitHub OAuth credentials are set.
+func (c *Config) GitHubConfigured() bool {
+	return c.GitHubClientID != "" && c.GitHubClientSecret != ""
 }

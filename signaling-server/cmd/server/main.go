@@ -39,6 +39,16 @@ func main() {
 	}
 
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
+		if err := handler.ConfigureAuthMethods(app, cfg); err != nil {
+			return err
+		}
+		app.OnRecordAuthWithOAuth2Request().BindFunc(func(e *core.RecordAuthWithOAuth2RequestEvent) error {
+			if err := handler.GuardOAuth2Linking(e); err != nil {
+				return err
+			}
+			return e.Next()
+		})
+
 		router := se.Router
 		router.BindFunc(noIndexExceptHomepage)
 		apiKeyAuth := middleware.APIKeyAuth(app)
@@ -64,6 +74,7 @@ func main() {
 			{"/register", "./web/register.html"},
 			{"/login", "./web/login.html"},
 			{"/account", "./web/account.html"},
+			{"/oauth2/callback", "./web/oauth-callback.html"},
 		}
 		for _, r := range staticFiles {
 			router.GET(r[0], handler.ServeFileNoCache(r[1]))
@@ -83,6 +94,10 @@ func main() {
 		accountGroup := router.Group("/api/account")
 		accountGroup.Bind(apis.RequireAuth())
 		accountGroup.GET("", handler.GetAccount(app))
+		accountGroup.GET("/sign-in-methods", handler.GetSignInMethods(app))
+		accountGroup.POST("/sign-in-methods/password", handler.SetSignInMethodPassword(app))
+		accountGroup.DELETE("/sign-in-methods/password", handler.DeleteSignInMethodPassword(app))
+		accountGroup.DELETE("/sign-in-methods/{provider}", handler.DeleteSignInMethodOAuth2(app))
 
 		quotaHandler := handler.GetAccountQuota(app)
 		router.GET("/api/account/quota", wrapHTTP(apiKeyAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
