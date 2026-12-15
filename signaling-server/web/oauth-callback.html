@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sign-in callback - ShareBridge</title>
+  <meta name="theme-color" content="#f6f7fb">
+  <script src="/theme.js"></script>
+  <link rel="stylesheet" href="/theme.css">
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh;
+      display: grid; place-items: center;
+      padding: 24px;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: var(--bg); color: var(--text);
+      font-size: 14px; line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    .callback-card {
+      max-width: 380px; width: 100%;
+      padding: 24px;
+      background: var(--card); border: 1px solid var(--card-border);
+      border-radius: 16px; box-shadow: var(--card-shadow);
+      text-align: center;
+    }
+    h1 { margin: 0 0 8px; font-size: 18px; font-weight: 650; letter-spacing: -.3px; }
+    p { margin: 0; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <main class="callback-card">
+    <h1>Completing sign-in</h1>
+    <p id="status" role="status">Finishing sign-in with your provider...</p>
+  </main>
+  <script>
+    (function () {
+      var params = new URLSearchParams(window.location.search);
+      var payload = {
+        type: 'sharebridge:oauth2',
+        code: params.get('code') || '',
+        state: params.get('state') || '',
+        error: params.get('error') || '',
+        errorDescription: params.get('error_description') || '',
+      };
+      var status = document.getElementById('status');
+
+      if (window.opener && !window.opener.closed) {
+        var delivered = false;
+        try {
+          window.opener.postMessage(payload, window.location.origin);
+          delivered = true;
+        } catch (e) {}
+        if (delivered) {
+          status.textContent = 'Sign-in complete. You can close this window.';
+          window.close();
+          return;
+        }
+      }
+
+      if (payload.error) {
+        status.textContent = 'Sign-in failed: ' + (payload.errorDescription || payload.error);
+      } else if (payload.code) {
+        status.textContent = 'Sign-in complete. Return to ShareBridge to continue.';
+      } else {
+        status.textContent = 'No sign-in response was found in this link. Return to ShareBridge and try again.';
+      }
+    })();
+  </script>
+</body>
+</html>
