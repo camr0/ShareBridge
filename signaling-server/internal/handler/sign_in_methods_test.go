@@ -650,6 +650,39 @@ func TestGuardOAuth2Linking(t *testing.T) {
 			`{"status":409,"message":"This sign-in account is already linked to another ShareBridge account.","data":{}}`,
 			string(payload))
 	})
+
+	t.Run("missing app returns 500 ApiError", func(t *testing.T) {
+		event := &core.RecordAuthWithOAuth2RequestEvent{
+			RequestEvent: &core.RequestEvent{},
+			Record:       userA,
+		}
+		err := GuardOAuth2Linking(event)
+		require.Error(t, err)
+
+		apiErr := apis.ToApiError(err)
+		require.Equal(t, http.StatusInternalServerError, apiErr.Status)
+	})
+
+	t.Run("new OAuth signup still runs the next handler inside the transaction", func(t *testing.T) {
+		app.OnRecordAuthWithOAuth2Request().UnbindAll()
+		app.OnRecordAuthWithOAuth2Request().BindFunc(GuardOAuth2Linking)
+		defer app.OnRecordAuthWithOAuth2Request().UnbindAll()
+
+		called := false
+		transactional := false
+		event := &core.RecordAuthWithOAuth2RequestEvent{
+			RequestEvent: &core.RequestEvent{App: app},
+			ProviderName: "google",
+			OAuth2User:   &auth.AuthUser{Id: "provider-new", Email: "guard-new@example.com"},
+		}
+		require.NoError(t, app.OnRecordAuthWithOAuth2Request().Trigger(event, func(e *core.RecordAuthWithOAuth2RequestEvent) error {
+			called = true
+			transactional = e.App.IsTransactional()
+			return nil
+		}))
+		require.True(t, called)
+		require.True(t, transactional)
+	})
 }
 
 func TestGuardOAuth2LinkingEmailChange(t *testing.T) {

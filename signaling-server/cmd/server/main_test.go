@@ -2,11 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tests"
@@ -383,34 +385,37 @@ func TestPasswordSetHooks(t *testing.T) {
 		user := core.NewRecord(usersCol)
 		user.SetEmail("hook-oauth-email-old@example.com")
 		user.SetPassword("testpassword123")
+		user.SetVerified(true)
 		require.NoError(t, app.Save(user))
 
-		copyA, err := app.FindRecordById("users", user.Id)
-		require.NoError(t, err)
 		staleB, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		loggedIn, err := app.FindRecordById("users", user.Id)
 		require.NoError(t, err)
 
 		freshEmail := "hook-oauth-email-new@example.com"
-		copyA.SetEmail(freshEmail)
-		require.NoError(t, app.Save(copyA))
-		tokenKeyAfterA := copyA.TokenKey()
-		tokenAfterA, err := copyA.NewAuthToken()
+		loggedIn.SetEmail(freshEmail)
+		require.NoError(t, app.Save(loggedIn))
+		tokenKeyAfterA := loggedIn.TokenKey()
+		tokenAfterA, err := loggedIn.NewAuthToken()
 		require.NoError(t, err)
 
+		// Logged-in linking: the account is verified and e.Auth matches the
+		// persisted record, so PocketBase never takes the unverified
+		// random-password path.
 		event := &core.RecordAuthWithOAuth2RequestEvent{
-			RequestEvent: &core.RequestEvent{App: app},
+			RequestEvent: &core.RequestEvent{App: app, Auth: loggedIn},
 			ProviderName: "google",
 			Record:       staleB,
 			OAuth2User:   &auth.AuthUser{Id: "provider-user-1", Email: freshEmail},
 		}
 		require.NoError(t, handler.GuardOAuth2Linking(event))
 		require.Equal(t, freshEmail, event.Record.Email())
+		require.True(t, event.Record.Verified())
+		require.Equal(t, tokenKeyAfterA, event.Record.TokenKey())
 
-		// Simulate oauth2Submit's verified update and full save of the record.
-		if !event.Record.Verified() && (event.Record.Email() == "" || event.Record.Email() == event.OAuth2User.Email) {
-			event.Record.SetVerified(true)
-			require.NoError(t, app.Save(event.Record))
-		}
+		// Even a full save of the refreshed record must not clobber the token.
+		require.NoError(t, app.Save(event.Record))
 
 		persisted, err := app.FindRecordById("users", user.Id)
 		require.NoError(t, err)
@@ -419,6 +424,95 @@ func TestPasswordSetHooks(t *testing.T) {
 		require.True(t, persisted.Verified())
 
 		authRecord, err := app.FindAuthRecordByToken(tokenAfterA, core.TokenTypeAuth)
+		require.NoError(t, err)
+		require.Equal(t, user.Id, authRecord.Id)
+	})
+
+	t.Run("signed-out unverified OAuth sign-in resets credentials without reverting concurrent email change", func(t *testing.T) {
+		user := core.NewRecord(usersCol)
+		user.SetEmail("hook-oauth-unverified-old@example.com")
+		user.SetPassword("testpassword123")
+		require.False(t, user.Verified())
+		require.NoError(t, app.Save(user))
+
+		staleB, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+
+		freshEmail := "hook-oauth-unverified-new@example.com"
+		emailChange, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		emailChange.SetEmail(freshEmail)
+		require.NoError(t, app.Save(emailChange))
+		tokenKeyAfterChange := emailChange.TokenKey()
+		require.False(t, emailChange.Verified())
+
+		// The provider email matches the concurrently persisted email, so this
+		// is a signed-out, email-matched sign-in to an unverified account.
+		event := &core.RecordAuthWithOAuth2RequestEvent{
+			RequestEvent: &core.RequestEvent{App: app},
+			ProviderName: "google",
+			Record:       staleB,
+			OAuth2User:   &auth.AuthUser{Id: "provider-user-2", Email: freshEmail},
+		}
+		require.NoError(t, handler.GuardOAuth2Linking(event))
+
+		// Emulate PocketBase's oauth2Submit for a signed-out, unverified
+		// email-matched account: it replaces the password with a random one
+		// before marking the email verified.
+		loggedIn := event.Auth != nil && event.Auth.Id == event.Record.Id
+		require.False(t, loggedIn)
+		if !loggedIn && event.Record.Email() != "" && !event.Record.Verified() {
+			event.Record.SetRandomPassword()
+		}
+		if !event.Record.Verified() && event.Record.Email() == event.OAuth2User.Email {
+			event.Record.SetVerified(true)
+		}
+		require.NoError(t, app.Save(event.Record))
+
+		persisted, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		require.Equal(t, freshEmail, persisted.Email())
+		require.True(t, persisted.Verified())
+		require.False(t, persisted.ValidatePassword("testpassword123"))
+		require.False(t, persisted.GetBool("password_set"))
+		// PocketBase rotated the token key when it reset the password.
+		require.NotEqual(t, tokenKeyAfterChange, persisted.TokenKey())
+	})
+
+	t.Run("stale full save preserves verification status alongside restored email", func(t *testing.T) {
+		user := core.NewRecord(usersCol)
+		user.SetEmail("hook-verify-email-old@example.com")
+		user.SetPassword("testpassword123")
+		require.NoError(t, app.Save(user))
+
+		staleB, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		require.False(t, staleB.Verified())
+
+		// Email-change confirmation saves the new email and verified=true.
+		confirm, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		freshEmail := "hook-verify-email-new@example.com"
+		confirm.SetEmail(freshEmail)
+		confirm.SetVerified(true)
+		require.NoError(t, app.Save(confirm))
+		tokenKeyAfterConfirm := confirm.TokenKey()
+		tokenAfterConfirm, err := confirm.NewAuthToken()
+		require.NoError(t, err)
+
+		// A stale full save from the originally unverified snapshot updates an
+		// unrelated field and saves the whole record.
+		staleB.Set("current_period_usage_gb", 5.5)
+		require.NoError(t, app.Save(staleB))
+
+		persisted, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		require.Equal(t, freshEmail, persisted.Email())
+		require.True(t, persisted.Verified())
+		require.Equal(t, tokenKeyAfterConfirm, persisted.TokenKey())
+		require.InDelta(t, 5.5, persisted.GetFloat("current_period_usage_gb"), 0.0001)
+
+		authRecord, err := app.FindAuthRecordByToken(tokenAfterConfirm, core.TokenTypeAuth)
 		require.NoError(t, err)
 		require.Equal(t, user.Id, authRecord.Id)
 	})
@@ -495,6 +589,142 @@ func TestPasswordSetHooks(t *testing.T) {
 		authRecord, err := app.FindAuthRecordByToken(tokenAfterY, core.TokenTypeAuth)
 		require.NoError(t, err)
 		require.Equal(t, user.Id, authRecord.Id)
+	})
+}
+
+func TestGuardOAuth2LinkingRunsSubmissionInTransaction(t *testing.T) {
+	app, cleanup := setupServerTestApp(t)
+	defer cleanup()
+	bindPasswordSetHooks(app)
+
+	usersCol, err := app.FindCollectionByNameOrId("users")
+	require.NoError(t, err)
+
+	newUser := func(email string) *core.Record {
+		user := core.NewRecord(usersCol)
+		user.SetEmail(email)
+		user.SetPassword("testpassword123")
+		user.SetVerified(true)
+		require.NoError(t, app.Save(user))
+		return user
+	}
+
+	t.Run("next handler runs in the guard transaction and rolls back on error", func(t *testing.T) {
+		app.OnRecordAuthWithOAuth2Request().UnbindAll()
+		app.OnRecordAuthWithOAuth2Request().BindFunc(handler.GuardOAuth2Linking)
+
+		user := newUser("guard-tx@example.com")
+		stale, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		freshSave, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		freshEmail := "guard-tx-new@example.com"
+		freshSave.SetEmail(freshEmail)
+		require.NoError(t, app.Save(freshSave))
+		tokenKeyAfterChange := freshSave.TokenKey()
+
+		event := &core.RecordAuthWithOAuth2RequestEvent{
+			RequestEvent: &core.RequestEvent{App: app, Auth: freshSave},
+			ProviderName: "google",
+			Record:       stale,
+			OAuth2User:   &auth.AuthUser{Id: "provider-tx", Email: freshEmail},
+		}
+
+		sentinel := errors.New("submission failed")
+		submissionRan := false
+		transactional := false
+		var seenEmail, seenTokenKey string
+		err = app.OnRecordAuthWithOAuth2Request().Trigger(event, func(e *core.RecordAuthWithOAuth2RequestEvent) error {
+			submissionRan = true
+			transactional = e.App.IsTransactional()
+			seenEmail = e.Record.Email()
+			seenTokenKey = e.Record.TokenKey()
+
+			// A write performed through the event's app inside Next must be
+			// part of the same transaction and rolled back on error.
+			e.Record.SetEmail("guard-tx-rolled-back@example.com")
+			if err := e.App.Save(e.Record); err != nil {
+				return err
+			}
+			return sentinel
+		})
+
+		require.True(t, submissionRan)
+		require.True(t, transactional, "submission must run inside the guard transaction")
+		require.Equal(t, freshEmail, seenEmail)
+		require.Equal(t, tokenKeyAfterChange, seenTokenKey)
+		require.ErrorIs(t, err, sentinel)
+
+		persisted, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		require.Equal(t, freshEmail, persisted.Email())
+		require.Equal(t, tokenKeyAfterChange, persisted.TokenKey())
+	})
+
+	t.Run("concurrent email change cannot be clobbered by unverified OAuth submission", func(t *testing.T) {
+		app.OnRecordAuthWithOAuth2Request().UnbindAll()
+		// Mirrors the pre-fix main.go wiring: the wrapper still calls e.Next()
+		// after GuardOAuth2Linking. With the fix the guard consumes Next inside
+		// its transaction, so the wrapper's call is a no-op; on d1a8b24 the
+		// submission ran outside the guard's transaction.
+		app.OnRecordAuthWithOAuth2Request().BindFunc(func(e *core.RecordAuthWithOAuth2RequestEvent) error {
+			if err := handler.GuardOAuth2Linking(e); err != nil {
+				return err
+			}
+			return e.Next()
+		})
+
+		user := newUser("guard-race@example.com")
+		pending, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		pending.SetVerified(false)
+		require.NoError(t, app.Save(pending))
+
+		stale, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+
+		changedEmail := "guard-race-changed@example.com"
+		concurrentTokenKey := "concurrenttokenkey1234567890abcd"
+		event := &core.RecordAuthWithOAuth2RequestEvent{
+			RequestEvent: &core.RequestEvent{App: app},
+			ProviderName: "google",
+			Record:       stale,
+			OAuth2User:   &auth.AuthUser{Id: "provider-race", Email: "guard-race@example.com"},
+		}
+
+		err = app.OnRecordAuthWithOAuth2Request().Trigger(event, func(e *core.RecordAuthWithOAuth2RequestEvent) error {
+			// Another request confirms an email change while this request's
+			// transaction is paused between the guard refresh and submission.
+			_, execErr := app.ConcurrentDB().NewQuery(
+				"UPDATE users SET email = {:email}, tokenKey = {:tokenKey}, verified = 1 WHERE id = {:id}",
+			).Bind(dbx.Params{
+				"email":    changedEmail,
+				"tokenKey": concurrentTokenKey,
+				"id":       user.Id,
+			}).Execute()
+			require.NoError(t, execErr)
+
+			// Emulate PocketBase's oauth2Submit for a signed-out, unverified,
+			// email-matched account using the event's transactional app.
+			return e.App.RunInTransaction(func(txApp core.App) error {
+				e.App = txApp
+				if !e.Record.Verified() && e.Record.Email() != "" {
+					e.Record.SetRandomPassword()
+				}
+				if !e.Record.Verified() && e.Record.Email() == e.OAuth2User.Email {
+					e.Record.SetVerified(true)
+				}
+				return txApp.Save(e.Record)
+			})
+		})
+		require.Error(t, err, "submission write must fail against a stale transaction snapshot")
+
+		persisted, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		require.Equal(t, changedEmail, persisted.Email())
+		require.Equal(t, concurrentTokenKey, persisted.TokenKey())
+		require.True(t, persisted.Verified())
+		require.True(t, persisted.ValidatePassword("testpassword123"))
 	})
 }
 

@@ -42,12 +42,7 @@ func main() {
 		if err := handler.ConfigureAuthMethods(app, cfg); err != nil {
 			return err
 		}
-		app.OnRecordAuthWithOAuth2Request().BindFunc(func(e *core.RecordAuthWithOAuth2RequestEvent) error {
-			if err := handler.GuardOAuth2Linking(e); err != nil {
-				return err
-			}
-			return e.Next()
-		})
+		app.OnRecordAuthWithOAuth2Request().BindFunc(handler.GuardOAuth2Linking)
 
 		router := se.Router
 		router.BindFunc(noIndexExceptHomepage)
@@ -251,9 +246,15 @@ func syncUserCredentialsOnUpdate(app core.App, record *core.Record) error {
 	}
 
 	// A stale full save must not revert an email change either: restore the
-	// persisted email when this record instance did not change its own email.
-	if record.Email() == record.Original().Email() && record.Email() != storedRecord.Email() {
+	// persisted email when this record instance did not change its own email,
+	// and preserve the persisted verification state alongside it unless this
+	// record instance intentionally changed verified itself.
+	original := record.Original()
+	if record.Email() == original.Email() && record.Email() != storedRecord.Email() {
 		record.SetEmail(storedRecord.Email())
+	}
+	if record.Verified() == original.Verified() && record.Verified() != storedRecord.Verified() {
+		record.SetVerified(storedRecord.Verified())
 	}
 
 	// Same protection for the token key: restore the persisted one unless this
