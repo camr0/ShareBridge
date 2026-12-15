@@ -6,7 +6,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/stretchr/testify/require"
 	"sharebridge/server/internal/config"
@@ -74,10 +76,24 @@ func methodByName(t *testing.T, resp SignInMethodsResponse, provider string) Sig
 	return SignInMethod{}
 }
 
-func clearTestPassword(t *testing.T, app core.App, user *core.Record) {
+// createOAuthTestUser mirrors an account created through PocketBase's OAuth2
+// flow: the password field holds a random hashed password (so the required
+// field is valid) while password_set is false because no real password exists.
+func createOAuthTestUser(t *testing.T, app core.App, email string) *core.Record {
 	t.Helper()
-	user.SetPassword("")
-	require.NoError(t, app.SaveNoValidate(user))
+	usersCol, err := app.FindCollectionByNameOrId("users")
+	require.NoError(t, err)
+
+	user := core.NewRecord(usersCol)
+	user.SetEmail(email)
+	user.SetRandomPassword()
+	user.Set("password_set", false)
+	user.Set("relay_quota_gb", 50.0)
+	user.Set("current_period_usage_gb", 0.0)
+	user.Set("quota_period_start", time.Now().UTC())
+	user.Set("quota_period_end", time.Now().UTC().Add(30*24*time.Hour))
+	require.NoError(t, app.Save(user))
+	return user
 }
 
 func TestGetSignInMethods(t *testing.T) {
@@ -123,15 +139,21 @@ func TestGetSignInMethods_AvailabilityFollowsCollectionConfig(t *testing.T) {
 }
 
 func TestSetSignInMethodPassword(t *testing.T) {
-	t.Run("sets password when none is linked", func(t *testing.T) {
+	t.Run("sets password on OAuth-only account without current password", func(t *testing.T) {
 		app, cleanup := setupAgentTestApp(t)
 		defer cleanup()
 		require.NoError(t, ConfigureAuthMethods(app, fullAuthConfig()))
 
-		user, err := createTestUser(app, "set-password-none@example.com")
-		require.NoError(t, err)
-		clearTestPassword(t, app, user)
+		user := createOAuthTestUser(t, app, "set-password-none@example.com")
 		linkTestExternalAuth(t, app, user.Id, providerGoogle, "google-set-1")
+
+		pv, ok := user.GetRaw("password").(*core.PasswordFieldValue)
+		require.True(t, ok)
+		require.NotEmpty(t, pv.Hash, "OAuth-created account should still have a random password hash")
+
+		listRec := invokeSignInMethodsHandler(t, app, user, http.MethodGet, "/api/account/sign-in-methods", "", nil, GetSignInMethods(app))
+		require.Equal(t, http.StatusOK, listRec.Code, listRec.Body.String())
+		require.False(t, methodByName(t, decodeSignInMethodsResponse(t, listRec), providerPassword).Linked)
 
 		rec := invokeSignInMethodsHandler(t, app, user, http.MethodPost, "/api/account/sign-in-methods/password",
 			`{"current_password":"","new_password":"newpassword123"}`, nil, SetSignInMethodPassword(app))
@@ -143,6 +165,7 @@ func TestSetSignInMethodPassword(t *testing.T) {
 
 		reloaded, err := app.FindRecordById("users", user.Id)
 		require.NoError(t, err)
+		require.True(t, reloaded.GetBool("password_set"))
 		require.True(t, reloaded.ValidatePassword("newpassword123"))
 	})
 
@@ -259,7 +282,7 @@ func TestDeleteSignInMethodPassword(t *testing.T) {
 		require.True(t, reloaded.ValidatePassword("testpassword123"))
 	})
 
-	t.Run("allowed once Google is linked", func(t *testing.T) {
+	t.Run("allowed once Google is linked and leaves a valid record with rotated tokens", func(t *testing.T) {
 		app, cleanup := setupAgentTestApp(t)
 		defer cleanup()
 		require.NoError(t, ConfigureAuthMethods(app, fullAuthConfig()))
@@ -267,6 +290,8 @@ func TestDeleteSignInMethodPassword(t *testing.T) {
 		user, err := createTestUser(app, "delete-password-allowed@example.com")
 		require.NoError(t, err)
 		linkTestExternalAuth(t, app, user.Id, providerGoogle, "google-delete-1")
+		oldToken, err := user.NewAuthToken()
+		require.NoError(t, err)
 
 		rec := invokeSignInMethodsHandler(t, app, user, http.MethodDelete, "/api/account/sign-in-methods/password",
 			`{"current_password":"testpassword123"}`, nil, DeleteSignInMethodPassword(app))
@@ -277,13 +302,27 @@ func TestDeleteSignInMethodPassword(t *testing.T) {
 		require.False(t, methodByName(t, resp, providerPassword).Linked)
 		require.True(t, methodByName(t, resp, providerGoogle).Linked)
 
+		// The pre-removal token is rejected; the returned token authenticates.
+		_, err = app.FindAuthRecordByToken(oldToken, core.TokenTypeAuth)
+		require.Error(t, err)
 		reloadedByToken, err := app.FindAuthRecordByToken(resp.Token, core.TokenTypeAuth)
 		require.NoError(t, err)
 		require.Equal(t, user.Id, reloadedByToken.Id)
 
 		reloaded, err := app.FindRecordById("users", user.Id)
 		require.NoError(t, err)
+		require.False(t, reloaded.GetBool("password_set"))
 		require.False(t, reloaded.ValidatePassword("testpassword123"))
+		pv, ok := reloaded.GetRaw("password").(*core.PasswordFieldValue)
+		require.True(t, ok)
+		require.NotEmpty(t, pv.Hash, "record should keep a random unusable password hash")
+
+		// The record stays valid for subsequent ordinary saves (e.g. quota rollover).
+		reloaded.Set("relay_quota_gb", 75.0)
+		require.NoError(t, app.Save(reloaded))
+		updated, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		require.Equal(t, 75.0, updated.GetFloat("relay_quota_gb"))
 	})
 
 	t.Run("rejects when password is not linked", func(t *testing.T) {
@@ -291,9 +330,7 @@ func TestDeleteSignInMethodPassword(t *testing.T) {
 		defer cleanup()
 		require.NoError(t, ConfigureAuthMethods(app, fullAuthConfig()))
 
-		user, err := createTestUser(app, "delete-password-unset@example.com")
-		require.NoError(t, err)
-		clearTestPassword(t, app, user)
+		user := createOAuthTestUser(t, app, "delete-password-unset@example.com")
 		linkTestExternalAuth(t, app, user.Id, providerGoogle, "google-delete-2")
 
 		rec := invokeSignInMethodsHandler(t, app, user, http.MethodDelete, "/api/account/sign-in-methods/password",
@@ -338,14 +375,12 @@ func TestDeleteSignInMethodOAuth2(t *testing.T) {
 		require.Empty(t, resp.Token)
 	})
 
-	t.Run("blocked when provider is the last usable method", func(t *testing.T) {
+	t.Run("blocked when provider is the last usable method on an OAuth-only account", func(t *testing.T) {
 		app, cleanup := setupAgentTestApp(t)
 		defer cleanup()
 		require.NoError(t, ConfigureAuthMethods(app, fullAuthConfig()))
 
-		user, err := createTestUser(app, "unlink-google-last@example.com")
-		require.NoError(t, err)
-		clearTestPassword(t, app, user)
+		user := createOAuthTestUser(t, app, "unlink-google-last@example.com")
 		linkTestExternalAuth(t, app, user.Id, providerGoogle, "google-unlink-2")
 
 		rec := invokeSignInMethodsHandler(t, app, user, http.MethodDelete, "/api/account/sign-in-methods/google",
@@ -385,6 +420,73 @@ func TestDeleteSignInMethodOAuth2(t *testing.T) {
 			`{}`, map[string]string{"provider": "gitlab"}, DeleteSignInMethodOAuth2(app))
 		require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
 	})
+}
+
+func TestConcurrentSignInMethodRemovalsKeepOneMethod(t *testing.T) {
+	app, cleanup := setupAgentTestApp(t)
+	defer cleanup()
+	require.NoError(t, ConfigureAuthMethods(app, fullAuthConfig()))
+
+	user, err := createTestUser(app, "concurrent-remove@example.com")
+	require.NoError(t, err)
+	linkTestExternalAuth(t, app, user.Id, providerGoogle, "google-concurrent-1")
+
+	type result struct {
+		code int
+		body string
+		err  error
+	}
+	run := func(fn func(*core.RequestEvent) error, method, target, body string, pathValues map[string]string) result {
+		req := httptest.NewRequest(method, target, strings.NewReader(body))
+		for k, v := range pathValues {
+			req.SetPathValue(k, v)
+		}
+		rec := httptest.NewRecorder()
+		ev := &core.RequestEvent{App: app, Auth: user}
+		ev.Request = req
+		ev.Response = rec
+		err := fn(ev)
+		return result{code: rec.Code, body: rec.Body.String(), err: err}
+	}
+
+	start := make(chan struct{})
+	passwordResult := make(chan result, 1)
+	oauthResult := make(chan result, 1)
+	go func() {
+		<-start
+		passwordResult <- run(DeleteSignInMethodPassword(app), http.MethodDelete,
+			"/api/account/sign-in-methods/password", `{"current_password":"testpassword123"}`, nil)
+	}()
+	go func() {
+		<-start
+		oauthResult <- run(DeleteSignInMethodOAuth2(app), http.MethodDelete,
+			"/api/account/sign-in-methods/google", `{}`, map[string]string{"provider": providerGoogle})
+	}()
+	close(start)
+
+	pw := <-passwordResult
+	oa := <-oauthResult
+	require.NoError(t, pw.err, pw.body)
+	require.NoError(t, oa.err, oa.body)
+	require.ElementsMatch(t, []int{http.StatusOK, http.StatusConflict}, []int{pw.code, oa.code},
+		"password body: %s; oauth body: %s", pw.body, oa.body)
+	conflictBody := pw.body
+	if pw.code == http.StatusOK {
+		conflictBody = oa.body
+	}
+	require.Contains(t, conflictBody, "At least one sign-in method is required.")
+
+	reloaded, err := app.FindRecordById("users", user.Id)
+	require.NoError(t, err)
+	methods, err := loadSignInMethods(app, reloaded)
+	require.NoError(t, err)
+	usable := 0
+	for _, m := range methods {
+		if m.Available && m.Linked {
+			usable++
+		}
+	}
+	require.GreaterOrEqual(t, usable, 1, "at least one usable sign-in method must remain: %+v", methods)
 }
 
 func TestIsLastUsableSignInMethod(t *testing.T) {
@@ -515,7 +617,6 @@ func TestGuardOAuth2Linking(t *testing.T) {
 		wantError bool
 	}{
 		{name: "logged-in account linking itself", auth: userA, record: userA, wantError: false},
-		{name: "logged-in account matching another account", auth: userA, record: userB, wantError: true},
 		{name: "signed-out sign-in", auth: nil, record: userB, wantError: false},
 		{name: "no matched record", auth: userA, record: nil, wantError: false},
 	}
@@ -526,12 +627,26 @@ func TestGuardOAuth2Linking(t *testing.T) {
 				RequestEvent: &core.RequestEvent{Auth: tt.auth},
 				Record:       tt.record,
 			}
-			err := GuardOAuth2Linking(event)
-			if tt.wantError {
-				require.ErrorContains(t, err, "already linked to another ShareBridge account")
-			} else {
-				require.NoError(t, err)
-			}
+			require.NoError(t, GuardOAuth2Linking(event))
 		})
 	}
+
+	t.Run("logged-in account matching another account returns 409 ApiError", func(t *testing.T) {
+		event := &core.RecordAuthWithOAuth2RequestEvent{
+			RequestEvent: &core.RequestEvent{Auth: userA},
+			Record:       userB,
+		}
+		err := GuardOAuth2Linking(event)
+		require.Error(t, err)
+
+		apiErr := apis.ToApiError(err)
+		require.Equal(t, http.StatusConflict, apiErr.Status)
+		require.Equal(t, "This sign-in account is already linked to another ShareBridge account.", apiErr.Message)
+
+		payload, jsonErr := json.Marshal(apiErr)
+		require.NoError(t, jsonErr)
+		require.JSONEq(t,
+			`{"status":409,"message":"This sign-in account is already linked to another ShareBridge account.","data":{}}`,
+			string(payload))
+	})
 }

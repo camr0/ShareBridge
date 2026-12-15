@@ -24,6 +24,7 @@ func setupServerTestApp(t *testing.T) (core.App, func()) {
 	require.NoError(t, testApp.Bootstrap())
 	require.NoError(t, testApp.RunSystemMigrations())
 	require.NoError(t, migrations.CreateCollections(testApp))
+	require.NoError(t, migrations.AddPasswordSetField(testApp))
 
 	return testApp, func() { testApp.Cleanup() }
 }
@@ -117,6 +118,106 @@ func setupRouterForTest(t *testing.T) (core.App, http.Handler) {
 	mux, err := pbRouter.BuildMux()
 	require.NoError(t, err)
 	return app, mux
+}
+
+func TestPasswordSetHooks(t *testing.T) {
+	app, cleanup := setupServerTestApp(t)
+	defer cleanup()
+	bindPasswordSetHooks(app)
+
+	usersCol, err := app.FindCollectionByNameOrId("users")
+	require.NoError(t, err)
+
+	createOAuthUser := func(email string) *core.Record {
+		user := core.NewRecord(usersCol)
+		user.SetEmail(email)
+		user.SetRandomPassword()
+		require.NoError(t, app.Save(user))
+		return user
+	}
+
+	t.Run("create with user-chosen password sets password_set", func(t *testing.T) {
+		user := core.NewRecord(usersCol)
+		user.SetEmail("hook-password-create@example.com")
+		user.SetPassword("testpassword123")
+		require.NoError(t, app.Save(user))
+
+		reloaded, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		require.True(t, reloaded.GetBool("password_set"))
+	})
+
+	t.Run("create with random OAuth password leaves password_set false", func(t *testing.T) {
+		user := createOAuthUser("hook-oauth-create@example.com")
+		reloaded, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		require.False(t, reloaded.GetBool("password_set"))
+	})
+
+	t.Run("create simulating OAuth2 signup with cleared plain password", func(t *testing.T) {
+		user := core.NewRecord(usersCol)
+		user.SetEmail("hook-oauth-cleared@example.com")
+		user.SetPassword("random-generated-password")
+		pv, ok := user.GetRaw("password").(*core.PasswordFieldValue)
+		require.True(t, ok)
+		pv.Plain = ""
+		require.NoError(t, app.Save(user))
+
+		reloaded, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		require.False(t, reloaded.GetBool("password_set"))
+	})
+
+	t.Run("update password hash with plain password sets password_set", func(t *testing.T) {
+		user := createOAuthUser("hook-update-set@example.com")
+		reloaded, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		require.False(t, reloaded.GetBool("password_set"))
+
+		reloaded.SetPassword("newpassword123")
+		require.NoError(t, app.Save(reloaded))
+
+		again, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		require.True(t, again.GetBool("password_set"))
+		require.True(t, again.ValidatePassword("newpassword123"))
+	})
+
+	t.Run("update with SetRandomPassword clears password_set", func(t *testing.T) {
+		user := core.NewRecord(usersCol)
+		user.SetEmail("hook-update-random@example.com")
+		user.SetPassword("testpassword123")
+		require.NoError(t, app.Save(user))
+
+		reloaded, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		require.True(t, reloaded.GetBool("password_set"))
+
+		reloaded.SetRandomPassword()
+		require.NoError(t, app.Save(reloaded))
+
+		again, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		require.False(t, again.GetBool("password_set"))
+	})
+
+	t.Run("update unrelated field leaves password_set untouched", func(t *testing.T) {
+		user := core.NewRecord(usersCol)
+		user.SetEmail("hook-update-unrelated@example.com")
+		user.SetPassword("testpassword123")
+		require.NoError(t, app.Save(user))
+
+		reloaded, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		require.True(t, reloaded.GetBool("password_set"))
+
+		reloaded.SetEmailVisibility(true)
+		require.NoError(t, app.Save(reloaded))
+
+		again, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		require.True(t, again.GetBool("password_set"))
+	})
 }
 
 func TestOnlyHomepageIsIndexable(t *testing.T) {

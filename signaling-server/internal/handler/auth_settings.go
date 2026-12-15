@@ -1,9 +1,10 @@
 package handler
 
 import (
-	"errors"
+	"net/http"
 	"reflect"
 
+	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
 	"sharebridge/server/internal/config"
 )
@@ -76,7 +77,7 @@ func oauthProvidersEqual(current, desired []core.OAuth2ProviderConfig) bool {
 // different account when its OAuth2 provider matches another user.
 func GuardOAuth2Linking(e *core.RecordAuthWithOAuth2RequestEvent) error {
 	if e.Auth != nil && e.Record != nil && e.Record.Id != e.Auth.Id {
-		return errors.New("this sign-in account is already linked to another ShareBridge account")
+		return apis.NewApiError(http.StatusConflict, "This sign-in account is already linked to another ShareBridge account.", nil)
 	}
 	return nil
 }

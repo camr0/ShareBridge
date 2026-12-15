@@ -125,6 +125,8 @@ func main() {
 			return e.Next()
 		})
 
+		bindPasswordSetHooks(app)
+
 		log.Printf("signaling server listening on :%s", cfg.Port)
 		log.Printf("pocketbase data dir: %s", cfg.DataDir)
 		return se.Next()
@@ -134,6 +136,47 @@ func main() {
 	if err := app.Start(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// bindPasswordSetHooks keeps users.password_set in sync with the stored password
+// hash on every create/update. Both hooks run pre-save, before validation.
+func bindPasswordSetHooks(app core.App) {
+	app.OnRecordCreate("users").BindFunc(func(e *core.RecordEvent) error {
+		syncPasswordSetOnCreate(e.Record)
+		return e.Next()
+	})
+	app.OnRecordUpdate("users").BindFunc(func(e *core.RecordEvent) error {
+		syncPasswordSetOnUpdate(e.App, e.Record)
+		return e.Next()
+	})
+}
+
+// syncPasswordSetOnCreate records whether the new user account was given a real
+// (user-chosen) password. PocketBase clears PasswordFieldValue.Plain for the
+// random password it injects for OAuth2 signups.
+func syncPasswordSetOnCreate(record *core.Record) {
+	pv, ok := record.GetRaw(core.FieldNamePassword).(*core.PasswordFieldValue)
+	record.Set("password_set", ok && pv.Plain != "")
+}
+
+// syncPasswordSetOnUpdate updates password_set only when the stored password
+// hash changed. The flag is true only when a real plaintext password was
+// supplied; random-password replacements (SetRandomPassword or OAuth2's
+// replacement of an unverified account's password) set it false.
+func syncPasswordSetOnUpdate(app core.App, record *core.Record) {
+	current, ok := record.GetRaw(core.FieldNamePassword).(*core.PasswordFieldValue)
+	if !ok {
+		return
+	}
+	storedRecord, err := app.FindRecordById("users", record.Id)
+	if err != nil {
+		return
+	}
+	stored, ok := storedRecord.GetRaw(core.FieldNamePassword).(*core.PasswordFieldValue)
+	if !ok || stored.Hash == current.Hash {
+		return
+	}
+	record.Set("password_set", current.Plain != "")
 }
 
 func noIndexExceptHomepage(e *core.RequestEvent) error {
