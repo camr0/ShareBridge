@@ -681,6 +681,40 @@ for (const [label, state] of [
   })
 }
 
+for (const [label, verifier] of [
+  ['missing', undefined],
+  ['null', null],
+  ['empty', ''],
+  ['whitespace-only', '   '],
+  ['non-string', 123],
+]) {
+  test(`signInWithOAuth rejects a provider with a ${label} PKCE verifier and closes the popup`, async () => {
+    const fetchImpl = async () => {
+      const methods = authMethodsWithGoogle()
+      if (verifier === undefined) {
+        delete methods.oauth2.providers[0].codeVerifier
+      } else {
+        methods.oauth2.providers[0].codeVerifier = verifier
+      }
+      return jsonResponse(methods)
+    }
+    const win = createFakeWindow()
+    await assert.rejects(
+      signInWithOAuth({
+        provider: 'google',
+        fetchImpl,
+        windowRef: win,
+        locationRef: { origin: ORIGIN },
+      }),
+      /invalid PKCE verifier/,
+    )
+    assert.equal(win.popup.closed, true)
+    assert.equal(win.popup.closeCalls, 1)
+    assert.equal(win.popup.location.href, 'about:blank')
+    assert.equal(win.listeners.size, 0)
+  })
+}
+
 for (const [label, payload, pattern] of [
   ['an empty object', {}, /did not return a session token/],
   ['a missing token', { record: { id: 'user-1' } }, /did not return a session token/],

@@ -235,9 +235,8 @@ export async function signInWithOAuth({
       )
     }
     if (
-      providerInfo.codeVerifier !== undefined &&
-      providerInfo.codeVerifier !== null &&
-      typeof providerInfo.codeVerifier !== 'string'
+      typeof providerInfo.codeVerifier !== 'string' ||
+      !providerInfo.codeVerifier.trim()
     ) {
       throw abortFlow(
         new Error(

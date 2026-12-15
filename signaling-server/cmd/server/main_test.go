@@ -10,6 +10,7 @@ import (
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tests"
+	"github.com/pocketbase/pocketbase/tools/auth"
 	"github.com/pocketbase/pocketbase/tools/types"
 	"github.com/stretchr/testify/require"
 	"sharebridge/server/internal/handler"
@@ -374,6 +375,124 @@ func TestPasswordSetHooks(t *testing.T) {
 		require.True(t, again.Verified())
 
 		authRecord, err := app.FindAuthRecordByToken(tokenAfterA, core.TokenTypeAuth)
+		require.NoError(t, err)
+		require.Equal(t, user.Id, authRecord.Id)
+	})
+
+	t.Run("stale OAuth full save cannot revert concurrent email change", func(t *testing.T) {
+		user := core.NewRecord(usersCol)
+		user.SetEmail("hook-oauth-email-old@example.com")
+		user.SetPassword("testpassword123")
+		require.NoError(t, app.Save(user))
+
+		copyA, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		staleB, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+
+		freshEmail := "hook-oauth-email-new@example.com"
+		copyA.SetEmail(freshEmail)
+		require.NoError(t, app.Save(copyA))
+		tokenKeyAfterA := copyA.TokenKey()
+		tokenAfterA, err := copyA.NewAuthToken()
+		require.NoError(t, err)
+
+		event := &core.RecordAuthWithOAuth2RequestEvent{
+			RequestEvent: &core.RequestEvent{App: app},
+			ProviderName: "google",
+			Record:       staleB,
+			OAuth2User:   &auth.AuthUser{Id: "provider-user-1", Email: freshEmail},
+		}
+		require.NoError(t, handler.GuardOAuth2Linking(event))
+		require.Equal(t, freshEmail, event.Record.Email())
+
+		// Simulate oauth2Submit's verified update and full save of the record.
+		if !event.Record.Verified() && (event.Record.Email() == "" || event.Record.Email() == event.OAuth2User.Email) {
+			event.Record.SetVerified(true)
+			require.NoError(t, app.Save(event.Record))
+		}
+
+		persisted, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		require.Equal(t, freshEmail, persisted.Email())
+		require.Equal(t, tokenKeyAfterA, persisted.TokenKey())
+		require.True(t, persisted.Verified())
+
+		authRecord, err := app.FindAuthRecordByToken(tokenAfterA, core.TokenTypeAuth)
+		require.NoError(t, err)
+		require.Equal(t, user.Id, authRecord.Id)
+	})
+
+	t.Run("stale full save does not clobber concurrent email change", func(t *testing.T) {
+		user := core.NewRecord(usersCol)
+		user.SetEmail("hook-stale-email-old@example.com")
+		user.SetPassword("testpassword123")
+		require.NoError(t, app.Save(user))
+
+		copyA, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		copyB, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+
+		freshEmail := "hook-stale-email-new@example.com"
+		copyA.SetEmail(freshEmail)
+		require.NoError(t, app.Save(copyA))
+		tokenKeyAfterA := copyA.TokenKey()
+		tokenAfterA, err := copyA.NewAuthToken()
+		require.NoError(t, err)
+
+		copyB.Set("current_period_usage_gb", 3.5)
+		require.NoError(t, app.Save(copyB))
+
+		again, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		require.Equal(t, freshEmail, again.Email())
+		require.Equal(t, tokenKeyAfterA, again.TokenKey())
+		require.InDelta(t, 3.5, again.GetFloat("current_period_usage_gb"), 0.0001)
+
+		authRecord, err := app.FindAuthRecordByToken(tokenAfterA, core.TokenTypeAuth)
+		require.NoError(t, err)
+		require.Equal(t, user.Id, authRecord.Id)
+	})
+
+	t.Run("repeated save of same instance does not clobber concurrent password removal", func(t *testing.T) {
+		user := core.NewRecord(usersCol)
+		user.SetEmail("hook-repeated-save@example.com")
+		user.SetPassword("testpassword123")
+		require.NoError(t, app.Save(user))
+
+		x, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+
+		// X changes its password and saves; the saved baseline must refresh so
+		// that earlier change is not mistaken for an intentional change later.
+		x.SetPassword("firstpassword123")
+		require.NoError(t, app.Save(x))
+		require.Equal(t, x.GetString("password:hash"), x.Original().GetString("password:hash"))
+		require.Equal(t, x.TokenKey(), x.Original().TokenKey())
+
+		// Y removes the password the way the account endpoint does.
+		y, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		y.SetRandomPassword()
+		y.Set("password_set", false)
+		require.NoError(t, app.Save(y))
+		tokenKeyAfterY := y.TokenKey()
+		tokenAfterY, err := y.NewAuthToken()
+		require.NoError(t, err)
+
+		// X updates an unrelated field and saves the whole record again.
+		x.Set("current_period_usage_gb", 4.25)
+		require.NoError(t, app.Save(x))
+
+		again, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		require.False(t, again.ValidatePassword("firstpassword123"))
+		require.Equal(t, tokenKeyAfterY, again.GetString("tokenKey"))
+		require.False(t, again.GetBool("password_set"))
+		require.InDelta(t, 4.25, again.GetFloat("current_period_usage_gb"), 0.0001)
+
+		authRecord, err := app.FindAuthRecordByToken(tokenAfterY, core.TokenTypeAuth)
 		require.NoError(t, err)
 		require.Equal(t, user.Id, authRecord.Id)
 	})

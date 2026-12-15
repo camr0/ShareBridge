@@ -139,8 +139,11 @@ func main() {
 }
 
 // bindPasswordSetHooks keeps users.password_set and the persisted user
-// credentials authoritative on every create/update. Both hooks run pre-save,
-// before validation and before PocketBase's own save execution.
+// credentials authoritative on every create/update. The create/update hooks run
+// pre-save, before validation and before PocketBase's own save execution. The
+// post-update hook refreshes the saved baseline so a repeated save of the same
+// Record instance is compared against the persisted row, not its initially
+// loaded snapshot.
 func bindPasswordSetHooks(app core.App) {
 	app.OnRecordCreate("users").BindFunc(func(e *core.RecordEvent) error {
 		syncPasswordSetOnCreate(e.Record)
@@ -152,6 +155,35 @@ func bindPasswordSetHooks(app core.App) {
 		}
 		return e.Next()
 	})
+	app.OnRecordAfterUpdateSuccess("users").BindFunc(func(e *core.RecordEvent) error {
+		if err := e.Next(); err != nil {
+			return err
+		}
+		if err := refreshSavedBaseline(e.Record); err != nil {
+			return fmt.Errorf("refresh saved user %s baseline: %w", e.Record.Id, err)
+		}
+		return nil
+	})
+}
+
+// refreshSavedBaseline makes Record.Original() reflect the rows just persisted
+// by PocketBase.
+//
+// Record.PostScan snapshots FieldsData, whose password getter returns the plain
+// value; PocketBase clears that plain value after a successful save, which would
+// otherwise drop the hash from the refreshed baseline. Temporarily expose the
+// stored hash through the plain slot while snapshotting and restore the record
+// value right after.
+func refreshSavedBaseline(record *core.Record) error {
+	current, _ := record.GetRaw(core.FieldNamePassword).(*core.PasswordFieldValue)
+	if current != nil && current.Hash != "" {
+		record.SetRaw(core.FieldNamePassword, &core.PasswordFieldValue{Hash: current.Hash, Plain: current.Hash})
+	}
+	err := record.PostScan()
+	if current != nil {
+		record.SetRaw(core.FieldNamePassword, current)
+	}
+	return err
 }
 
 // syncPasswordSetOnCreate records whether the new user account was given a real
@@ -185,28 +217,21 @@ func syncUserCredentialsOnUpdate(app core.App, record *core.Record) error {
 	}
 
 	storedFlag := storedRecord.GetBool("password_set")
-	stored, _ := storedRecord.GetRaw(core.FieldNamePassword).(*core.PasswordFieldValue)
-	storedHash := ""
-	if stored != nil {
-		storedHash = stored.Hash
-	}
+	storedHash := storedRecord.GetString(core.FieldNamePassword + ":hash")
 
 	current, _ := record.GetRaw(core.FieldNamePassword).(*core.PasswordFieldValue)
 	currentPlain := ""
-	currentHash := ""
 	if current != nil {
 		currentPlain = current.Plain
-		currentHash = current.Hash
 	}
+	currentHash := record.GetString(core.FieldNamePassword + ":hash")
 
 	// Compare against this record's own loaded state so a stale copy that never
 	// changed its password cannot be mistaken for an intentional change, and
 	// against the persisted row so repeated saves of one instance stay stable.
-	original, _ := record.Original().GetRaw(core.FieldNamePassword).(*core.PasswordFieldValue)
-	originalHash := ""
-	if original != nil {
-		originalHash = original.Hash
-	}
+	// The "password:hash" getter handles both scanned PasswordFieldValue data
+	// and the hash strings produced by refreshSavedBaseline.
+	originalHash := record.Original().GetString(core.FieldNamePassword + ":hash")
 
 	intentionalHashChange := currentPlain != "" || currentHash != originalHash
 	if !intentionalHashChange && storedHash != "" && currentHash != storedHash {
@@ -218,11 +243,17 @@ func syncUserCredentialsOnUpdate(app core.App, record *core.Record) error {
 	}
 
 	passwordChanged := currentPlain != "" ||
-		(original != nil && currentHash != originalHash && currentHash != storedHash)
+		(currentHash != originalHash && currentHash != storedHash)
 	if !passwordChanged {
 		record.Set("password_set", storedFlag)
 	} else {
 		record.Set("password_set", currentPlain != "")
+	}
+
+	// A stale full save must not revert an email change either: restore the
+	// persisted email when this record instance did not change its own email.
+	if record.Email() == record.Original().Email() && record.Email() != storedRecord.Email() {
+		record.SetEmail(storedRecord.Email())
 	}
 
 	// Same protection for the token key: restore the persisted one unless this

@@ -10,6 +10,7 @@ import (
 
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/auth"
 	"github.com/stretchr/testify/require"
 	"sharebridge/server/internal/config"
 )
@@ -624,7 +625,7 @@ func TestGuardOAuth2Linking(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			event := &core.RecordAuthWithOAuth2RequestEvent{
-				RequestEvent: &core.RequestEvent{Auth: tt.auth},
+				RequestEvent: &core.RequestEvent{App: app, Auth: tt.auth},
 				Record:       tt.record,
 			}
 			require.NoError(t, GuardOAuth2Linking(event))
@@ -633,7 +634,7 @@ func TestGuardOAuth2Linking(t *testing.T) {
 
 	t.Run("logged-in account matching another account returns 409 ApiError", func(t *testing.T) {
 		event := &core.RecordAuthWithOAuth2RequestEvent{
-			RequestEvent: &core.RequestEvent{Auth: userA},
+			RequestEvent: &core.RequestEvent{App: app, Auth: userA},
 			Record:       userB,
 		}
 		err := GuardOAuth2Linking(event)
@@ -648,5 +649,86 @@ func TestGuardOAuth2Linking(t *testing.T) {
 		require.JSONEq(t,
 			`{"status":409,"message":"This sign-in account is already linked to another ShareBridge account.","data":{}}`,
 			string(payload))
+	})
+}
+
+func TestGuardOAuth2LinkingEmailChange(t *testing.T) {
+	app, cleanup := setupAgentTestApp(t)
+	defer cleanup()
+
+	t.Run("email-matched sign-in rejects a conflicting concurrent email change", func(t *testing.T) {
+		user, err := createTestUser(app, "guard-email-old@example.com")
+		require.NoError(t, err)
+		stale, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+
+		// Another request changes the account email after the stale snapshot
+		// was loaded.
+		freshSave, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		freshSave.SetEmail("guard-email-new@example.com")
+		require.NoError(t, app.Save(freshSave))
+		tokenKeyAfterChange := freshSave.TokenKey()
+
+		event := &core.RecordAuthWithOAuth2RequestEvent{
+			RequestEvent: &core.RequestEvent{App: app},
+			ProviderName: "google",
+			Record:       stale,
+			OAuth2User:   &auth.AuthUser{Id: "provider-email-1", Email: "guard-email-old@example.com"},
+		}
+		err = GuardOAuth2Linking(event)
+		require.Error(t, err)
+
+		apiErr := apis.ToApiError(err)
+		require.Equal(t, http.StatusConflict, apiErr.Status)
+		require.Equal(t, "This account's email changed during sign-in. Please try again.", apiErr.Message)
+
+		persisted, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		require.Equal(t, "guard-email-new@example.com", persisted.Email())
+		require.Equal(t, tokenKeyAfterChange, persisted.TokenKey())
+	})
+
+	t.Run("logged-in linking with a differing provider email refreshes the record", func(t *testing.T) {
+		user, err := createTestUser(app, "guard-link-old@example.com")
+		require.NoError(t, err)
+		loggedIn, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		stale, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+
+		loggedIn.SetEmail("guard-link-new@example.com")
+		require.NoError(t, app.Save(loggedIn))
+
+		event := &core.RecordAuthWithOAuth2RequestEvent{
+			RequestEvent: &core.RequestEvent{App: app, Auth: loggedIn},
+			ProviderName: "google",
+			Record:       stale,
+			OAuth2User:   &auth.AuthUser{Id: "provider-email-2", Email: "other-provider@example.com"},
+		}
+		require.NoError(t, GuardOAuth2Linking(event))
+		require.Equal(t, "guard-link-new@example.com", event.Record.Email())
+	})
+
+	t.Run("existing external auth re-login with a differing provider email refreshes the record", func(t *testing.T) {
+		user, err := createTestUser(app, "guard-external-old@example.com")
+		require.NoError(t, err)
+		linkTestExternalAuth(t, app, user.Id, "google", "provider-email-3")
+
+		stale, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		freshSave, err := app.FindRecordById("users", user.Id)
+		require.NoError(t, err)
+		freshSave.SetEmail("guard-external-new@example.com")
+		require.NoError(t, app.Save(freshSave))
+
+		event := &core.RecordAuthWithOAuth2RequestEvent{
+			RequestEvent: &core.RequestEvent{App: app},
+			ProviderName: "google",
+			Record:       stale,
+			OAuth2User:   &auth.AuthUser{Id: "provider-email-3", Email: "other-provider@example.com"},
+		}
+		require.NoError(t, GuardOAuth2Linking(event))
+		require.Equal(t, "guard-external-new@example.com", event.Record.Email())
 	})
 }
