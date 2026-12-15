@@ -24,6 +24,16 @@ Users behind symmetric NAT (typically corporate/ISP firewalls) will automaticall
 | `SMTP_PORT` | SMTP server port | `587` |
 | `SMTP_USER` | SMTP username | (optional) |
 | `SMTP_PASSWORD` | SMTP password | (optional) |
+| `AUTH_PASSWORD_ENABLED` | Enable email/password sign-in (`false` or `0` disables) | `true` |
+| `GOOGLE_CLIENT_ID` | Google OAuth client ID | (optional) |
+| `GOOGLE_CLIENT_SECRET` | Google OAuth client secret | (optional) |
+| `GITHUB_CLIENT_ID` | GitHub OAuth client ID | (optional) |
+| `GITHUB_CLIENT_SECRET` | GitHub OAuth client secret | (optional) |
+
+Auth methods are environment-driven at startup: the users collection's password
+toggle and Google/GitHub OAuth providers are applied from the variables above when
+the server serves. In each provider's console, register the OAuth callback URL
+`https://<host>/oauth2/callback`.
 
 **Important:** Generate a secure `RELAY_JWT_SECRET` for production:
 
