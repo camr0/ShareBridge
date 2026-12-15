@@ -86,10 +86,10 @@ export function initAccountMethods({ apiRequest, getJWT, getUserId, escapeHtml, 
 
       const actions = item.querySelector('.method-actions')
       if (row.provider === 'password') {
-        action(actions, row.actionLabel, row.linked ? 'secondary' : '', () => openPassword(row.linked ? 'change' : 'set'))
+        action(actions, row.actionLabel, row.actionClass, () => openPassword(row.linked ? 'change' : 'set'))
         if (row.linked) action(actions, 'Remove', 'danger', () => openPassword('remove'), row.removeBlocked)
       } else {
-        action(actions, row.actionLabel, 'secondary', button => toggleProvider(row, button), row.removeBlocked)
+        action(actions, row.actionLabel, row.actionClass, button => toggleProvider(row, button), row.removeBlocked)
       }
       list.appendChild(item)
     })

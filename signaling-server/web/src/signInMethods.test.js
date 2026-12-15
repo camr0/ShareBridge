@@ -9,8 +9,10 @@ const github = { provider: 'github', available: true, linked: true }
 test('account shows password and provider labels and protects the last method', () => {
   const [email, provider] = describeSignInMethods([password, google])
   assert.deepEqual([email.label, email.badge, email.actionLabel], ['Password', 'Set', 'Change'])
+  assert.equal(email.actionClass, 'secondary')
   assert.equal(email.removeBlocked, true)
   assert.deepEqual([provider.label, provider.badge, provider.actionLabel], ['Google', 'Not connected', 'Connect'])
+  assert.equal(provider.actionClass, 'secondary')
   assert.equal(provider.removeBlocked, false)
 })
 
@@ -19,6 +21,7 @@ test('both linked methods can be removed when another method is available', () =
   assert.deepEqual(rows.map(row => row.removeBlocked), [false, false])
   assert.equal(rows[1].badge, 'Connected')
   assert.equal(rows[1].actionLabel, 'Disconnect')
+  assert.equal(rows[1].actionClass, 'danger')
 })
 
 test('disabled and unlinked methods do not count as alternative ways to sign in', () => {
@@ -31,6 +34,8 @@ test('an OAuth-only user can set a password', () => {
   const [email, provider] = describeSignInMethods([{ ...password, linked: false }, github])
   assert.equal(email.badge, 'Not set')
   assert.equal(email.actionLabel, 'Set password')
+  assert.equal(email.actionClass, '')
+  assert.equal(provider.actionClass, 'danger')
   assert.equal(provider.removeBlocked, true)
 })
 

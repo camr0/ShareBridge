@@ -40,7 +40,7 @@
     .account-shell { width: 100%; max-width: 840px; margin: 0 auto; padding: 0 16px 56px; }
     .page-head { padding: clamp(26px, 5vw, 46px) 0 22px; }
     h1 { font-size: clamp(28px, 3.4vw, 36px); line-height: 1.1; letter-spacing: -1.1px; font-weight: 655; }
-    .subtitle { margin-top: 8px; color: var(--muted); font-size: 13.5px; }
+    .subtitle { margin-top: 8px; color: var(--muted); font-size: 13.5px; overflow-wrap: anywhere; }
 
     .section {
       background: var(--surface); border: 1px solid var(--line);
@@ -231,7 +231,7 @@
   <main class="account-shell">
     <div class="page-head">
       <h1>Account</h1>
-      <p class="subtitle">Manage your API keys for agent authentication</p>
+      <p class="subtitle" id="account-subtitle">Manage your sign-in methods and API keys</p>
     </div>
 
     <section class="section" id="quota-section">
@@ -621,6 +621,7 @@
         if (!response.ok) throw new Error('Failed to load quota');
         const account = await response.json();
         currentUserId = account.id;
+        if (account.email) $('account-subtitle').textContent = 'Signed in as ' + account.email;
         renderQuota(account);
       } catch (error) {
         container.innerHTML = `<div class="quota-error">Error loading quota: ${escapeHtml(error.message)}</div>`;

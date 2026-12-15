@@ -17,6 +17,7 @@ export function describeSignInMethods(methods) {
       meta: password ? 'Sign in with your email and password' : 'Sign in with your ' + label + ' account',
       badge: password ? (linked ? 'Set' : 'Not set') : (linked ? 'Connected' : 'Not connected'),
       actionLabel: password ? (linked ? 'Change' : 'Set password') : (linked ? 'Disconnect' : 'Connect'),
+      actionClass: password ? (linked ? 'secondary' : '') : (linked ? 'danger' : 'secondary'),
     }
   })
 }
