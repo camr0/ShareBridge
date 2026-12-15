@@ -4,207 +4,444 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>ShareBridge — A secure bridge for your private cloud</title>
+  <meta name="description" content="ShareBridge sends files straight from your device to your own cloud. Direct WebRTC transfers, end-to-end encryption, and no third-party storage.">
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #1e1e2e; color: #cdd6f4; line-height: 1.6; }
-    a { color: #89b4fa; text-decoration: none; }
-    a:hover { text-decoration: underline; }
+    :root { color-scheme: dark; --pad: clamp(18px, 4vw, 32px); --line: #232b40; --line-soft: #1e2638; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: #10131f; color: #f4f6ff; font-size: 15px; line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: inherit; text-decoration: none; }
+    .ic {
+      display: block; fill: none; stroke: currentColor; stroke-width: 1.8;
+      stroke-linecap: round; stroke-linejoin: round; flex: none;
+    }
+    .wrap { width: 100%; max-width: 980px; margin: 0 auto; padding-left: var(--pad); padding-right: var(--pad); }
 
-    .hero { padding: 80px 20px 60px; text-align: center; max-width: 800px; margin: 0 auto; }
-    .hero-logo { font-size: 48px; margin-bottom: 20px; }
-    .hero h1 { font-size: 2.8rem; font-weight: 700; margin-bottom: 16px; line-height: 1.2; }
-    .hero p { font-size: 1.25rem; color: #a6adc8; margin-bottom: 40px; }
-    .hero-buttons { display: flex; gap: 16px; justify-content: center; flex-wrap: wrap; }
-    .btn { padding: 14px 32px; font-size: 1.1rem; border-radius: 8px; font-weight: 600; cursor: pointer; border: none; }
-    .btn-primary { background: #89b4fa; color: #1e1e2e; }
-    .btn-primary:hover { opacity: 0.9; }
-    .btn-secondary { background: transparent; color: #89b4fa; border: 2px solid #89b4fa; }
-    .btn-secondary:hover { background: rgba(137, 180, 250, 0.1); }
+    .site-header {
+      width: 100%; max-width: 980px; margin: 0 auto;
+      padding: 20px var(--pad) 14px;
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    }
+    .brand {
+      display: inline-flex; align-items: center; gap: 9px;
+      font-weight: 680; letter-spacing: -.5px; font-size: 17px; line-height: 1;
+      white-space: nowrap;
+    }
+    .brand .ic { width: 26px; height: 24px; stroke-width: 2.1; color: #a9c9ff; }
+    .nav { display: flex; align-items: center; gap: 20px; font-size: 12.5px; color: #afb9cf; }
+    .nav a:hover { color: #f4f6ff; }
+    .nav-cta {
+      display: inline-flex; align-items: center; gap: 7px;
+      height: 34px; padding: 0 13px;
+      border: 1px solid #343c54; border-radius: 10px;
+      color: #f4f6ff; font-size: 12.5px; font-weight: 600;
+    }
+    .nav-cta:hover { border-color: #a9c9ff; color: #a9c9ff; }
+    .nav-cta .ic { width: 14px; height: 14px; stroke-width: 2; }
 
-    .trust-badges { padding: 40px 20px; text-align: center; border-top: 1px solid #313244; border-bottom: 1px solid #313244; }
-    .trust-badges-inner { display: flex; justify-content: center; gap: 40px; flex-wrap: wrap; max-width: 800px; margin: 0 auto; }
-    .trust-badge { display: flex; align-items: center; gap: 8px; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      height: 42px; padding: 0 18px; border-radius: 11px;
+      font-size: 13.5px; font-weight: 620; border: 1px solid transparent;
+      white-space: nowrap; transition: background-color .15s, border-color .15s, color .15s;
+    }
+    .btn .ic { width: 15px; height: 15px; stroke-width: 2; }
+    .btn-primary { background: #a9c9ff; color: #101a35; }
+    .btn-primary:hover { background: #b7d2ff; }
+    .btn-quiet { background: #131825; border-color: #343c54; color: #f4f6ff; }
+    .btn-quiet:hover { border-color: #4a5573; }
 
-    section { padding: 80px 20px; }
-    section h2 { font-size: 2rem; text-align: center; margin-bottom: 60px; }
-    .container { max-width: 1000px; margin: 0 auto; }
+    .hero {
+      display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, .88fr);
+      gap: clamp(28px, 5vw, 56px); align-items: center;
+      padding-top: clamp(40px, 6.5vw, 76px);
+      padding-bottom: clamp(36px, 5vw, 60px);
+    }
+    .eyebrow {
+      font-size: 10.5px; font-weight: 650; letter-spacing: .16em; text-transform: uppercase;
+      color: #8fb3ee;
+    }
+    .hero h1 {
+      margin-top: 14px;
+      font-size: clamp(34px, 5vw, 52px); line-height: 1.04; letter-spacing: -1.7px;
+      font-weight: 665; text-wrap: balance;
+    }
+    .hero-copy { margin: 18px 0 26px; max-width: 500px; color: #afb9cf; font-size: 15px; text-wrap: pretty; }
+    .hero-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+    .hero-note { display: flex; align-items: center; gap: 8px; margin-top: 18px; font-size: 11.5px; color: #8c97b0; }
+    .hero-note i { display: block; width: 6px; height: 6px; border-radius: 50%; background: #7ee3ad; }
 
-    .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 32px; max-width: 900px; margin: 0 auto; }
-    .step { text-align: center; padding: 32px; background: #313244; border-radius: 12px; }
-    .step-icon { font-size: 2.5rem; margin-bottom: 16px; }
-    .step h3, .feature-card h3 { margin-bottom: 12px; }
-    .step p, .feature-card p { color: #a6adc8; font-size: 0.95rem; }
+    .visual-card {
+      background: #131825; border: 1px solid var(--line); border-radius: 18px; padding: 18px;
+    }
+    .visual-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 16px; }
+    .visual-status { display: inline-flex; align-items: center; gap: 7px; font-size: 11.5px; font-weight: 600; color: #afb9cf; }
+    .visual-status i { display: block; width: 6px; height: 6px; border-radius: 50%; background: #7ee3ad; }
+    .chip {
+      font-size: 9.5px; font-weight: 650; letter-spacing: .08em; text-transform: uppercase;
+      color: #8c97b0; border: 1px solid var(--line); padding: 3px 8px; border-radius: 999px; white-space: nowrap;
+    }
+    .flow-row { display: flex; align-items: center; gap: 11px; }
+    .node-icon {
+      display: grid; place-items: center; width: 34px; height: 34px; flex: none;
+      border-radius: 11px; background: #a9c9ff14; border: 1px solid #a9c9ff2b; color: #a9c9ff;
+    }
+    .node-icon .ic { width: 17px; height: 17px; }
+    .flow-row strong { display: block; font-size: 12.5px; font-weight: 600; letter-spacing: -.1px; }
+    .flow-row span:not(.node-icon) { display: block; font-size: 11px; color: #8c97b0; }
+    .flow-link {
+      position: relative; padding: 7px 0 9px 34px;
+      font-size: 9.5px; font-weight: 600; letter-spacing: .09em; text-transform: uppercase; color: #8c97b0;
+    }
+    .flow-link::before {
+      content: ""; position: absolute; left: 17px; top: 0; bottom: 0; border-left: 1px dashed #2e3a55;
+    }
+    .visual-foot { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 11px; color: #8c97b0; }
 
-    .arch-section, .faq-section { background: #181825; }
-    .arch-section { padding: 60px 20px; }
-    .arch-section h2, .faq-section h2 { margin-bottom: 40px; }
-    .arch-mode { margin-bottom: 48px; }
-    .arch-mode h3 { font-size: 1.2rem; margin-bottom: 20px; text-align: center; }
-    .arch-mode.direct h3 { color: #a6e3a1; }
-    .arch-mode.relay h3 { color: #fab387; }
-    .arch-flow { display: flex; align-items: center; justify-content: center; gap: 16px; padding: 32px; background: #1e1e2e; border-radius: 16px; overflow-x: auto; }
-    .arch-flow.direct { border: 2px solid #a6e3a1; }
-    .arch-flow.relay { border: 2px solid #fab387; }
-    .arch-node { text-align: center; flex-shrink: 0; }
-    .arch-node .icon { font-size: 2.5rem; }
-    .arch-node .label { font-size: 0.85rem; color: #a6adc8; margin-top: 8px; }
-    .arch-arrow { color: #a6e3a1; font-size: 1rem; font-weight: 500; flex-shrink: 0; white-space: nowrap; }
-    .arch-flow.relay .arch-arrow { color: #fab387; font-size: 0.9rem; }
-    .arch-note { text-align: center; margin-top: 16px; padding: 12px 24px; background: rgba(250, 179, 135, 0.1); border-radius: 8px; }
-    .arch-note span { color: #fab387; font-size: 0.9rem; }
-    .arch-signaling { padding: 16px; margin-top: 8px; }
-    .arch-signaling-inner { display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap; }
-    .arch-signaling .node { opacity: 0.5; }
-    .arch-signaling .node .icon { font-size: 1.5rem; }
-    .arch-signaling .node .label { font-size: 0.7rem; color: #6c7086; margin-top: 4px; }
-    .arch-signaling .line { color: #6c7086; font-size: 0.8rem; border-bottom: 2px dashed #6c7086; padding-bottom: 4px; }
-    .arch-summary { text-align: center; color: #a6e3a1; margin-top: 48px; font-size: 0.95rem; }
+    .trust { border-top: 1px solid var(--line-soft); border-bottom: 1px solid var(--line-soft); }
+    .trust-inner { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; padding-top: 18px; padding-bottom: 18px; }
+    .trust-item { display: flex; align-items: center; gap: 9px; font-size: 12px; color: #afb9cf; }
+    .trust-item .ic { width: 16px; height: 16px; color: #8fb3ee; }
 
-    .features-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 24px; }
-    .feature-card { padding: 24px; background: #313244; border-radius: 12px; }
-    .feature-card h3 { color: #89b4fa; }
-    .feature-card.relay h3 { color: #fab387; }
+    .section { padding-top: clamp(48px, 7vw, 76px); padding-bottom: clamp(48px, 7vw, 76px); }
+    .section-head { margin-bottom: 28px; }
+    .section-head h2 {
+      margin-top: 8px; font-size: clamp(26px, 3.4vw, 36px); line-height: 1.1;
+      letter-spacing: -1.1px; font-weight: 655;
+    }
+    .section-head p { margin-top: 10px; max-width: 620px; color: #afb9cf; font-size: 14px; }
 
-    .faq-list { max-width: 700px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
-    .faq-item { padding: 20px 24px; background: #313244; border-radius: 8px; cursor: pointer; }
-    .faq-item-header { display: flex; justify-content: space-between; align-items: center; }
-    .faq-item span { font-weight: 500; }
-    .faq-item-header span:last-child { color: #89b4fa; }
+    .steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+    .step { padding: 24px 22px 24px 0; }
+    .step + .step { padding-left: 22px; border-left: 1px solid var(--line); }
+    .step-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .step-num { font: 600 10.5px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .1em; color: #8c97b0; }
+    .icon-chip {
+      display: grid; place-items: center; width: 36px; height: 36px; flex: none;
+      border-radius: 12px; background: #a9c9ff14; border: 1px solid #a9c9ff2b; color: #a9c9ff;
+    }
+    .icon-chip .ic { width: 17px; height: 17px; }
+    .step h3 { margin: 16px 0 6px; font-size: 15.5px; font-weight: 640; letter-spacing: -.2px; }
+    .step p { font-size: 13px; color: #afb9cf; }
 
-    footer { padding: 80px 20px; text-align: center; border-top: 1px solid #313244; }
-    footer h2 { font-size: 1.8rem; margin-bottom: 24px; }
-    .footer-links { color: #6c7086; font-size: 0.9rem; margin-top: 40px; }
-    .footer-links a { margin: 0 12px; }
-    .footer-copy { color: #6c7086; font-size: 0.85rem; margin-top: 24px; }
+    .arch-block { border-top: 1px solid var(--line); padding: 22px 0 26px; }
+    .arch-block:last-of-type { border-bottom: 1px solid var(--line); }
+    .arch-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .arch-head h3 { font-size: 15px; font-weight: 640; letter-spacing: -.2px; }
+    .tag {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-size: 9.5px; font-weight: 650; letter-spacing: .08em; text-transform: uppercase;
+      padding: 3px 8px; border-radius: 999px; border: 1px solid; white-space: nowrap;
+    }
+    .tag i { display: block; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+    .tag.ok { color: #a6efc8; background: rgba(126, 227, 173, .08); border-color: rgba(126, 227, 173, .22); }
+    .tag.warn { color: #f5d9a2; background: rgba(245, 201, 125, .08); border-color: rgba(245, 201, 125, .22); }
+    .flow { display: flex; flex-wrap: nowrap; align-items: center; gap: 0; margin: 16px 0 14px; overflow-x: auto; padding-bottom: 6px; scrollbar-width: thin; -webkit-overflow-scrolling: touch; }
+    .node {
+      display: inline-flex; align-items: center; gap: 7px; white-space: nowrap;
+      padding: 7px 10px; border: 1px solid var(--line); border-radius: 10px;
+      background: #131825; font-size: 12px; color: #f4f6ff;
+    }
+    .node .ic { width: 14px; height: 14px; color: #8fb3ee; }
+    .connector { display: inline-flex; align-items: center; gap: 7px; padding: 0 9px; color: #8c97b0; font-size: 10px; white-space: nowrap; }
+    .connector::before, .connector::after { content: ""; display: block; width: 16px; height: 1px; background: #2e3a55; }
+    .arch-note { max-width: 660px; font-size: 12.5px; color: #afb9cf; }
+    .signal-line {
+      display: flex; align-items: flex-start; gap: 9px; margin-top: 18px;
+      font-size: 11.5px; color: #8c97b0;
+    }
+    .signal-line .ic { width: 14px; height: 14px; margin-top: 2px; color: #6e7a94; }
+    .arch-summary { display: flex; align-items: center; gap: 8px; margin-top: 16px; font-size: 12.5px; color: #afb9cf; }
+    .arch-summary .ic { width: 15px; height: 15px; color: #7ee3ad; }
 
-    @media (max-width: 600px) {
-      .hero h1 { font-size: 2rem; }
-      .arch-flow { padding: 20px; gap: 8px; }
-      .arch-node .icon { font-size: 2rem; }
-      .arch-arrow { font-size: 0.8rem; }
+    .features { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid var(--line); }
+    .feature { display: flex; gap: 13px; padding: 18px 22px 18px 0; border-bottom: 1px solid var(--line); }
+    .feature:nth-child(even) { padding-left: 22px; padding-right: 0; border-left: 1px solid var(--line); }
+    .feature .ic { width: 18px; height: 18px; margin-top: 2px; color: #a9c9ff; }
+    .feature h3 { font-size: 13.5px; font-weight: 640; }
+    .feature p { margin-top: 4px; font-size: 12.5px; color: #afb9cf; }
+
+    .faq { border-top: 1px solid var(--line); }
+    .faq details { border-bottom: 1px solid var(--line); }
+    .faq summary {
+      list-style: none; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      padding: 16px 0; font-size: 14px; font-weight: 580;
+    }
+    .faq summary::-webkit-details-marker { display: none; }
+    .faq summary .ic { width: 15px; height: 15px; color: #8c97b0; transition: transform .15s; }
+    .faq details[open] summary .ic { transform: rotate(180deg); color: #a9c9ff; }
+    .faq details p { max-width: 680px; padding: 0 0 18px; font-size: 13px; color: #afb9cf; }
+
+    .site-footer { border-top: 1px solid var(--line-soft); }
+    .footer-cta { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding-top: clamp(40px, 6vw, 64px); padding-bottom: clamp(40px, 6vw, 64px); }
+    .footer-cta h2 { font-size: clamp(24px, 3.2vw, 32px); line-height: 1.1; letter-spacing: -1px; font-weight: 655; }
+    .footer-cta p { margin-top: 8px; color: #afb9cf; font-size: 13px; }
+    .footer-bottom {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+      border-top: 1px solid var(--line-soft); padding-top: 18px; padding-bottom: 32px;
+      font-size: 11.5px; color: #8c97b0;
+    }
+    .footer-links { display: flex; align-items: center; gap: 18px; }
+    .footer-links a:hover { color: #f4f6ff; }
+
+    @media (max-width: 820px) {
+      .hero { grid-template-columns: 1fr; gap: 30px; }
+      .hero-copy { max-width: none; }
+      .steps { grid-template-columns: 1fr; }
+      .step { padding: 20px 0; }
+      .step + .step { padding-left: 0; border-left: 0; border-top: 1px solid var(--line); }
+    }
+    @media (max-width: 680px) {
+      .nav a:not(.nav-cta) { display: none; }
+      .trust-inner { grid-template-columns: 1fr; gap: 12px; padding-top: 16px; padding-bottom: 16px; }
+      .features { grid-template-columns: 1fr; }
+      .feature:nth-child(even) { padding-left: 0; border-left: 0; }
+      .footer-cta { flex-direction: column; align-items: flex-start; }
+      .brand { font-size: 15.5px; }
+      .brand .ic { width: 24px; height: 22px; }
+    }
+    @media (max-width: 420px) {
+      .btn { height: 40px; padding: 0 15px; font-size: 13px; }
+      .flow-row span:not(.node-icon) { font-size: 10.5px; }
     }
   </style>
 </head>
 <body>
-  <header class="hero">
-    <div class="hero-logo">🌉</div>
-    <h1>A secure bridge for your private cloud</h1>
-    <p>ShareBridge connects your devices directly to your OpenCloud or Nextcloud — your files never touch our servers.</p>
-    <div class="hero-buttons">
-      <a href="/join" class="btn btn-primary">Join a Share</a>
-      <a href="/login" class="btn btn-secondary">Start Sharing</a>
-    </div>
+  <svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
+    <defs>
+      <symbol id="brand" viewBox="0 0 28 24"><path d="M2 18h24M7 22V3m14 19V3M2 13q4-2 5-8c4 11 10 11 14 0q1 6 5 8M11 12v5m6-5v5"/></symbol>
+      <symbol id="shield" viewBox="0 0 24 24"><path d="M12 3.5 19 6v5.2c0 4.4-2.8 7.8-7 9.3-4.2-1.5-7-4.9-7-9.3V6l7-2.5Z"/><path d="m8.8 12 2.2 2.2 4.2-4.4"/></symbol>
+      <symbol id="lock" viewBox="0 0 24 24"><rect x="4.5" y="10" width="15" height="11.5" rx="3"/><path d="M7.5 10V7a4.5 4.5 0 0 1 9 0v3M12 15v2"/></symbol>
+      <symbol id="code" viewBox="0 0 24 24"><path d="M6.5 4.5h9.8a2 2 0 0 1 2 2v13H8.5a2 2 0 0 1-2-2Z"/><path d="M6.5 17.5a2 2 0 0 1 2-2h9.8"/><path d="m10.5 9 2 2-2 2"/></symbol>
+      <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
+      <symbol id="device" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="10.5" rx="2"/><path d="M2.5 19h19"/></symbol>
+      <symbol id="server" viewBox="0 0 24 24"><rect x="4" y="4.5" width="16" height="6" rx="2"/><rect x="4" y="13.5" width="16" height="6" rx="2"/><path d="M7.5 7.5h.01M7.5 16.5h.01"/></symbol>
+      <symbol id="cloud" viewBox="0 0 24 24"><path d="M7 18.5a4 4 0 0 1-.6-7.9A5.5 5.5 0 0 1 17 9.4a4.5 4.5 0 0 1 .6 9.1Z"/></symbol>
+      <symbol id="relay" viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 13.7-5.6M20 12a8 8 0 0 1-13.7 5.6"/><path d="M17 3v4h-4M7 21v-4h4"/></symbol>
+      <symbol id="bolt" viewBox="0 0 24 24"><path d="M13 2.5 5.5 13.5H11l-1 8 7.5-11H12l1-8Z"/></symbol>
+      <symbol id="user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c.7-4 3.4-6.2 7-6.2s6.3 2.2 7 6.2"/></symbol>
+      <symbol id="house" viewBox="0 0 24 24"><path d="M4 11 12 4l8 7v8.5H4Z"/><path d="M9.5 19.5v-5h5v5"/></symbol>
+      <symbol id="link" viewBox="0 0 24 24"><path d="M10.5 13.5a4 4 0 0 0 5.7 0l2.3-2.3a4 4 0 0 0-5.7-5.7l-1.3 1.3"/><path d="M13.5 10.5a4 4 0 0 0-5.7 0l-2.3 2.3a4 4 0 0 0 5.7 5.7l1.3-1.3"/></symbol>
+      <symbol id="check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+      <symbol id="chevd" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+      <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.5h.01"/></symbol>
+    </defs>
+  </svg>
+
+  <header class="site-header">
+    <a class="brand" href="/"><svg class="ic" aria-hidden="true"><use href="#brand"/></svg>ShareBridge</a>
+    <nav class="nav" aria-label="Main navigation">
+      <a href="#how">How it works</a>
+      <a href="#architecture">Architecture</a>
+      <a href="#faq">FAQ</a>
+      <a href="/join" class="nav-cta">Open a share <svg class="ic" aria-hidden="true"><use href="#arrow"/></svg></a>
+    </nav>
   </header>
 
-  <section class="trust-badges">
-    <div class="trust-badges-inner">
-      <div class="trust-badge" style="color: #a6e3a1;"><span>🔒</span><span>Privacy First</span></div>
-      <div class="trust-badge" style="color: #89b4fa;"><span>⚡</span><span>Direct Transfer</span></div>
-      <div class="trust-badge" style="color: #fab387;"><span>📖</span><span>Open Source</span></div>
-    </div>
-  </section>
-
-  <section>
-    <h2>How It Works</h2>
-    <div class="steps">
-      <div class="step">
-        <div class="step-icon">1️⃣</div>
-        <h3>Install the Agent</h3>
-        <p>Run the agent on your home server and connect it to your OpenCloud</p>
-      </div>
-      <div class="step">
-        <div class="step-icon">2️⃣</div>
-        <h3>Create a Share</h3>
-        <p>Select files from your cloud, get a share link</p>
-      </div>
-      <div class="step">
-        <div class="step-icon">3️⃣</div>
-        <h3>Recipients Join</h3>
-        <p>Direct P2P transfer — files never leave your infrastructure</p>
-      </div>
-    </div>
-  </section>
-
-  <section class="arch-section">
-    <h2>Your Data Stays Yours</h2>
-    <div class="container">
-      <div class="arch-mode direct">
-        <h3>⚡ Direct Mode (Preferred)</h3>
-        <div class="arch-flow direct">
-          <div class="arch-node"><div class="icon">💻</div><div class="label">Your Device</div></div>
-          <div class="arch-arrow">← WebRTC →</div>
-          <div class="arch-node"><div class="icon">🌉</div><div class="label">Your Agent</div></div>
-          <div class="arch-arrow" style="color: #89b4fa;">← WebDAV →</div>
-          <div class="arch-node"><div class="icon">☁️</div><div class="label">Your OpenCloud</div></div>
+  <main>
+    <section class="wrap hero">
+      <div>
+        <div class="eyebrow">Private cloud sharing</div>
+        <h1>A secure bridge for your private cloud.</h1>
+        <p class="hero-copy">ShareBridge connects your recipients straight to your OpenCloud or Nextcloud. Files travel device to device — encrypted end to end, never stored on a public server.</p>
+        <div class="hero-actions">
+          <a href="/join" class="btn btn-primary">Join a share <svg class="ic" aria-hidden="true"><use href="#arrow"/></svg></a>
+          <a href="/login" class="btn btn-quiet">Start sharing</a>
         </div>
-        <div class="arch-signaling">
-          <div class="arch-signaling-inner">
-            <div class="node"><div class="icon">💻</div></div>
-            <div class="line">WebSocket (negotiation only)</div>
-            <div class="node"><div class="icon">📡</div><div class="label">Signaling</div></div>
-            <div class="line">WebSocket (negotiation only)</div>
-            <div class="node"><div class="icon">🌉</div></div>
+        <div class="hero-note"><i></i>No account needed for recipients</div>
+      </div>
+
+      <aside class="visual-card" aria-label="Example direct connection path">
+        <div class="visual-head">
+          <span class="visual-status"><i></i>Direct connection</span>
+          <span class="chip">End-to-end encrypted</span>
+        </div>
+        <div class="flow-row">
+          <span class="node-icon"><svg class="ic" aria-hidden="true"><use href="#device"/></svg></span>
+          <div><strong>Your device</strong><span>This browser</span></div>
+        </div>
+        <div class="flow-link">WebRTC · direct</div>
+        <div class="flow-row">
+          <span class="node-icon"><svg class="ic" aria-hidden="true"><use href="#server"/></svg></span>
+          <div><strong>Your agent</strong><span>Your home server</span></div>
+        </div>
+        <div class="flow-link">WebDAV</div>
+        <div class="flow-row">
+          <span class="node-icon"><svg class="ic" aria-hidden="true"><use href="#cloud"/></svg></span>
+          <div><strong>Your cloud</strong><span>OpenCloud or Nextcloud</span></div>
+        </div>
+        <div class="visual-foot">The signaling server only helps your browser and agent find each other.</div>
+      </aside>
+    </section>
+
+    <section class="trust" aria-label="Why ShareBridge">
+      <div class="wrap trust-inner">
+        <div class="trust-item"><svg class="ic" aria-hidden="true"><use href="#shield"/></svg>Your files never touch our servers</div>
+        <div class="trust-item"><svg class="ic" aria-hidden="true"><use href="#lock"/></svg>Passwords verified on your agent</div>
+        <div class="trust-item"><svg class="ic" aria-hidden="true"><use href="#code"/></svg>GPLv3 open source</div>
+      </div>
+    </section>
+
+    <section class="wrap section" id="how">
+      <div class="section-head">
+        <div class="eyebrow">How it works</div>
+        <h2>Three steps, no middleman.</h2>
+      </div>
+      <div class="steps">
+        <article class="step">
+          <div class="step-top">
+            <span class="step-num">01</span>
+            <span class="icon-chip"><svg class="ic" aria-hidden="true"><use href="#server"/></svg></span>
           </div>
+          <h3>Install the agent</h3>
+          <p>Run the ShareBridge agent on your home server and connect it to your cloud.</p>
+        </article>
+        <article class="step">
+          <div class="step-top">
+            <span class="step-num">02</span>
+            <span class="icon-chip"><svg class="ic" aria-hidden="true"><use href="#link"/></svg></span>
+          </div>
+          <h3>Create a share</h3>
+          <p>Pick files or an album, get a share link. Share passwords and expiry are optional.</p>
+        </article>
+        <article class="step">
+          <div class="step-top">
+            <span class="step-num">03</span>
+            <span class="icon-chip"><svg class="ic" aria-hidden="true"><use href="#bolt"/></svg></span>
+          </div>
+          <h3>Recipients join</h3>
+          <p>They open the link and stream files directly from your agent — no upload, no third party.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="wrap section" id="architecture">
+      <div class="section-head">
+        <div class="eyebrow">Architecture</div>
+        <h2>Your data stays yours.</h2>
+        <p>Two ways a share travels. Both keep files between you and your cloud, encrypted end to end.</p>
+      </div>
+
+      <article class="arch-block">
+        <div class="arch-head">
+          <h3>Direct mode</h3>
+          <span class="tag ok"><i></i>Preferred</span>
+        </div>
+        <div class="flow">
+          <span class="node"><svg class="ic" aria-hidden="true"><use href="#device"/></svg>Your device</span>
+          <span class="connector">WebRTC</span>
+          <span class="node"><svg class="ic" aria-hidden="true"><use href="#server"/></svg>Your agent</span>
+          <span class="connector">WebDAV</span>
+          <span class="node"><svg class="ic" aria-hidden="true"><use href="#cloud"/></svg>Your cloud</span>
+        </div>
+        <p class="arch-note">Files stream straight from your device to your agent. The signaling server only trades connection details.</p>
+      </article>
+
+      <article class="arch-block">
+        <div class="arch-head">
+          <h3>Relay mode</h3>
+          <span class="tag warn"><i></i>Fallback</span>
+        </div>
+        <div class="flow">
+          <span class="node"><svg class="ic" aria-hidden="true"><use href="#device"/></svg>Your device</span>
+          <span class="connector">E2EE</span>
+          <span class="node"><svg class="ic" aria-hidden="true"><use href="#relay"/></svg>Secure relay</span>
+          <span class="connector">E2EE</span>
+          <span class="node"><svg class="ic" aria-hidden="true"><use href="#server"/></svg>Your agent</span>
+          <span class="connector">WebDAV</span>
+          <span class="node"><svg class="ic" aria-hidden="true"><use href="#cloud"/></svg>Your cloud</span>
+        </div>
+        <p class="arch-note">When a direct connection isn't possible, traffic passes through an encrypted relay. Your agent's IP address stays hidden.</p>
+      </article>
+
+      <p class="signal-line"><svg class="ic" aria-hidden="true"><use href="#info"/></svg>Signaling is a WebSocket handshake only: it introduces your browser and agent, then steps aside.</p>
+      <p class="arch-summary"><svg class="ic" aria-hidden="true"><use href="#check"/></svg>In both modes, no third-party server can read your files.</p>
+    </section>
+
+    <section class="wrap section" id="features">
+      <div class="section-head">
+        <div class="eyebrow">Features</div>
+        <h2>Built for your own cloud.</h2>
+      </div>
+      <div class="features">
+        <article class="feature">
+          <svg class="ic" aria-hidden="true"><use href="#bolt"/></svg>
+          <div><h3>Direct P2P transfer</h3><p>WebRTC data channels deliver files device to device, with no server bottleneck.</p></div>
+        </article>
+        <article class="feature">
+          <svg class="ic" aria-hidden="true"><use href="#relay"/></svg>
+          <div><h3>Relay fallback</h3><p>Automatic fallback when a direct connection fails, still encrypted end to end.</p></div>
+        </article>
+        <article class="feature">
+          <svg class="ic" aria-hidden="true"><use href="#cloud"/></svg>
+          <div><h3>Private cloud native</h3><p>Works with OpenCloud, Nextcloud, and any WebDAV-compatible storage.</p></div>
+        </article>
+        <article class="feature">
+          <svg class="ic" aria-hidden="true"><use href="#user"/></svg>
+          <div><h3>No account needed</h3><p>Recipients open a link and go. No sign-up, no app install, no extra steps.</p></div>
+        </article>
+        <article class="feature">
+          <svg class="ic" aria-hidden="true"><use href="#lock"/></svg>
+          <div><h3>Secrets stay local</h3><p>Passwords are verified on your agent. The signaling server never sees them.</p></div>
+        </article>
+        <article class="feature">
+          <svg class="ic" aria-hidden="true"><use href="#house"/></svg>
+          <div><h3>Self-hosted &amp; open source</h3><p>Your server, your keys, your data. GPLv3 licensed and open to audit.</p></div>
+        </article>
+      </div>
+    </section>
+
+    <section class="wrap section" id="faq">
+      <div class="section-head">
+        <div class="eyebrow">FAQ</div>
+        <h2>Common questions.</h2>
+      </div>
+      <div class="faq">
+        <details>
+          <summary>Where are my files stored?<svg class="ic" aria-hidden="true"><use href="#chevd"/></svg></summary>
+          <p>In your own cloud — OpenCloud, Nextcloud, or any WebDAV storage you connect to the agent. ShareBridge doesn't upload copies to a public bucket.</p>
+        </details>
+        <details>
+          <summary>Do I need an account?<svg class="ic" aria-hidden="true"><use href="#chevd"/></svg></summary>
+          <p>Not to receive a share. Recipients just open the link. The operator dashboard uses a separate login for managing your agent.</p>
+        </details>
+        <details>
+          <summary>How do the transfers work?<svg class="ic" aria-hidden="true"><use href="#chevd"/></svg></summary>
+          <p>A direct WebRTC connection is tried first. If the network blocks it, ShareBridge falls back to an end-to-end encrypted relay so the share still works.</p>
+        </details>
+        <details>
+          <summary>Is it free?<svg class="ic" aria-hidden="true"><use href="#chevd"/></svg></summary>
+          <p>Yes. ShareBridge is open source under GPLv3. You host the agent and can use the public signaling service or run your own.</p>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="footer-cta">
+        <div>
+          <h2>Ready to bridge your cloud?</h2>
+          <p>Send a share in seconds. Keep the files on your own server.</p>
+        </div>
+        <div class="hero-actions">
+          <a href="/join" class="btn btn-primary">Join a share <svg class="ic" aria-hidden="true"><use href="#arrow"/></svg></a>
+          <a href="/login" class="btn btn-quiet">Start sharing</a>
         </div>
       </div>
-
-      <div class="arch-mode relay">
-        <h3>🔄 Relay Mode (Fallback)</h3>
-        <p style="text-align: center; color: #a6adc8; font-size: 0.9rem; margin-bottom: 20px;">When direct connection isn't possible — data is encrypted end-to-end, agent IP stays hidden</p>
-        <div class="arch-flow relay">
-          <div class="arch-node"><div class="icon">💻</div><div class="label">Your Device</div></div>
-          <div class="arch-arrow">← E2EE →</div>
-          <div class="arch-node"><div class="icon">🔄</div><div class="label" style="color: #fab387;">Secure Relay</div></div>
-          <div class="arch-arrow">← E2EE →</div>
-          <div class="arch-node"><div class="icon">🌉</div><div class="label">Your Agent</div></div>
-          <div class="arch-arrow" style="color: #89b4fa;">← WebDAV →</div>
-          <div class="arch-node"><div class="icon">☁️</div><div class="label">Your OpenCloud</div></div>
-        </div>
-        <div class="arch-note"><span>✓ Your agent's IP address is never exposed to recipients</span></div>
-      </div>
-
-      <p class="arch-summary">✓ In both modes, no third-party server can read your files — all data is end-to-end encrypted</p>
-    </div>
-  </section>
-
-  <section>
-    <div class="container">
-      <h2>Features</h2>
-      <div class="features-grid">
-        <div class="feature-card"><h3>⚡ Direct P2P Transfer</h3><p>WebRTC DataChannel for direct device-to-device transfer with no server bottlenecks</p></div>
-        <div class="feature-card relay"><h3>🔄 Relay Mode</h3><p>Automatic fallback when direct connection fails. Your agent's IP stays hidden from recipients.</p></div>
-        <div class="feature-card"><h3>☁️ Private Cloud Native</h3><p>Works seamlessly with OpenCloud, Nextcloud, and any WebDAV-compatible storage</p></div>
-        <div class="feature-card"><h3>👤 No Account Needed</h3><p>Recipients can join shares with just a link — no registration required</p></div>
-        <div class="feature-card"><h3>🔐 End-to-End Security</h3><p>Passwords validated on your agent only — signaling server never sees your secrets</p></div>
-        <div class="feature-card"><h3>🏠 Self-Hosted</h3><p>Agent runs on your server — you control your data, your keys, your infrastructure</p></div>
-        <div class="feature-card"><h3>📖 Open Source</h3><p>GPLv3 licensed. Audit the code, contribute, or fork it for your needs</p></div>
+      <div class="footer-bottom">
+        <span>© 2026 ShareBridge · Built by Ali Aslam</span>
+        <nav class="footer-links" aria-label="Footer navigation">
+          <a href="https://github.com/camr0/ShareBridge">GitHub</a>
+          <a href="/docs">Docs</a>
+          <a href="mailto:ali@sharebridge.app">ali@sharebridge.app</a>
+        </nav>
       </div>
     </div>
-  </section>
-
-  <section class="faq-section">
-    <div class="container">
-      <h2>Common Questions</h2>
-      <div class="faq-list">
-        <div class="faq-item"><div class="faq-item-header"><span>Where are my files stored?</span><span>▼</span></div></div>
-        <div class="faq-item"><div class="faq-item-header"><span>Do I need an account?</span><span>▼</span></div></div>
-        <div class="faq-item"><div class="faq-item-header"><span>Is it free?</span><span>▼</span></div></div>
-      </div>
-    </div>
-  </section>
-
-  <footer>
-    <h2>Ready to bridge your cloud?</h2>
-    <div class="hero-buttons" style="margin-bottom: 40px;">
-      <a href="/join" class="btn btn-primary">Join a Share</a>
-      <a href="/login" class="btn btn-secondary">Start Sharing</a>
-    </div>
-    <div class="footer-links">
-      <a href="https://github.com/camr0/ShareBridge">GitHub</a>
-      <a href="/docs">Docs</a>
-      <a href="mailto:ali@sharebridge.app">ali@sharebridge.app</a>
-    </div>
-    <p class="footer-copy">© 2025 ShareBridge · Built by Ali Aslam</p>
   </footer>
 </body>
 </html>
