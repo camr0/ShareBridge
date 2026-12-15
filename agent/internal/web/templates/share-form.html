@@ -1,7 +1,7 @@
 {{define "share-form"}}
 <dialog>
     <article>
-        <header><h3>Create New Share</h3></header>
+        <header><h3>Create new share</h3></header>
         <form hx-post="/api/shares" hx-target="#shares-list" hx-swap="beforeend"
               hx-on::after-request="if(event.detail.successful && event.target === this) this.closest('dialog').close()">
             <label for="share-url">
@@ -12,7 +12,7 @@
             </label>
 
             <label for="share-type">
-                Share Type
+                Share type
                 <select id="share-type" name="share_type" required>
                     <option value="opencloud" selected>OpenCloud</option>
                     <option value="nextcloud">Nextcloud</option>
@@ -26,7 +26,7 @@
             </label>
 
             <fieldset>
-                <legend>Connection Mode</legend>
+                <legend>Connection mode</legend>
                 <div class="mode-option{{if .DefaultRelayOnly}} selected{{end}}" id="relay-option">
                     <div class="mode-option-header">
                         <input type="radio" id="mode-relay" name="relay_only" value="true" aria-labelledby="mode-relay-title"{{if .DefaultRelayOnly}} checked{{end}}>
@@ -55,7 +55,7 @@
             <div class="grid">
                 <div>
                     <label for="expiry">
-                        Expires After
+                        Expires after
                         <select id="expiry" name="expiry_hours">
                             <option value="1">1 hour</option>
                             <option value="6">6 hours</option>
@@ -66,10 +66,10 @@
                             <option value="720">30 days</option>
                         </select>
                     </label>
-                    <small id="expiry-hint" style="color: var(--text-secondary);"></small>
+                    <small id="expiry-hint" style="color: var(--muted-2);"></small>
                 </div>
                 <label for="max-downloads">
-                    Max Downloads
+                    Max downloads
                     <input type="number" id="max-downloads" name="max_downloads" value="10" min="0">
                     <small>Limit downloads to prevent link abuse. 0 = unlimited.</small>
                 </label>
@@ -77,7 +77,7 @@
 
             <footer>
                 <div class="grid">
-                    <button type="submit" class="primary">Create Share</button>
+                    <button type="submit" class="primary">Create share</button>
                     <button type="button" class="secondary outline" onclick="this.closest('dialog').close()">Cancel</button>
                 </div>
             </footer>

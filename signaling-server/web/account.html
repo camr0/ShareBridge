@@ -4,105 +4,212 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Account - ShareBridge</title>
+  <meta name="theme-color" content="#f6f7fb">
+  <script src="/theme.js"></script>
+  <link rel="stylesheet" href="/theme.css">
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #1e1e2e; color: #cdd6f4; max-width: 800px; margin: 48px auto; padding: 0 1rem; }
-    h1 { font-size: 1.8rem; font-weight: 600; margin-bottom: 8px; }
-    .subtitle { color: #6c7086; margin-bottom: 32px; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: var(--bg); color: var(--text);
+      min-height: 100vh; font-size: 14px; line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+      transition: background-color .2s ease, color .2s ease;
+    }
+    .ic { display: block; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    a { color: inherit; }
+    button { font: inherit; cursor: pointer; }
 
-    .nav-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 32px; padding-bottom: 16px; border-bottom: 1px solid #313244; }
-    .nav-links a { color: #89b4fa; text-decoration: none; margin-left: 16px; }
-    .nav-links a:hover { text-decoration: underline; }
+    .topbar {
+      width: 100%; max-width: 840px; margin: 0 auto;
+      padding: 16px 16px 10px;
+      display: flex; align-items: center; gap: 14px;
+      border-bottom: 1px solid var(--line-soft);
+    }
+    .brand {
+      display: inline-flex; align-items: center; gap: 8px;
+      text-decoration: none; white-space: nowrap;
+      font-weight: 680; letter-spacing: -.5px; font-size: 15.5px; line-height: 1;
+    }
+    .brand .ic { width: 24px; height: 22px; stroke-width: 2.1; color: var(--accent); }
+    .account-nav { margin-left: auto; display: flex; align-items: center; gap: 18px; font-size: 12.5px; color: var(--muted); }
+    .account-nav a { text-decoration: none; }
+    .account-nav a:hover { color: var(--text); }
+    .account-nav a[aria-current="page"] { color: var(--text); }
 
-    .section { background: #313244; border-radius: 12px; padding: 24px; margin-bottom: 24px; }
-    .section-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
-    .section-title, .modal-title { font-size: 1.2rem; font-weight: 600; }
+    .account-shell { width: 100%; max-width: 840px; margin: 0 auto; padding: 0 16px 56px; }
+    .page-head { padding: clamp(26px, 5vw, 46px) 0 22px; }
+    h1 { font-size: clamp(28px, 3.4vw, 36px); line-height: 1.1; letter-spacing: -1.1px; font-weight: 655; }
+    .subtitle { margin-top: 8px; color: var(--muted); font-size: 13.5px; }
 
-    button { padding: 10px 20px; font-size: 0.95rem; background: #89b4fa; color: #1e1e2e; border: none; border-radius: 6px; cursor: pointer; font-weight: 600; }
-    button:hover { opacity: 0.9; }
-    button:disabled { opacity: 0.5; cursor: not-allowed; }
-    button.danger, button.secondary-action { padding: 6px 14px; font-size: 0.85rem; }
-    button.danger { background: #f38ba8; }
-    button.secondary-action { background: #45475a; color: #cdd6f4; margin-right: 8px; }
+    .section {
+      background: var(--surface); border: 1px solid var(--line);
+      border-radius: 16px; padding: clamp(16px, 2.6vw, 22px);
+      margin-bottom: 16px;
+    }
+    .section-header { display: flex; justify-content: space-between; align-items: center; gap: 14px; margin-bottom: 16px; }
+    .section-title, .modal-title { font-size: 15px; font-weight: 640; letter-spacing: -.15px; }
+    .modal-title { font-size: 16px; margin-bottom: 14px; }
+
+    button {
+      padding: 9px 14px; font-size: 13px; font-weight: 600;
+      border: 1px solid transparent; border-radius: 10px;
+      background: var(--accent); color: var(--on-accent);
+      transition: opacity .15s ease, border-color .15s ease, background-color .15s ease;
+    }
+    button:hover:not(:disabled) { opacity: .9; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    #create-key-btn { padding: 8px 12px; font-size: 12px; }
+    button.secondary, button.secondary-action {
+      background: var(--surface-2); color: var(--text); border-color: var(--line);
+    }
+    button.secondary:hover, button.secondary-action:hover { border-color: var(--hover-border); opacity: 1; }
+    button.danger { background: var(--err); color: var(--bg); }
+    button.secondary-action, button.danger { padding: 6px 11px; font-size: 12px; border-radius: 8px; }
 
     .key-list { list-style: none; }
-    .key-item { display: flex; justify-content: space-between; align-items: flex-start; padding: 16px; background: #1e1e2e; border-radius: 8px; margin-bottom: 12px; border-left: 3px solid #45475a; }
-    .key-item.active { border-left-color: #a6e3a1; }
-    .key-item.revoked { border-left-color: #6c7086; opacity: 0.7; }
-    .key-info { flex: 1; }
-    .key-label { font-weight: 500; margin-bottom: 4px; word-break: break-all; }
-    .key-label.empty { color: #6c7086; font-style: italic; }
-    .key-meta { font-size: 0.85rem; color: #6c7086; }
-    .key-meta span { margin-right: 16px; }
-    .status-badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 0.75rem; font-weight: 500; }
-    .status-active { background: #a6e3a1; color: #1e1e2e; }
-    .status-revoked { background: #45475a; color: #cdd6f4; }
-    .key-actions { margin-left: 16px; }
+    .key-item {
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 14px;
+      padding: 14px; margin-bottom: 10px;
+      background: var(--bg); border: 1px solid var(--line-soft);
+      border-left: 3px solid var(--line-strong); border-radius: 10px;
+    }
+    .key-item:last-child { margin-bottom: 0; }
+    .key-item.active { border-left-color: var(--dot-ok); }
+    .key-item.revoked { border-left-color: var(--muted-3); opacity: .72; }
+    .key-info { flex: 1; min-width: 0; }
+    .key-label { font-weight: 600; font-size: 13.5px; margin-bottom: 4px; word-break: break-all; }
+    .key-label.empty { color: var(--muted-2); font-style: italic; font-weight: 500; }
+    .key-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 14px; font-size: 11.5px; color: var(--muted-2); }
+    .status-badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 650; border: 1px solid; }
+    .status-active { background: var(--ok-bg); color: var(--ok); border-color: var(--ok-line); }
+    .status-revoked { background: var(--surface-2); color: var(--muted-2); border-color: var(--line); }
+    .key-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 
-    .empty-state { text-align: center; padding: 48px 24px; color: #6c7086; }
-    .empty-state p { margin-bottom: 8px; }
+    .empty-state { text-align: center; padding: 32px 16px; color: var(--muted-2); font-size: 13px; }
+    .empty-state p + p { margin-top: 4px; font-size: 12px; color: var(--muted-2); }
 
-    .modal-overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.7); display: flex; align-items: center; justify-content: center; z-index: 1000; opacity: 0; visibility: hidden; transition: opacity 0.2s, visibility 0.2s; }
+    .modal-overlay {
+      position: fixed; inset: 0; z-index: 1000; padding: 16px;
+      background: var(--overlay);
+      display: flex; align-items: center; justify-content: center;
+      opacity: 0; visibility: hidden;
+      transition: opacity .18s ease, visibility .18s ease;
+    }
     .modal-overlay.visible { opacity: 1; visibility: visible; }
-    .modal { background: #313244; border-radius: 12px; padding: 24px; max-width: 480px; width: 90%; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5); }
-    .modal-title { margin-bottom: 16px; }
-    .modal-body { margin-bottom: 20px; }
-    .modal-footer { display: flex; justify-content: flex-end; gap: 12px; }
-    .modal-footer button.secondary { background: #45475a; color: #cdd6f4; }
+    .modal {
+      width: 100%; max-width: 460px; max-height: calc(100vh - 32px); overflow: auto;
+      background: var(--card); color: var(--text);
+      border: 1px solid var(--card-border); border-radius: 18px;
+      padding: 22px; box-shadow: var(--card-shadow);
+    }
+    .modal-body { margin-bottom: 18px; font-size: 13px; line-height: 1.55; color: var(--muted); }
+    .modal-body p { margin-bottom: 10px; }
+    .modal-body p:last-child { margin-bottom: 0; }
+    .modal-body label { display: block; margin-bottom: 7px; font-size: 12.5px; font-weight: 600; color: var(--text); }
+    .modal-footer { display: flex; justify-content: flex-end; gap: 9px; }
 
-    input[type="text"] { width: 100%; padding: 10px 12px; font-size: 1rem; background: #1e1e2e; color: #cdd6f4; border: 1px solid #45475a; border-radius: 6px; outline: none; }
-    input[type="text"]:focus { border-color: #89b4fa; }
-    input[type="text"]::placeholder { color: #6c7086; }
+    input[type="text"] {
+      width: 100%; height: 44px; padding: 0 12px;
+      font: inherit; font-size: 15px;
+      background: var(--field-bg); color: var(--text);
+      border: 1px solid var(--field-border); border-radius: 10px; outline: none;
+    }
+    input[type="text"]:focus { border-color: var(--accent); }
+    input[type="text"]::placeholder { color: var(--placeholder); }
 
-    .key-display { background: #1e1e2e; border: 1px solid #45475a; border-radius: 6px; padding: 16px; font-family: 'SF Mono', Monaco, monospace; font-size: 0.9rem; word-break: break-all; margin: 12px 0; color: #a6e3a1; }
-    .warning-box { background: rgba(243, 139, 168, 0.1); border: 1px solid #f38ba8; border-radius: 6px; padding: 12px; margin: 16px 0; color: #f38ba8; font-size: 0.9rem; }
-    .warning-box strong { display: block; margin-bottom: 4px; }
-    .copy-btn { width: 100%; margin-top: 12px; }
-    .copy-btn.copied { background: #a6e3a1; }
-    .error-message, .quota-error { color: #f38ba8; font-size: 0.9rem; }
-    .error-message { margin-top: 12px; }
+    .key-display {
+      background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
+      padding: 13px; margin: 12px 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px; word-break: break-all; color: var(--ok);
+    }
+    .warning-box {
+      background: var(--warn-bg); border: 1px solid var(--warn-line);
+      border-radius: 10px; padding: 11px 12px; margin: 0 0 14px;
+      color: var(--warn); font-size: 12.5px; line-height: 1.5;
+    }
+    .warning-box strong { display: block; margin-bottom: 3px; }
+    .copy-btn { width: 100%; margin-top: 4px; }
+    .copy-btn.copied { background: var(--ok); color: var(--on-accent); }
+    .error-message { margin-top: 12px; color: var(--err); font-size: 12.5px; }
+    .quota-error { color: var(--err); font-size: 12.5px; }
     .hidden { display: none; }
 
-    .quota-bar-track { width: 100%; height: 12px; background: #1e1e2e; border-radius: 6px; overflow: hidden; margin: 16px 0; }
-    .quota-bar-fill { height: 100%; background: #a6e3a1; border-radius: 6px; transition: width 0.3s ease, background 0.3s ease; }
-    .quota-bar-fill.warning { background: #fab387; }
-    .quota-bar-fill.danger { background: #f38ba8; }
-    .quota-stats { display: flex; justify-content: space-between; align-items: center; font-size: 0.9rem; color: #cdd6f4; }
-    .quota-stats .usage { font-weight: 500; }
-    .quota-stats .percentage { font-weight: 600; }
-    .quota-reset { font-size: 0.85rem; color: #6c7086; margin-top: 8px; }
-    .confirm-text { margin-bottom: 16px; }
-    .confirm-key-label { font-weight: 600; color: #cdd6f4; }
+    .quota-bar-track { width: 100%; height: 8px; margin: 4px 0 12px; background: var(--track); border-radius: 999px; overflow: hidden; }
+    .quota-bar-fill { height: 100%; background: var(--dot-ok); border-radius: 999px; transition: width .3s ease, background-color .3s ease; }
+    .quota-bar-fill.warning { background: var(--warn); }
+    .quota-bar-fill.danger { background: var(--err); }
+    .quota-stats { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12.5px; color: var(--text); }
+    .quota-stats .usage { color: var(--muted); }
+    .quota-stats .percentage { font-weight: 650; }
+    .quota-stats .percentage.warning { color: var(--warn); }
+    .quota-stats .percentage.danger { color: var(--err); }
+    .quota-reset { margin-top: 8px; font-size: 11.5px; color: var(--muted-2); }
+    .confirm-text { color: var(--text); margin-bottom: 8px; }
+    .confirm-key-label { font-weight: 650; color: var(--text); }
+
+    @media (max-width: 520px) {
+      .key-item { flex-direction: column; }
+      .key-actions { margin-left: 0; }
+    }
+    @media (max-width: 430px) {
+      .topbar { gap: 10px; padding: 14px 12px 10px; }
+      .brand { gap: 7px; font-size: 14.5px; }
+      .brand .ic { width: 22px; height: 20px; }
+      .account-nav { gap: 10px; font-size: 11.5px; }
+      .theme-switch { gap: 0; padding: 2px; }
+      .theme-switch button { width: 24px; height: 24px; }
+      .theme-switch svg { width: 14px; height: 14px; }
+    }
   </style>
 </head>
 <body>
-  <div class="nav-bar">
-    <div class="nav-brand">ShareBridge</div>
-    <div class="nav-links">
-      <a href="/account">Account</a>
-      <a href="#" id="logout-link">Logout</a>
+  <svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
+    <defs>
+      <symbol id="icon-brand" viewBox="0 0 28 24"><path d="M2 18h24M7 22V3m14 19V3M2 13q4-2 5-8c4 11 10 11 14 0q1 6 5 8M11 12v5m6-5v5"/></symbol>
+      <symbol id="icon-monitor" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="12" rx="2"/><path d="M8 20h8M12 16.5V20"/></symbol>
+      <symbol id="icon-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.6"/><path d="M12 2.8v2M12 19.2v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2.8 12h2M19.2 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+      <symbol id="icon-moon" viewBox="0 0 24 24"><path d="M20 14.2A8.3 8.3 0 0 1 9.8 4a8.4 8.4 0 1 0 10.2 10.2Z"/></symbol>
+    </defs>
+  </svg>
+
+  <header class="topbar">
+    <a class="brand" href="/"><svg class="ic" aria-hidden="true"><use href="#icon-brand"/></svg>ShareBridge</a>
+    <nav class="account-nav" aria-label="Account navigation">
+      <a href="/account" aria-current="page">Account</a>
+      <a href="#" id="logout-link">Log out</a>
+    </nav>
+    <div class="theme-switch" role="group" aria-label="Theme">
+      <button type="button" data-theme-choice="system" aria-label="System theme" title="System"><svg aria-hidden="true"><use href="#icon-monitor"/></svg></button>
+      <button type="button" data-theme-choice="light" aria-label="Light theme" title="Light"><svg aria-hidden="true"><use href="#icon-sun"/></svg></button>
+      <button type="button" data-theme-choice="dark" aria-label="Dark theme" title="Dark"><svg aria-hidden="true"><use href="#icon-moon"/></svg></button>
     </div>
-  </div>
+  </header>
 
-  <h1>Account</h1>
-  <p class="subtitle">Manage your API keys for agent authentication</p>
-
-  <div class="section" id="quota-section">
-    <div class="section-header"><span class="section-title">Relay Quota</span></div>
-    <div id="quota-container"><div class="empty-state"><p>Loading quota...</p></div></div>
-  </div>
-
-  <div class="section">
-    <div class="section-header">
-      <span class="section-title">API Keys</span>
-      <button id="create-key-btn" onclick="showCreateModal()">Create new key</button>
+  <main class="account-shell">
+    <div class="page-head">
+      <h1>Account</h1>
+      <p class="subtitle">Manage your API keys for agent authentication</p>
     </div>
-    <div id="key-list-container"><div class="empty-state"><p>Loading API keys...</p></div></div>
-  </div>
+
+    <section class="section" id="quota-section">
+      <div class="section-header"><span class="section-title">Relay quota</span></div>
+      <div id="quota-container"><div class="empty-state"><p>Loading quota...</p></div></div>
+    </section>
+
+    <section class="section">
+      <div class="section-header">
+        <span class="section-title">API keys</span>
+        <button id="create-key-btn" onclick="showCreateModal()">Create new key</button>
+      </div>
+      <div id="key-list-container"><div class="empty-state"><p>Loading API keys...</p></div></div>
+    </section>
+  </main>
 
   <div id="create-modal" class="modal-overlay">
     <div class="modal">
-      <div class="modal-title">Create New API Key</div>
+      <div class="modal-title">Create new API key</div>
       <div class="modal-body">
         <label for="key-label">Label (optional)</label>
         <input type="text" id="key-label" placeholder="e.g., Media Server, Work Laptop" maxlength="100">
@@ -133,7 +240,7 @@
 
   <div id="rotate-modal" class="modal-overlay">
     <div class="modal">
-      <div class="modal-title">Rotate API Key</div>
+      <div class="modal-title">Rotate API key</div>
       <div class="modal-body">
         <div class="warning-box">
           <strong>Rotate replaces a lost key immediately.</strong>
@@ -152,7 +259,7 @@
 
   <div id="revoke-modal" class="modal-overlay">
     <div class="modal">
-      <div class="modal-title">Revoke API Key</div>
+      <div class="modal-title">Revoke API key</div>
       <div class="modal-body">
         <p class="confirm-text">Are you sure you want to revoke <span id="revoke-key-label" class="confirm-key-label"></span>?</p>
         <p>This will immediately disconnect any agent using this key. This action cannot be undone.</p>

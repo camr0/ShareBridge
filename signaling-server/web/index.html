@@ -4,14 +4,17 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>ShareBridge</title>
+  <meta name="theme-color" content="#f6f7fb">
+  <script src="/theme.js"></script>
+  <link rel="stylesheet" href="/theme.css">
   <link rel="stylesheet" href="/src/vendor/lightgallery/lightgallery.css">
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    :root { color-scheme: dark; }
     body {
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-      background: #10131f;
-      color: #f4f6ff;
+      background: var(--bg);
+      color: var(--text);
+      transition: background-color .2s ease, color .2s ease;
       min-height: 100vh;
       font-size: 14px;
       line-height: 1.45;
@@ -31,29 +34,31 @@
       display: inline-flex; align-items: center; gap: 8px;
       font-weight: 680; letter-spacing: -.5px; font-size: 15.5px; line-height: 1; white-space: nowrap;
     }
-    .brand .ic { width: 24px; height: 22px; stroke-width: 2.1; color: #a9c9ff; }
+    .brand .ic { width: 24px; height: 22px; stroke-width: 2.1; color: var(--accent); }
+    .topbar-actions { display: flex; align-items: center; gap: 12px; flex: none; }
+    .access-theme { position: absolute; top: 16px; right: 20px; }
     .connection-badge {
       display: inline-flex; align-items: center; gap: 7px;
       padding: 0; border: 0; background: none;
-      font-size: 11.5px; font-weight: 550; color: #afb9cf;
+      font-size: 11.5px; font-weight: 550; color: var(--muted);
     }
     .connection-badge::before {
-      content: ""; display: block; width: 6px; height: 6px; border-radius: 50%; background: #7ee3ad;
+      content: ""; display: block; width: 6px; height: 6px; border-radius: 50%; background: var(--dot-ok);
     }
-    .connection-relay::before { background: #f5d9a2; }
-    .connection-direct::before { background: #7ee3ad; }
+    .connection-relay::before { background: var(--warn); }
+    .connection-direct::before { background: var(--dot-ok); }
 
     .shell { width: 100%; max-width: 980px; margin: 0 auto; padding: 0 16px 24px; }
-    #status { font-size: 11.5px; color: #8c97b0; text-align: right; min-height: 0; margin-bottom: 2px; }
+    #status { font-size: 11.5px; color: var(--muted-2); text-align: right; min-height: 0; margin-bottom: 2px; }
     #status:empty { display: none; }
 
     input {
       width: 100%; height: 42px; padding: 0 12px;
-      font-size: 16px; background: #131825; color: #f4f6ff;
-      border: 1px solid #343c54; border-radius: 11px; outline: none;
+      font-size: 16px; background: var(--surface); color: var(--text);
+      border: 1px solid var(--line-strong); border-radius: 11px; outline: none;
     }
-    input:focus { border-color: #a9c9ff; }
-    input::placeholder { color: #7f8aa3; }
+    input:focus { border-color: var(--accent); }
+    input::placeholder { color: var(--placeholder); }
     input:disabled { opacity: 0.5; }
 
     /* Access card (join + unlock) */
@@ -64,7 +69,7 @@
     #password-section {
       position: fixed; inset: 0; z-index: 10; overflow: auto;
       padding: 70px 16px 40px;
-      background: #10131f; color: #f4f6ff;
+      background: var(--bg); color: var(--text);
     }
     #password-section:not(.hidden) { display: flex; }
     #password-section svg {
@@ -75,17 +80,17 @@
       display: flex; align-items: center; gap: 8px;
       font-weight: 680; font-size: 15.5px; letter-spacing: -.65px;
     }
-    .access-brand svg { width: 26px; height: 24px; color: #a9c9ff; stroke-width: 2.1; }
+    .access-brand svg { width: 26px; height: 24px; color: var(--accent); stroke-width: 2.1; }
     .access-card {
       width: 100%; max-width: 362px; margin: auto;
-      border: 1px solid #343c54; border-radius: 22px;
-      background: #1b2031; padding: clamp(18px, 6vw, 29px);
-      text-align: center; box-shadow: 0 24px 50px #0002;
+      border: 1px solid var(--card-border); border-radius: 22px;
+      background: var(--card); padding: clamp(18px, 6vw, 29px);
+      text-align: center; box-shadow: var(--card-shadow);
     }
     .access-icon {
       display: grid; place-items: center; width: 50px; height: 50px;
       margin: 0 auto 18px; border-radius: 17px;
-      background: #a9c9ff17; color: #a9c9ff; border: 1px solid #a9c9ff33;
+      background: var(--accent-soft-strong); color: var(--accent); border: 1px solid var(--accent-line-strong);
     }
     .access-icon svg {
       width: 25px; height: 25px; fill: none; stroke: currentColor; stroke-width: 1.8;
@@ -94,49 +99,49 @@
     .access-card h1 { font-size: 25px; line-height: 1.16; letter-spacing: -.9px; font-weight: 650; }
     .access-card p {
       margin: 9px auto 22px; font-size: 14px; line-height: 1.45;
-      max-width: 265px; color: #afb9cf;
+      max-width: 265px; color: var(--muted);
     }
     .access-field { text-align: left; margin-top: 14px; position: relative; }
     .access-field label { display: block; font-weight: 600; font-size: 13px; }
-    .access-field input { margin-top: 7px; height: 46px; border-radius: 11px; background: #131825; border-color: #343c54; }
-    .access-field input:focus { border-color: #a9c9ff; }
+    .access-field input { margin-top: 7px; height: 46px; border-radius: 11px; background: var(--surface); border-color: var(--line-strong); }
+    .access-field input:focus { border-color: var(--accent); }
     #password-section .access-field input { padding-right: 46px; }
     .access-field button {
       position: absolute; bottom: 1px; right: 1px; width: 44px; height: 44px;
-      display: grid; place-items: center; background: transparent; color: #afb9cf;
+      display: grid; place-items: center; background: transparent; color: var(--muted);
       padding: 0; border: 0;
     }
-    .access-field button[aria-pressed="true"] { color: #a9c9ff; background: #a9c9ff17; border-radius: 10px; }
+    .access-field button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft-strong); border-radius: 10px; }
     .access-submit, #unlock {
       display: flex; align-items: center; justify-content: center; gap: 10px;
       width: 100%; height: 45px; margin-top: 14px;
-      background: #a9c9ff; color: #101a35; font-size: 15px; font-weight: 600;
+      background: var(--accent); color: var(--on-accent); font-size: 15px; font-weight: 600;
       border: 0; border-radius: 11px;
     }
-    .access-submit:hover, #unlock:hover { background: #b7d2ff; }
+    .access-submit:hover, #unlock:hover { background: var(--accent-hover); }
     .access-submit svg, #unlock svg {
       width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2;
       stroke-linecap: round; stroke-linejoin: round;
     }
-    #password-error:not(:empty) { color: #ffb4c7; margin-top: 12px; font-size: 14px; }
+    #password-error:not(:empty) { color: var(--err); margin-top: 12px; font-size: 14px; }
 
     /* Ledger: gallery */
     .gallery-header { padding: 14px 0 0; }
     .gallery-eyebrow {
       font-size: 10px; font-weight: 650; letter-spacing: .16em; text-transform: uppercase;
-      color: #8fb3ee; margin-bottom: 6px;
+      color: var(--accent-text); margin-bottom: 6px;
     }
     .gallery-title-row { display: flex; justify-content: space-between; align-items: flex-end; gap: 14px; flex-wrap: wrap; }
     .gallery-header h2 { margin: 0; font-size: 25px; line-height: 1.1; letter-spacing: -.8px; font-weight: 655; }
-    .gallery-header p { margin: 8px 0 0; color: #afb9cf; font-size: 13px; max-width: 560px; overflow-wrap: anywhere; }
+    .gallery-header p { margin: 8px 0 0; color: var(--muted); font-size: 13px; max-width: 560px; overflow-wrap: anywhere; }
     .gallery-summary { display: flex; align-items: center; gap: 12px; flex: none; }
-    .gallery-summary > span:first-child { font-size: 11.5px; color: #8c97b0; white-space: nowrap; }
+    .gallery-summary > span:first-child { font-size: 11.5px; color: var(--muted-2); white-space: nowrap; }
     .gallery-download-all {
       height: 34px; padding: 0 12px; border-radius: 10px;
-      background: #a9c9ff; color: #101a35; border: 0;
+      background: var(--accent); color: var(--on-accent); border: 0;
       font-size: 12px; font-weight: 620; white-space: nowrap;
     }
-    .gallery-download-all:hover:not(:disabled) { background: #b7d2ff; }
+    .gallery-download-all:hover:not(:disabled) { background: var(--accent-hover); }
     .gallery-download-all:disabled { opacity: .5; cursor: default; }
     .gallery-download-all-status {
       position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
@@ -144,11 +149,11 @@
     }
     .gallery-progress {
       margin: 14px 0 0; padding: 8px 0 10px;
-      border-top: 1px solid #232b40; border-bottom: 1px solid #232b40;
+      border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
     }
-    .gallery-progress-row { display: flex; justify-content: flex-end; color: #8c97b0; font-size: 10.5px; margin-bottom: 6px; letter-spacing: .02em; }
-    .gallery-progress-track { height: 2px; overflow: hidden; border-radius: 2px; background: #1a2236; }
-    .gallery-progress-fill { height: 100%; width: 0; background: #a9c9ff; border-radius: 2px; transition: width 160ms ease; }
+    .gallery-progress-row { display: flex; justify-content: flex-end; color: var(--muted-2); font-size: 10.5px; margin-bottom: 6px; letter-spacing: .02em; }
+    .gallery-progress-track { height: 2px; overflow: hidden; border-radius: 2px; background: var(--track); }
+    .gallery-progress-fill { height: 100%; width: 0; background: var(--accent); border-radius: 2px; transition: width 160ms ease; }
 
     .gallery-grid {
       display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -156,21 +161,21 @@
     }
     .gallery-item {
       position: relative; aspect-ratio: 1; width: 100%; margin: 0;
-      border: 1px solid #232b40; padding: 0; overflow: hidden;
-      background: #131825; border-radius: 8px; cursor: pointer;
+      border: 1px solid var(--line); padding: 0; overflow: hidden;
+      background: var(--surface); border-radius: 8px; cursor: pointer;
       content-visibility: auto; contain-intrinsic-size: 180px 180px;
     }
-    .gallery-item:focus-visible { outline: 2px solid #a9c9ff; outline-offset: 2px; }
+    .gallery-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     .gallery-item img { width: 100%; height: 100%; object-fit: cover; display: block; }
     .gallery-item-unavailable::after {
       content: "Thumbnail unavailable"; position: absolute; inset: auto 0 0;
-      padding: .45rem; background: rgba(16, 19, 31, .88); color: #afb9cf; font-size: .75rem; text-align: center;
+      padding: .45rem; background: var(--media-overlay-strong); color: #d7dce9; font-size: .75rem; text-align: center;
     }
     .gallery-progressive-controls { display: flex; flex-direction: column; align-items: center; gap: .5rem; margin: 14px 0 0; }
     .gallery-load-more {
       display: inline-flex; align-items: center; gap: 6px;
       width: auto; margin: 0; padding: 4px 8px;
-      border: 0; background: transparent; color: #a9c9ff;
+      border: 0; background: transparent; color: var(--accent);
       font-size: 12px; font-weight: 600;
     }
     .gallery-load-more::before {
@@ -206,48 +211,48 @@
     /* Ledger: file list */
     #breadcrumb {
       display: flex; align-items: center; flex-wrap: wrap; gap: 5px;
-      font-size: 10.5px; color: #8c97b0;
-      padding: 0 0 10px; border-bottom: 1px solid #232b40;
+      font-size: 10.5px; color: var(--muted-2);
+      padding: 0 0 10px; border-bottom: 1px solid var(--line);
     }
-    .breadcrumb-link { color: #afb9cf; cursor: pointer; }
-    .breadcrumb-link:hover { color: #a9c9ff; text-decoration: underline; }
-    .breadcrumb-current { color: #f4f6ff; }
-    .breadcrumb-sep { color: #6e7a94; }
+    .breadcrumb-link { color: var(--muted); cursor: pointer; }
+    .breadcrumb-link:hover { color: var(--accent); text-decoration: underline; }
+    .breadcrumb-current { color: var(--text); }
+    .breadcrumb-sep { color: var(--muted-3); }
     .file-header { padding: 14px 0 12px; }
     .file-title-row { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; margin-top: 6px; }
     .file-title-row h2 { margin: 0; font-size: 25px; line-height: 1.1; letter-spacing: -.8px; font-weight: 655; }
-    .file-count { font-size: 11.5px; color: #8c97b0; white-space: nowrap; }
-    .file-item { padding: 12px 0; border-bottom: 1px solid #232b40; cursor: pointer; }
+    .file-count { font-size: 11.5px; color: var(--muted-2); white-space: nowrap; }
+    .file-item { padding: 12px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
     .file-main { display: flex; align-items: center; gap: 9px; min-width: 0; }
-    .file-icon { width: 17px; height: 17px; color: #8fb3ee; flex: none; }
+    .file-icon { width: 17px; height: 17px; color: var(--accent-text); flex: none; }
     .file-name { font-size: 14px; font-weight: 570; word-break: break-word; min-width: 0; }
-    .file-status { margin-left: auto; font-size: 11px; font-weight: 620; white-space: nowrap; flex-shrink: 0; color: #a9c9ff; }
-    .file-status.speed { color: #a9c9ff; }
-    .file-status.ok { color: #a6efc8; }
-    .file-status.fail { color: #ffb4c7; }
+    .file-status { margin-left: auto; font-size: 11px; font-weight: 620; white-space: nowrap; flex-shrink: 0; color: var(--accent); }
+    .file-status.speed { color: var(--accent); }
+    .file-status.ok { color: var(--ok); }
+    .file-status.fail { color: var(--err); }
     .file-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 10px; margin-top: 3px; padding-left: 26px; }
-    .file-size { color: #8c97b0; font-size: 11px; }
-    .file-hash { color: #6e7a94; font-size: 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
+    .file-size { color: var(--muted-2); font-size: 11px; }
+    .file-hash { color: var(--muted-3); font-size: 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
     .file-progress { margin: 8px 0 2px 26px; }
-    .file-progress-track { height: 2px; border-radius: 2px; background: #1a2236; overflow: hidden; }
-    .file-progress-fill { height: 100%; background: #a9c9ff; border-radius: 2px; width: 0; }
-    .file-progress-text { color: #8c97b0; font-size: 10.5px; margin-top: 5px; }
-    .file-empty { color: #8c97b0; font-size: 13px; padding: 22px 0; }
+    .file-progress-track { height: 2px; border-radius: 2px; background: var(--track); overflow: hidden; }
+    .file-progress-fill { height: 100%; background: var(--accent); border-radius: 2px; width: 0; }
+    .file-progress-text { color: var(--muted-2); font-size: 10.5px; margin-top: 5px; }
+    .file-empty { color: var(--muted-2); font-size: 13px; padding: 22px 0; }
 
     .download-warning {
       margin: 12px 0; padding: 10px 12px; border-radius: 10px;
-      font-size: 12.5px; background: rgba(245, 201, 125, .08);
-      border: 1px solid rgba(245, 201, 125, .25); color: #f5d9a2;
+      font-size: 12.5px; background: var(--warn-bg);
+      border: 1px solid var(--warn-line); color: var(--warn);
     }
     .download-warning-strong {
-      background: rgba(255, 180, 199, .08); border-color: rgba(255, 180, 199, .25); color: #ffb4c7;
+      background: var(--err-bg); border-color: var(--err-line); color: var(--err);
     }
 
     .sharebridge-video-buffer-warning {
       position: absolute; left: 50%; bottom: 1rem; transform: translateX(-50%);
       z-index: 3; max-width: min(34rem, calc(100% - 2rem));
       padding: 0.55rem 0.75rem; border: 1px solid rgba(245, 201, 125, .45);
-      border-radius: 10px; background: rgba(16, 19, 31, .94); color: #f5d9a2;
+      border-radius: 10px; background: var(--media-panel); color: #f5d9a2;
       font-size: 0.82rem; line-height: 1.35; text-align: center;
     }
 
@@ -282,14 +287,24 @@
 <body>
   <svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
     <symbol id="brand-mark" viewBox="0 0 28 24"><path d="M2 18h24M7 22V3m14 19V3M2 13q4-2 5-8c4 11 10 11 14 0q1 6 5 8M11 12v5m6-5v5"/></symbol>
+    <symbol id="monitor" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="12" rx="2"/><path d="M8 20h8M12 16.5V20"/></symbol>
+    <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.6"/><path d="M12 2.8v2M12 19.2v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2.8 12h2M19.2 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+    <symbol id="moon" viewBox="0 0 24 24"><path d="M20 14.2A8.3 8.3 0 0 1 9.8 4a8.4 8.4 0 1 0 10.2 10.2Z"/></symbol>
   </svg>
 
   <header class="topbar">
     <div class="brand">
       <svg class="ic" aria-hidden="true" viewBox="0 0 28 24"><use href="#brand-mark"/></svg>ShareBridge
     </div>
-    <div id="connection-status" class="hidden">
-      <span id="connection-type" class="connection-badge">Direct</span>
+    <div class="topbar-actions">
+      <div id="connection-status" class="hidden">
+        <span id="connection-type" class="connection-badge">Direct</span>
+      </div>
+      <div class="theme-switch" role="group" aria-label="Theme">
+        <button type="button" data-theme-choice="system" aria-label="System theme" title="System"><svg aria-hidden="true"><use href="#monitor"/></svg></button>
+        <button type="button" data-theme-choice="light" aria-label="Light theme" title="Light"><svg aria-hidden="true"><use href="#sun"/></svg></button>
+        <button type="button" data-theme-choice="dark" aria-label="Dark theme" title="Dark"><svg aria-hidden="true"><use href="#moon"/></svg></button>
+      </div>
     </div>
   </header>
 
@@ -313,6 +328,13 @@
 
     <form id="password-section" class="hidden" onsubmit="event.preventDefault(); submitPassword()">
       <strong class="access-brand"><svg aria-hidden="true" width="26" height="24" viewBox="0 0 28 24"><path d="M2 18h24M7 22V3m14 19V3M2 13q4-2 5-8c4 11 10 11 14 0q1 6 5 8M11 12v5m6-5v5"/></svg>ShareBridge</strong>
+      <div class="access-theme">
+        <div class="theme-switch" role="group" aria-label="Theme">
+        <button type="button" data-theme-choice="system" aria-label="System theme" title="System"><svg aria-hidden="true"><use href="#monitor"/></svg></button>
+        <button type="button" data-theme-choice="light" aria-label="Light theme" title="Light"><svg aria-hidden="true"><use href="#sun"/></svg></button>
+        <button type="button" data-theme-choice="dark" aria-label="Dark theme" title="Dark"><svg aria-hidden="true"><use href="#moon"/></svg></button>
+      </div>
+      </div>
       <div class="access-card">
         <div class="access-icon"><svg aria-hidden="true" width="25" height="25" viewBox="0 0 24 24"><rect x="4.5" y="10" width="15" height="11.5" rx="3"/><path d="M7.5 10V7a4.5 4.5 0 0 1 9 0v3M12 15v2"/></svg></div>
         <h1 id="access-title"></h1>

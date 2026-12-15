@@ -59,6 +59,8 @@ func main() {
 			{"/join", "./web/index.html"},
 			{"/sw.js", "./web/sw.js"},
 			{"/app.js", "./web/app.js"},
+			{"/theme.js", "./web/theme.js"},
+			{"/theme.css", "./web/theme.css"},
 			{"/register", "./web/register.html"},
 			{"/login", "./web/login.html"},
 			{"/account", "./web/account.html"},

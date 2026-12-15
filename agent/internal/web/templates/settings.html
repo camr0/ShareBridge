@@ -20,7 +20,7 @@
         </div>
         {{if .Config.SharePassword}}<small class="remove-warning">Saving will remove the ShareBridge password from all links. Individual share passwords still apply.</small>{{end}}
         <small>Changes apply to new connections on existing and future links. Your dashboard password stays separate.</small>
-        <button type="submit">Save access settings →</button>
+        <button type="submit">Save access settings</button>
         <div id="access-result" role="status"></div>
     </form>
 </section>
@@ -36,7 +36,7 @@
     <form method="post" hx-put="/api/settings" hx-target="#settings-result"
         hx-on::response-error="document.getElementById('settings-result').textContent = event.detail.xhr.responseText">
         <fieldset>
-            <legend>Signaling Server</legend>
+            <legend>Signaling server</legend>
             <div class="grid">
                 <label for="signaling-url">
                     Server URL
@@ -46,7 +46,7 @@
                     {{template "env-note" .EnvManaged.SignalingURL}}
                 </label>
                 <label for="api-key">
-                    API Key
+                    API key
                     <div class="api-key-row">
                         <input type="password" id="api-key" name="api_key"
                             placeholder="ocs_..." value="{{.Config.APIKey}}"
@@ -63,7 +63,7 @@
         <fieldset>
             <legend>OpenCloud</legend>
             <label for="allowed-host">
-                Allowed Host
+                Allowed host
                 <input type="text" id="allowed-host" name="allowed_host"
                     placeholder="opencloud.example.com" value="{{.Config.AllowedHost}}"
                     {{if .EnvManaged.AllowedHost.Var}}disabled aria-describedby="{{.EnvManaged.AllowedHost.ID}}"{{end}}>
@@ -75,7 +75,7 @@
         <fieldset>
             <legend>Nextcloud</legend>
             <label for="nc-allowed-host">
-                Allowed Host
+                Allowed host
                 <input type="text" id="nc-allowed-host" name="nc_allowed_host"
                     placeholder="nextcloud.example.com" value="{{.Config.NCAllowedHost}}"
                     {{if .EnvManaged.NCAllowedHost.Var}}disabled aria-describedby="{{.EnvManaged.NCAllowedHost.ID}}"{{end}}>
@@ -85,10 +85,10 @@
         </fieldset>
 
         <fieldset>
-            <legend>Default Share Settings</legend>
+            <legend>Default share settings</legend>
             <div class="grid">
                 <label for="default-expiry">
-                    Default Expiry
+                    Default expiry
                     <select id="default-expiry" name="default_expiry_hours">
                         <option value="1"   {{if eq .Config.DefaultExpiry 1}}selected{{end}}>1 hour</option>
                         <option value="6"   {{if eq .Config.DefaultExpiry 6}}selected{{end}}>6 hours</option>
@@ -99,13 +99,13 @@
                     </select>
                 </label>
                 <label for="default-max-downloads">
-                    Default Max Downloads
+                    Default max downloads
                     <input type="number" id="default-max-downloads" name="default_max_downloads"
                         placeholder="10" value="{{.Config.DefaultMaxDownloads}}" min="0">
                     <small>0 = unlimited</small>
                 </label>
                 <label for="default-mode">
-                    Default Connection Mode
+                    Default connection mode
                     <select id="default-mode" name="default_relay_only">
                         <option value="true"  {{if .Config.DefaultRelayOnly}}selected{{end}}>Relay (recommended)</option>
                         <option value="false" {{if not .Config.DefaultRelayOnly}}selected{{end}}>Direct</option>
@@ -115,7 +115,7 @@
         </fieldset>
 
         <div class="grid" style="margin-top: 1.5rem;">
-            <button type="submit" class="primary">Save Settings</button>
+            <button type="submit" class="primary">Save settings</button>
             <button type="reset">Reset</button>
         </div>
 
@@ -138,7 +138,7 @@
 <article>
     <header>
         <hgroup>
-            <h2>Extension Configuration</h2>
+            <h2>Extension configuration</h2>
             <p>Use these values to configure the ShareBridge OpenCloud extension</p>
         </hgroup>
     </header>
@@ -146,7 +146,7 @@
         <tbody>
             <tr><th>Agent URL</th><td><code>http://localhost:{{.Config.UIPort}}</code></td></tr>
             <tr>
-                <th>API Key</th>
+                <th>API key</th>
                 <td>
                     <span id="ext-api-key">{{.Config.AgentAPIKey}}</span>
                     <button type="button"
