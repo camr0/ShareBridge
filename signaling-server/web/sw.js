@@ -209,13 +209,14 @@ function rebaseStream(stream, entry, generation) {
   stream.generation = generation
 }
 
-function createStreamForEntry(entry, mediaId, startOffset) {
+function createStreamForEntry(entry, mediaId, startOffset, maxBytes = null) {
   let ctrl
   const stream = {
     controller: null,
     readable: null,
     resolvePull: null,   // per-stream pull-wait promise
     startOffset,
+    remainingBytes: maxBytes,
     createdGeneration: entry.generation,
     generation: entry.generation,
     readCursor: 0,
@@ -235,6 +236,11 @@ function createStreamForEntry(entry, mediaId, startOffset) {
       if (entry.generation !== stream.generation) {
         entry.streams.delete(stream)
         if (entry.streams.size === 0) entries.delete(mediaId)
+        try { controller.close() } catch (_) {}
+        return
+      }
+      if (stream.remainingBytes !== null && stream.remainingBytes <= 0) {
+        entry.streams.delete(stream)
         try { controller.close() } catch (_) {}
         return
       }
@@ -263,7 +269,19 @@ function createStreamForEntry(entry, mediaId, startOffset) {
           chunk = chunk.slice(stream.skipBytes)
           stream.skipBytes = 0
         }
+        // Cap bounded Range responses (e.g. Safari's bytes=0-1 probe).
+        if (stream.remainingBytes !== null) {
+          if (chunk.byteLength > stream.remainingBytes) {
+            chunk = chunk.slice(0, stream.remainingBytes)
+          }
+          stream.remainingBytes -= chunk.byteLength
+        }
         controller.enqueue(chunk)
+        if (stream.remainingBytes !== null && stream.remainingBytes <= 0) {
+          entry.streams.delete(stream)
+          try { controller.close() } catch (_) {}
+          return
+        }
       }
       if (entry.isDone) {
         entry.streams.delete(stream)
@@ -342,25 +360,43 @@ self.addEventListener('fetch', event => {
     return
   }
 
-  // Parse Range header for seeking.
+  // Parse Range header for seeking and bounded probes (Safari AVPlayer sends bytes=0-1).
   let startOffset = 0
+  let maxBytes = null
   let status = 200
   let contentRange = null
+  let contentLength = null
   if (parsedRange) {
     startOffset = parsedRange.start
-      // Return 206 for all Range requests when totalSize is known so
-      // Chrome detects Range support on its initial probe and uses
-      // Range requests for seeking.  bytes=0- with 206 + Content-Range
-      // is semantically identical to 200 + Content-Length.
     if (entry.totalSize > 0) {
+      const endOffset = parsedRange.end !== null
+        ? Math.min(parsedRange.end, entry.totalSize - 1)
+        : entry.totalSize - 1
+      if (startOffset >= entry.totalSize || endOffset < startOffset) {
+        event.respondWith(new Response(null, {
+          status: 416,
+          headers: {
+            'Content-Range': `bytes */${entry.totalSize}`,
+            'Cache-Control': 'no-store',
+          },
+        }))
+        return
+      }
       status = 206
-      contentRange = startOffset === 0
-        ? `bytes 0-${entry.totalSize - 1}/${entry.totalSize}`
-        : `bytes ${startOffset}-${entry.totalSize - 1}/${entry.totalSize}`
+      contentRange = `bytes ${startOffset}-${endOffset}/${entry.totalSize}`
+      contentLength = endOffset - startOffset + 1
+      if (parsedRange.end !== null) {
+        maxBytes = contentLength
+      }
+    } else if (parsedRange.end !== null && parsedRange.end >= startOffset) {
+      maxBytes = parsedRange.end - startOffset + 1
+      contentLength = maxBytes
     }
+  } else if (entry.totalSize > 0) {
+    contentLength = entry.totalSize
   }
 
-  const stream = createStreamForEntry(entry, mediaId, startOffset)
+  const stream = createStreamForEntry(entry, mediaId, startOffset, maxBytes)
   reportFetchDebug(event, 'stream-created', entry, {
     requestStart: startOffset,
     streamStart: stream.startOffset,
@@ -372,16 +408,13 @@ self.addEventListener('fetch', event => {
     'Cache-Control': 'no-store',
   }
 
-  // Advertise seeking when we know the total size.  Without Content-Length
-  // Chrome treats the stream as live/unseekable even though the duration is
-  // parsed from the moov atom.
+  // Advertise seeking when we know the total size. Include Content-Length on both
+  // 200 and 206 responses (Safari AVPlayer requires Content-Length on 206).
   if (entry.totalSize > 0) {
     headers['Accept-Ranges'] = 'bytes'
-    // For 200, include Content-Length so Chrome can map time→byte offsets.
-    // For 206, Content-Range provides the total size instead.
-    if (status === 200) {
-      headers['Content-Length'] = String(entry.totalSize)
-    }
+  }
+  if (contentLength !== null) {
+    headers['Content-Length'] = String(contentLength)
   }
   if (contentRange) {
     headers['Content-Range'] = contentRange

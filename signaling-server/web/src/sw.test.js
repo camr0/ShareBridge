@@ -266,3 +266,41 @@ test('a reopened preview can freshly reset the worker with a nonzero generation'
 
   assert.deepEqual(await readChunk(reader), { done: false, value: [9, 8] })
 })
+
+test('bounded Safari probe Range: bytes=0-1 returns 206 with exact Content-Range, Content-Length, and 2 bytes', async () => {
+  const sw = await loadServiceWorker()
+  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, generation: 0, startOffset: 0, size: 1000 })
+  sw.dispatchMessage({ mediaId: 'video', chunk: new Uint8Array([10, 20, 30, 40, 50]) })
+
+  const probe = await sw.dispatchFetch('/media/video?play=1', { range: 'bytes=0-1' })
+  assert.equal(probe.status, 206)
+  assert.equal(probe.headers.get('accept-ranges'), 'bytes')
+  assert.equal(probe.headers.get('content-range'), 'bytes 0-1/1000')
+  assert.equal(probe.headers.get('content-length'), '2')
+
+  const probeBytes = new Uint8Array(await probe.arrayBuffer())
+  assert.deepEqual([...probeBytes], [10, 20])
+
+  // Follow-up bounded range spanning multiple chunks reads from retained history.
+  sw.dispatchMessage({ mediaId: 'video', chunk: new Uint8Array([60, 70, 80]) })
+  const next = await sw.dispatchFetch('/media/video?play=1', { range: 'bytes=3-6' })
+  assert.equal(next.status, 206)
+  assert.equal(next.headers.get('content-range'), 'bytes 3-6/1000')
+  assert.equal(next.headers.get('content-length'), '4')
+  const nextBytes = new Uint8Array(await next.arrayBuffer())
+  assert.deepEqual([...nextBytes], [40, 50, 60, 70])
+})
+
+test('open-ended 206 Range includes Content-Length and out-of-bounds Range returns 416', async () => {
+  const sw = await loadServiceWorker()
+  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, generation: 0, startOffset: 0, size: 100 })
+
+  const openEnded = await sw.dispatchFetch('/media/video', { range: 'bytes=25-' })
+  assert.equal(openEnded.status, 206)
+  assert.equal(openEnded.headers.get('content-range'), 'bytes 25-99/100')
+  assert.equal(openEnded.headers.get('content-length'), '75')
+
+  const oob = await sw.dispatchFetch('/media/video', { range: 'bytes=100-120' })
+  assert.equal(oob.status, 416)
+  assert.equal(oob.headers.get('content-range'), 'bytes */100')
+})
