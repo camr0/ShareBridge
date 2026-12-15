@@ -30,7 +30,7 @@ export function accessPageViewState({ mode, status, authMethods }) {
     .filter(provider => ready && findOAuthProvider(authMethods, provider))
     .map(provider => ({ provider, buttonLabel: verb + ' with ' + labels[provider] }))
   const names = oauthProviders.map(({ provider }) => labels[provider])
-  const privacyNote = names.length ? 'No ' + names.join('/') + ' requests until you click.' : ''
+  const privacyNote = names.length ? 'No ' + names.join('/') + ' requests unless you click.' : ''
   return {
     privacyNote,
     oauthProviders,
