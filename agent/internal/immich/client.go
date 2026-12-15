@@ -48,11 +48,12 @@ type serverVersion struct {
 }
 
 type SharedLink struct {
-	Key      string  `json:"key"`
-	Password string  `json:"password"`
-	Type     string  `json:"type"`
-	Album    *Album  `json:"album"`
-	Assets   []Asset `json:"assets"`
+	ExpiresAt time.Time `json:"expiresAt"`
+	Key       string    `json:"key"`
+	Password  string    `json:"password"`
+	Type      string    `json:"type"`
+	Album     *Album    `json:"album"`
+	Assets    []Asset   `json:"assets"`
 }
 
 type Album struct {

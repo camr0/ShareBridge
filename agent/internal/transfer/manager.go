@@ -458,7 +458,8 @@ func (m *Manager) stopThumbnailFallbackLocked() {
 func (m *Manager) sendGallery() {
 	gallery, err := m.gallery.ListGallery(context.Background())
 	if err != nil {
-		m.sendError("media", "", "share unavailable: "+err.Error())
+		log.Printf("gallery unavailable: %v", err)
+		m.sendError("media", "", "Could not open this album. Try again or ask the sender for a new link.")
 		return
 	}
 	if len(gallery.Items) > maxAdvertisedGalleryItems {

@@ -40,6 +40,7 @@ type Message struct {
 }
 
 type RegisterShareOptions struct {
+	ExpiresAt           time.Time
 	ShareURL            string
 	PreferredCode       string
 	ShareType           string
@@ -138,6 +139,9 @@ func (c *Client) RegisterShareWithOptions(ctx context.Context, opts RegisterShar
 	}
 	if opts.ShareType != "" {
 		msg["share_type"] = opts.ShareType
+	}
+	if !opts.ExpiresAt.IsZero() {
+		msg["expires_at"] = opts.ExpiresAt
 	}
 	if opts.IsPasswordProtected {
 		msg["is_password_protected"] = true

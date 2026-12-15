@@ -422,6 +422,9 @@ func (d *Daemon) createManualImmichSession(ctx context.Context, shareURL string)
 	}
 
 	if existing := d.GetSession(key); existing != nil && existing.ShareType == "immich" {
+		if !existing.ExpiresAt.IsZero() && !existing.ExpiresAt.After(time.Now()) {
+			return "", validationError{message: "This Immich link has expired."}
+		}
 		return existing.Code, nil
 	}
 
@@ -446,7 +449,7 @@ func (d *Daemon) createManualImmichSession(ctx context.Context, shareURL string)
 	if err != nil {
 		return "", err
 	}
-	session, err := d.registerImmichShare(ctx, link, relayStaticPub)
+	session, err := d.registerImmichShare(ctx, link, relayStaticPub, d.GetConfig().DefaultRelayOnly)
 	if err != nil {
 		return "", err
 	}
@@ -958,7 +961,7 @@ func (d *Daemon) loadSessionsFromStore(ctx context.Context) {
 				log.Printf("warning: could not create Immich client for %s: %v", entry.Code, err)
 				continue
 			}
-			code, reconnected, err = d.registerImmichSignaling(ctx, entry.ShareURL, entry.Code, entry.IsPasswordProtected, entry.RelayOnly, relayStaticPub)
+			code, reconnected, err = d.registerImmichSignaling(ctx, entry.ShareURL, entry.Code, entry.IsPasswordProtected, entry.RelayOnly, relayStaticPub, entry.ExpiresAt)
 			if err != nil {
 				log.Printf("warning: could not re-register Immich session %s: %v", entry.Code, err)
 				continue
@@ -1018,25 +1021,21 @@ func (d *Daemon) syncImmichShares(ctx context.Context) error {
 		return err
 	}
 
-	seen := make(map[string]struct{}, len(links))
+	active := make(map[string]immich.SharedLink, len(links))
+	now := time.Now()
 	for _, link := range links {
-		if link.Key == "" || !strings.EqualFold(link.Type, "ALBUM") {
-			continue
-		}
-		seen[link.Key] = struct{}{}
-		if d.GetSession(link.Key) != nil {
-			continue
-		}
-		if _, err := d.registerImmichShare(ctx, link, relayStaticPub); err != nil {
-			return err
+		if link.Key != "" && strings.EqualFold(link.Type, "ALBUM") && (link.ExpiresAt.IsZero() || link.ExpiresAt.After(now)) {
+			active[link.Key] = link
 		}
 	}
 
 	var removed []*Session
+	previousMode := make(map[string]bool)
 	d.mu.RLock()
 	for code, session := range d.sessions {
 		if session.ShareType == "immich" {
-			if _, ok := seen[code]; !ok {
+			if link, ok := active[code]; !ok || !link.ExpiresAt.Equal(session.ExpiresAt) {
+				previousMode[code] = session.RelayOnly
 				removed = append(removed, session)
 			}
 		}
@@ -1058,6 +1057,18 @@ func (d *Daemon) syncImmichShares(ctx context.Context) error {
 		d.mu.Unlock()
 		if d.OnSessionRemoved != nil {
 			d.OnSessionRemoved(session.Code)
+		}
+	}
+	for code, link := range active {
+		if d.GetSession(code) != nil {
+			continue
+		}
+		relayOnly, wasRegistered := previousMode[code]
+		if !wasRegistered {
+			relayOnly = d.GetConfig().DefaultRelayOnly
+		}
+		if _, err := d.registerImmichShare(ctx, link, relayStaticPub, relayOnly); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -1089,12 +1100,13 @@ func (d *Daemon) pollImmichShares(ctx context.Context) ([]immich.SharedLink, err
 	return poller.PollShares(ctx)
 }
 
-func (d *Daemon) registerImmichSignaling(ctx context.Context, shareURL, preferredCode string, passwordProtected, relayOnly bool, relayStaticPub string) (string, bool, error) {
+func (d *Daemon) registerImmichSignaling(ctx context.Context, shareURL, preferredCode string, passwordProtected, relayOnly bool, relayStaticPub string, expiresAt time.Time) (string, bool, error) {
 	reg, ok := d.signaling.(shareOptionRegistrar)
 	if !ok {
 		return "", false, fmt.Errorf("signaling client does not support option registration")
 	}
 	return reg.RegisterShareWithOptions(ctx, signaling.RegisterShareOptions{
+		ExpiresAt:           expiresAt,
 		ShareURL:            shareURL,
 		PreferredCode:       preferredCode,
 		ShareType:           "immich",
@@ -1104,13 +1116,15 @@ func (d *Daemon) registerImmichSignaling(ctx context.Context, shareURL, preferre
 	})
 }
 
-func (d *Daemon) registerImmichShare(ctx context.Context, link immich.SharedLink, relayStaticPub string) (*Session, error) {
+func (d *Daemon) registerImmichShare(ctx context.Context, link immich.SharedLink, relayStaticPub string, relayOnly bool) (*Session, error) {
+	if !link.ExpiresAt.IsZero() && !link.ExpiresAt.After(time.Now()) {
+		return nil, validationError{message: "This Immich link has expired."}
+	}
 	shareURL := "immich://" + link.Key
 	passwordProtected := link.IsPasswordProtected()
-	relayOnly := d.GetConfig().DefaultRelayOnly
 	log.Printf("registering Immich share %s (relay_only=%v, password_protected=%v)", link.Key, relayOnly, passwordProtected)
 
-	code, _, err := d.registerImmichSignaling(ctx, shareURL, link.Key, passwordProtected, relayOnly, relayStaticPub)
+	code, _, err := d.registerImmichSignaling(ctx, shareURL, link.Key, passwordProtected, relayOnly, relayStaticPub, link.ExpiresAt)
 	if err != nil {
 		return nil, err
 	}
@@ -1124,6 +1138,7 @@ func (d *Daemon) registerImmichShare(ctx context.Context, link immich.SharedLink
 		Code:                code,
 		ShareURL:            shareURL,
 		ShareType:           "immich",
+		ExpiresAt:           link.ExpiresAt,
 		IsPasswordProtected: passwordProtected,
 		RelayOnly:           relayOnly,
 		CreatedAt:           time.Now(),
@@ -1227,7 +1242,7 @@ func (d *Daemon) pruneExpiredSessions() {
 	var expired []*Session
 	d.mu.Lock()
 	for code, session := range d.sessions {
-		if !session.ExpiresAt.IsZero() && session.ExpiresAt.Before(now) {
+		if session.ShareType != "immich" && !session.ExpiresAt.IsZero() && session.ExpiresAt.Before(now) {
 			delete(d.sessions, code)
 			expired = append(expired, session)
 		}

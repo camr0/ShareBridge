@@ -2269,3 +2269,30 @@ func TestSharedPasswordRequiredOnEveryJoin(t *testing.T) {
 		})
 	}
 }
+
+func TestImmichExpiryFollowsSource(t *testing.T) {
+	d, sig := newTestDaemon(t)
+	d.config.ImmichURL = "http://immich.lan:2283"
+	d.config.ImmichAllowedHost = "immich.lan:2283"
+	const code = "IMMICHDATE1"
+	future := time.Now().Add(time.Hour).UTC()
+	past := time.Now().Add(-time.Hour).UTC()
+	poller := &fakeImmichPoller{shares: []immich.SharedLink{{Key: code, Type: "ALBUM", ExpiresAt: past}}}
+	d.newImmichPoller = func() (immichPoller, error) { return poller, nil }
+	sync := func() { require.NoError(t, d.syncImmichShares(t.Context())) }
+	sync()
+	require.False(t, sig.registeredCode(code))
+	poller.shares[0].ExpiresAt = future
+	sync()
+	require.Equal(t, future, d.GetSession(code).ExpiresAt)
+	require.Equal(t, future, d.store.GetSession(code).ExpiresAt)
+	require.Equal(t, future, sig.registered[0].ExpiresAt)
+	poller.shares[0].ExpiresAt = time.Time{}
+	sync()
+	require.True(t, d.GetSession(code).ExpiresAt.IsZero())
+	poller.shares[0].ExpiresAt = past
+	sync()
+	require.Nil(t, d.GetSession(code))
+	require.Nil(t, d.store.GetSession(code))
+	require.True(t, sig.unregisteredCode(code))
+}

@@ -201,3 +201,22 @@ func TestDeleteExpiredSessions_DeletesOnlyExpiredSessions(t *testing.T) {
 	require.False(t, testSessionExists(t, app, "EXPIRED1"))
 	require.True(t, testSessionExists(t, app, "FUTURE01"))
 }
+
+func TestExpiredGalleryDoesNotPromptForPassword(t *testing.T) {
+	app, router := setupRouterForTest(t)
+	user := createServerTestUser(t, app, "expired-gallery@example.com")
+	apiKey := createServerTestAPIKey(t, app, user.Id)
+	past := time.Now().Add(-time.Hour)
+	session := createServerTestSession(t, app, apiKey.Id, "EXPIREDALBUM", &past)
+	session.Set("share_type", "immich")
+	require.NoError(t, app.Save(session))
+	for _, path := range []string{"/i/EXPIREDALBUM", "/i/REMOVEDALBUM"} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		require.Equal(t, http.StatusNotFound, rec.Code)
+		require.Contains(t, rec.Body.String(), "Ask the sender for a new link")
+		require.NotContains(t, rec.Body.String(), "password-section")
+		require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+		require.Equal(t, "noindex", rec.Header().Get("X-Robots-Tag"))
+	}
+}

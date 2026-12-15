@@ -62,6 +62,9 @@ func TestRegisterShare_IncludesImmichMetadata(t *testing.T) {
 		if got["share_url"] != "immich://ffSw63qnIYMt_aBcDeFgHiJkLmNoPqRsTuVwXyZ" {
 			t.Fatalf("share_url = %v, want immich://ffSw63qnIYMt_aBcDeFgHiJkLmNoPqRsTuVwXyZ", got["share_url"])
 		}
+		if got["expires_at"] != "2030-01-01T00:00:00Z" {
+			t.Errorf("unexpected expiry: %v", got["expires_at"])
+		}
 		if got["is_password_protected"] != true {
 			t.Fatalf("is_password_protected = %v, want true", got["is_password_protected"])
 		}
@@ -86,6 +89,7 @@ func TestRegisterShare_IncludesImmichMetadata(t *testing.T) {
 		PreferredCode:       "ffSw63qnIYMt_aBcDeFgHiJkLmNoPqRsTuVwXyZ",
 		ShareType:           "immich",
 		IsPasswordProtected: true,
+		ExpiresAt:           time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC),
 		RelayOnly:           true,
 		RelayStaticPub:      "04abcd",
 	}

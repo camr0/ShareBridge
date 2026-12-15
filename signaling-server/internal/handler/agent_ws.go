@@ -163,6 +163,10 @@ func handleAuthOK(ctx context.Context, conn *websocket.Conn, h *hub.Hub, app cor
 		log.Printf("agent_ws: auth_ok session lookup failed for code %s: %v", msg.Code, err)
 		return
 	}
+	if session != nil && sessionExpired(session) {
+		h.CloseBrowserConnWithError(ctx, apiKeyID, conn, msg.ConnID, "This link has expired. Ask the sender for a new link.")
+		return
+	}
 	if session == nil || session.GetString("api_key_id") != apiKeyID {
 		log.Printf("agent_ws: auth_ok session not found for code %s", msg.Code)
 		return
@@ -366,6 +370,8 @@ func applySessionFields(record *core.Record, apiKeyID, agentID string, expiresAt
 	if expiresAt != nil {
 		dt, _ := types.ParseDateTime(*expiresAt)
 		record.Set("expires_at", dt)
+	} else if shareType == "immich" {
+		record.Set("expires_at", types.DateTime{})
 	}
 }
 

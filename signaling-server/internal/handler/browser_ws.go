@@ -40,7 +40,7 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 			http.Error(w, `{"error":"session not found or expired"}`, http.StatusNotFound)
 			return
 		}
-		if expiresAt := sessionRecord.GetDateTime("expires_at"); !expiresAt.IsZero() && time.Now().After(expiresAt.Time()) {
+		if sessionExpired(sessionRecord) {
 			http.Error(w, `{"error":"session not found or expired"}`, http.StatusNotFound)
 			return
 		}
@@ -124,6 +124,10 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 				continue
 			}
 
+			if sessionExpired(sessionRecord) {
+				closeWSError(ctx, sessionHub, browserConn, websocket.StatusNormalClosure, "This link has expired. Ask the sender for a new link.", "share expired")
+				return
+			}
 			switch msg.Type {
 			case "knock", "password_challenge", "password_submit", "join":
 				if !allowAuth() {

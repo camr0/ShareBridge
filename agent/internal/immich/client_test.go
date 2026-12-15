@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -703,4 +704,17 @@ func mustHost(t *testing.T, rawURL string) string {
 	u, err := url.Parse(rawURL)
 	require.NoError(t, err)
 	return u.Host
+}
+
+func TestPollSharesReadsImmichExpiry(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `[{"key":"timed","expiresAt":"2026-12-15T07:17:27.149Z"},{"key":"permanent","expiresAt":null}]`)
+	}))
+	defer ts.Close()
+	client, err := New(Config{BaseURL: ts.URL, AllowedHost: mustHost(t, ts.URL)})
+	require.NoError(t, err)
+	links, err := client.PollShares(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "2026-12-15T07:17:27.149Z", links[0].ExpiresAt.Format(time.RFC3339Nano))
+	require.True(t, links[1].ExpiresAt.IsZero())
 }
