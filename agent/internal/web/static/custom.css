@@ -159,10 +159,18 @@ dialog fieldset legend { font-size: 0.8rem; font-weight: 600; color: var(--text-
 .access-settings h2 { color: #f4f6ff; font-size: 25px; text-align: center; letter-spacing: -.9px; margin: 0; }
 .access-settings p { font-size: 14px; text-align: center; margin: 9px auto 22px; max-width: 265px; color: #afb9cf; }
 .access-settings label { color: #f4f6ff; font-size: 14px; font-weight: 600; }
-.access-settings .access-switch { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #343c54; padding-bottom: 14px; margin-bottom: 18px; }
-.access-switch input { margin: 0; }
+.access-settings .access-switch { display: flex; width: 100%; gap: 12px; justify-content: space-between; align-items: center; border-bottom: 1px solid #343c54; padding-bottom: 14px; margin-bottom: 18px; }
+.access-switch input { margin: 0; flex-shrink: 0; }
+.access-switch input:checked { background-color: #a9c9ff; border-color: #a9c9ff; --pico-switch-thumb-color: #101a35; }
 .access-settings input[type=password] { height: 45px; font-size: 16px; margin: 0; border-radius: 11px; }
 .access-settings small { display: block; font-size: 13px; color: #afb9cf; margin: 9px 0 0; }
 .access-settings .remove-warning, #access-result { color: #ffb4c7; }
 .access-settings:has(#access-enabled:checked) .remove-warning { display: none; }
 .access-settings button { margin: 16px 0 0; background: #a9c9ff; color: #101a35; height: 45px; font-size: 15px; font-weight: 600; border-radius: 11px; }
+
+@media (max-width: 620px) {
+  header.container nav { flex-wrap: wrap; align-items: center; }
+  header.container nav ul:nth-child(2) { order: 1; width: 100%; justify-content: space-between; margin: 0; }
+  header.container nav li { padding-block: 6px; }
+  header.container nav #conn-status { padding-right: 0; }
+}
