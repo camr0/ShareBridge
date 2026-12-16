@@ -151,6 +151,21 @@ func (m *mockStore) SaveSession(session store.SessionEntry) error {
 	return nil
 }
 
+func (m *mockStore) UpdateSession(code string, change func(*store.SessionEntry)) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.saveError != nil {
+		return m.saveError
+	}
+	entry, ok := m.sessions[code]
+	if !ok {
+		return fmt.Errorf("session %s not found", code)
+	}
+	change(&entry)
+	m.sessions[code] = entry
+	return nil
+}
+
 func (m *mockStore) DeleteSession(code string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -203,10 +218,13 @@ func (m *mockSignalingClient) Connect(ctx context.Context) error {
 
 func (m *mockSignalingClient) RegisterShare(ctx context.Context, shareURL, preferredCode string, relayOnly bool, relayStaticPub string) (string, bool, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.registerShare != nil {
-		return m.registerShare(ctx, shareURL, preferredCode, relayOnly, relayStaticPub)
+	registerShare := m.registerShare
+	m.mu.Unlock()
+	if registerShare != nil {
+		return registerShare(ctx, shareURL, preferredCode, relayOnly, relayStaticPub)
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	// Default: generate a unique code
 	if preferredCode != "" {
 		return preferredCode, true, nil
@@ -2328,4 +2346,53 @@ func TestImmichExpiryFollowsSource(t *testing.T) {
 	require.Nil(t, d.GetSession(code))
 	require.Nil(t, d.store.GetSession(code))
 	require.True(t, sig.unregisteredCode(code))
+}
+
+func newImmichSyncTest(t *testing.T, links ...immich.SharedLink) (*Daemon, *mockSignalingClient, *fakeImmichPoller) {
+	t.Helper()
+	d, sig := newTestDaemon(t)
+	d.config.ImmichURL = "http://immich.lan:2283"
+	d.config.ImmichAllowedHost = "immich.lan:2283"
+	poller := &fakeImmichPoller{shares: links}
+	d.newImmichPoller = func() (immichPoller, error) { return poller, nil }
+	require.NoError(t, d.syncImmichShares(t.Context()))
+	return d, sig, poller
+}
+
+func TestImmichRenameUpdatesNameWithoutReregistering(t *testing.T) {
+	const code = "IMMICHNAME1"
+	d, sig, poller := newImmichSyncTest(t, immich.SharedLink{Key: code, Type: "ALBUM", Album: &immich.Album{Name: "Summer"}})
+	require.Equal(t, "Summer", d.GetSession(code).Snapshot().Name)
+
+	poller.shares[0].Album = &immich.Album{Name: "Summer 2026"}
+	require.NoError(t, d.syncImmichShares(t.Context()))
+
+	require.Equal(t, "Summer 2026", d.GetSession(code).Snapshot().Name)
+	require.Equal(t, "Summer 2026", d.store.GetSession(code).Name)
+	require.Len(t, sig.registeredSnapshot(), 1)
+}
+
+func TestImmichExpiryChangeKeepsShareState(t *testing.T) {
+	const code = "IMMICHKEEP1"
+	d, sig, poller := newImmichSyncTest(t, immich.SharedLink{Key: code, Type: "ALBUM"})
+	created := time.Now().Add(-48 * time.Hour).UTC()
+	require.NoError(t, d.store.UpdateSession(code, func(entry *store.SessionEntry) {
+		entry.RelayOnly, entry.Downloads, entry.CreatedAt = false, 7, created
+	}))
+
+	// The first attempt fails, so the state must survive until the next poll.
+	poller.shares[0].ExpiresAt = time.Now().Add(time.Hour).UTC()
+	sig.registerShare = func(context.Context, string, string, bool, string) (string, bool, error) {
+		return "", false, errors.New("offline")
+	}
+	require.Error(t, d.syncImmichShares(t.Context()))
+	sig.registerShare = nil
+	require.NoError(t, d.syncImmichShares(t.Context()))
+
+	got := d.GetSession(code).Snapshot()
+	require.Equal(t, poller.shares[0].ExpiresAt, got.ExpiresAt)
+	require.False(t, got.RelayOnly)
+	require.Equal(t, 7, got.Downloads)
+	require.Equal(t, created, got.CreatedAt)
+	require.Equal(t, got, *d.store.GetSession(code))
 }

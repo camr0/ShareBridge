@@ -20,6 +20,7 @@ import (
 // SessionEntry represents a single share session with full metadata.
 type SessionEntry struct {
 	Code                string    `json:"code"`
+	Name                string    `json:"name,omitempty"`
 	ShareURL            string    `json:"share_url"`
 	ShareType           string    `json:"share_type"`
 	IsPasswordProtected bool      `json:"is_password_protected,omitempty"`
@@ -120,14 +121,14 @@ func (s *Store) GetRelayStaticPrivateKey() ([]byte, error) {
 	return raw, nil
 }
 
-// GetSession returns the session for a given code, or nil if not found.
+// GetSession returns a copy of the session for a given code, or nil if not found.
 func (s *Store) GetSession(code string) *SessionEntry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	for i := range s.data.Sessions {
-		if s.data.Sessions[i].Code == code {
-			return &s.data.Sessions[i]
+	for _, session := range s.data.Sessions {
+		if session.Code == code {
+			return &session
 		}
 	}
 	return nil
@@ -183,6 +184,20 @@ func (s *Store) SaveSession(session SessionEntry) error {
 	// Not found, append new session
 	s.data.Sessions = append(s.data.Sessions, session)
 	return s.save()
+}
+
+// UpdateSession changes an existing session in place. It never recreates a deleted one.
+func (s *Store) UpdateSession(code string, change func(*SessionEntry)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for i := range s.data.Sessions {
+		if s.data.Sessions[i].Code == code {
+			change(&s.data.Sessions[i])
+			return s.save()
+		}
+	}
+	return fmt.Errorf("session with code %q not found", code)
 }
 
 // DeleteSession removes a session by code. Returns nil if session didn't exist.

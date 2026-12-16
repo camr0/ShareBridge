@@ -638,3 +638,28 @@ func TestGetRelayStaticPrivateKey_GeneratesAndPersistsStableKey(t *testing.T) {
 		t.Fatal("relay static private key changed after reload")
 	}
 }
+
+func TestUpdateSession(t *testing.T) {
+	s := newTempStore(t)
+	if err := s.SaveSession(SessionEntry{Code: "abc", Downloads: 3}); err != nil {
+		t.Fatal(err)
+	}
+	rename := func(entry *SessionEntry) { entry.Name = "Summer" }
+	if err := s.UpdateSession("abc", rename); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := s.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Sessions[0]; got.Name != "Summer" || got.Downloads != 3 {
+		t.Fatalf("stored session = %+v", got)
+	}
+
+	if err := s.DeleteSession("abc"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateSession("abc", rename); err == nil || s.GetSession("abc") != nil {
+		t.Fatalf("a deleted session must stay deleted, got error %v", err)
+	}
+}
