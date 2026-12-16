@@ -490,13 +490,7 @@ dialog form small { display: block; color: var(--muted-2); font-size: 11px; line
 }
 
 /* Traffic card */
-#traffic-widget { min-height: 116px; margin-bottom: 24px; }
-.traffic-card {
-  padding: 16px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 16px;
-}
+#traffic-widget { min-height: 70px; }
 .traffic-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0; }
 .traffic-stats dt { color: var(--muted-2); font-size: 11.5px; font-weight: 400; }
 .traffic-stats dd {

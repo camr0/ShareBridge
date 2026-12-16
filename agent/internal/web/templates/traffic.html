@@ -1,10 +1,8 @@
 {{define "traffic"}}
-<section class="traffic-card" aria-label="Traffic">
     <dl class="traffic-stats">
         <div><dt>Upload speed</dt><dd>{{.Speed}}</dd></div>
         <div><dt>Direct, last 30 days</dt><dd>{{.Direct}}</dd></div>
         <div><dt>Relay, last 30 days</dt><dd>{{.Relay}}</dd></div>
     </dl>
     <p class="traffic-note">Totals count file data sent. The relay quota counts encrypted traffic in both directions, so it will not match.</p>
-</section>
 {{end}}

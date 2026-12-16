@@ -2,7 +2,6 @@
 <div class="page-header">
     <h2>Dashboard</h2>
 </div>
-<div id="traffic-widget" hx-get="/api/traffic-widget" hx-trigger="load, every 2s [!document.hidden]"></div>
 
 <article>
     <header><h2>Relay quota</h2></header>
@@ -11,7 +10,12 @@
     </div>
 </article>
 
-{{/* The traffic card and the recent downloads card go here. */}}
+<article>
+    <header><h2>Uploads</h2></header>
+    <div id="traffic-widget" hx-get="/api/traffic-widget" hx-trigger="load, every 2s [!document.hidden]"></div>
+</article>
+
+{{/* The recent downloads card goes first on this page. */}}
 
 <article>
     <header>
