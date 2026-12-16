@@ -1319,6 +1319,12 @@ test('album parts use exact chunk_end sizes and acknowledge only terminal sink s
     assert.deepEqual(pipelines[0].completions, [{ expectedSize: 3 }])
     assert.equal(channels.control.sent.length, 1, 'chunk_end alone cannot acknowledge an unfinished sink')
 
+    pipelines[0].options.onStateChange({ phase: 'downloading', receivedBytes: 3, receivedChunkCount: 1 })
+    assert.equal(states.at(-1).progress, 0.75)
+    assert.match(states.at(-1).detail, /^3 B of ~4 B/)
+    pipelines[0].options.onStateChange({ phase: 'downloading', receivedBytes: 5, receivedChunkCount: 1 })
+    assert.equal(states.at(-1).progress, 0.99, 'an unsaved part never shows 100%')
+
     pipelines[0].options.onTerminalState({ ok: true, code: 'complete', statusClass: 'done', statusText: '✓ saved' })
     assert.deepEqual(JSON.parse(channels.control.sent[1]), {
       type: 'album_archive_ack', batch_id: request.request_id, part_index: 1, operation_id: '42', ok: true,

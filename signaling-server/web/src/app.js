@@ -1712,7 +1712,7 @@ function finishAlbumPart(operation, ok) {
   batch.partIndex = header.part_index
   batch.partCount = header.part_count
   batch.acknowledgedOperationId = operation.operationId
-  galleryController?.setAlbumDownloadState?.({ phase: 'downloading', partIndex: batch.partIndex, partCount: batch.partCount })
+  galleryController?.setAlbumDownloadState?.({ phase: 'downloading', partIndex: batch.partIndex, partCount: batch.partCount, progress: 1 })
 }
 
 function sendAlbumArchiveAck(operation, ok) {
@@ -1814,6 +1814,21 @@ function updateDownloadUI(file, state) {
   if (state.phase === 'downloading' && state.receivedBytes !== file.size &&
     state.receivedChunkCount > 1 && now - lastProgressPaintAt < PROGRESS_PAINT_INTERVAL_MS) return
   lastProgressPaintAt = now
+  const elapsed = (now - transferStartTime) / 1000
+  const speedBps = elapsed > 0 ? state.receivedBytes / elapsed : 0
+
+  if (file.batch_id && state.phase === 'downloading' && isAlbumDownloadActive()) {
+    galleryController?.setAlbumDownloadState?.({
+      phase: 'downloading',
+      partIndex: file.part_index,
+      partCount: file.part_count,
+      // file.size is an estimate for album zips, so only a saved part may show 100%.
+      progress: file.size > 0 ? Math.min(state.receivedBytes / file.size, 0.99) : undefined,
+      detail: formatBytes(state.receivedBytes) +
+        (file.size > 0 ? ` of ~${formatBytes(file.size)}` : '') +
+        (speedBps > 0 ? ` · ${formatSpeed(speedBps)}` : ''),
+    })
+  }
 
   const fileItem = getFileItem(file.name)
   if (!fileItem) return
@@ -1825,8 +1840,6 @@ function updateDownloadUI(file, state) {
   }
 
   const pct = file.size > 0 ? Math.round((state.receivedBytes / file.size) * 100) : 0
-  const elapsed = (now - transferStartTime) / 1000
-  const speedBps = elapsed > 0 ? state.receivedBytes / elapsed : 0
   fileItem.querySelector('.file-progress-fill').style.width = pct + '%'
   fileItem.querySelector('.file-progress-text').textContent = `${pct}% — ${formatBytes(state.receivedBytes)} of ${formatBytes(file.size)}`
   statusEl.textContent = '↓ ' + formatSpeed(speedBps)

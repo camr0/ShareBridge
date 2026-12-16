@@ -138,8 +138,8 @@
     .gallery-title-row { display: flex; justify-content: space-between; align-items: flex-end; gap: 14px; flex-wrap: wrap; }
     .gallery-header h2 { margin: 0; font-size: 25px; line-height: 1.1; letter-spacing: -.8px; font-weight: 655; }
     .gallery-header p { margin: 8px 0 0; color: var(--muted); font-size: 13px; max-width: 560px; overflow-wrap: anywhere; }
-    .gallery-summary { display: flex; align-items: center; gap: 12px; flex: none; }
-    .gallery-summary > span:first-child { font-size: 11.5px; color: var(--muted-2); white-space: nowrap; }
+    .gallery-summary { display: flex; align-items: center; gap: 8px 12px; flex: none; flex-wrap: wrap; max-width: 100%; }
+    .gallery-summary > span:first-child { font-size: 11.5px; color: var(--muted-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
     .gallery-download-all {
       height: 34px; padding: 0 12px; border-radius: 10px;
       background: var(--accent); color: var(--on-accent); border: 0;
@@ -147,6 +147,13 @@
     }
     .gallery-download-all:hover:not(:disabled) { background: var(--accent-hover); }
     .gallery-download-all:disabled { opacity: .5; cursor: default; }
+    .gallery-download-all[aria-busy="true"] {
+      --progress-fill: color-mix(in srgb, var(--accent) 35%, var(--surface-2));
+      opacity: 1; min-width: 16em; color: var(--text);
+      background-color: var(--surface-2);
+      background-image: linear-gradient(to right, var(--progress-fill) var(--progress, 0%), transparent var(--progress, 0%));
+      font-variant-numeric: tabular-nums;
+    }
     .gallery-download-all-status {
       position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
       overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
