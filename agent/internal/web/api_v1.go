@@ -71,7 +71,8 @@ func (ws *WebServer) v1ListSharesHandler(w http.ResponseWriter, r *http.Request)
 	fileID := r.URL.Query().Get("file_id")
 	sigURL := ws.daemon.GetConfig().SignalingURL
 	shares := []v1ShareResponse{}
-	for _, s := range ws.daemon.ListSessions() {
+	for _, session := range ws.daemon.ListSessions() {
+		s := session.Snapshot()
 		if fileID != "" && s.FileID != fileID {
 			continue
 		}

@@ -158,22 +158,7 @@ button, [type="submit"], [type="button"], [type="reset"], [role="button"] {
 }
 button:disabled { opacity: .5; cursor: not-allowed; }
 
-/* Quota widget */
-.quota-widget {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  padding: 16px;
-  margin-bottom: 24px;
-}
-.quota-widget-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 10px;
-}
-.quota-widget-title { font-size: 13px; font-weight: 640; letter-spacing: -.1px; }
-.quota-widget-title small { color: var(--muted-2); font-weight: 400; font-size: 11.5px; }
+/* Relay quota */
 .quota-bar-container {
   width: 100%;
   height: 3px;
@@ -203,10 +188,10 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .quota-period { margin-top: 6px; font-size: 10.5px; color: var(--muted-2); }
 .quota-unavailable { padding: 2px 0; font-size: 11.5px; color: var(--muted-2); text-align: left; }
 
-.quota-info { margin-top: 8px; }
-.quota-info .quota-bar-container { height: 2px; margin: 6px 0; }
-.quota-info .quota-text { font-size: 10.5px; }
-.quota-info .quota-period { margin-top: 4px; font-size: 10px; }
+.mode-option .quota-info { margin-top: 8px; }
+.mode-option .quota-bar-container { height: 2px; margin: 6px 0; }
+.mode-option .quota-text { font-size: 10.5px; }
+.mode-option .quota-period { margin-top: 4px; font-size: 10px; }
 
 /* Page header */
 .page-header {
@@ -224,70 +209,31 @@ button:disabled { opacity: .5; cursor: not-allowed; }
   font-weight: 655;
 }
 
-/* Share cards */
+/* Share list */
 #shares-list { min-height: 40px; }
-.share-card {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  padding: 15px;
-  margin-bottom: 10px;
-  transition: opacity .3s ease-out;
-}
-.share-card.htmx-swapping { opacity: 0; }
-.share-card-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 12px;
-}
-.share-code {
-  display: block;
-  margin-bottom: 4px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--muted-2);
-  word-break: break-all;
-}
-.share-url {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 10.5px;
-  color: var(--muted-2);
-  word-break: break-all;
-}
-.share-public-url {
-  display: inline-block;
-  margin-top: 5px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11.5px;
-  color: var(--accent-text);
-  word-break: break-all;
-  text-decoration: none;
-}
-.share-public-url:hover { text-decoration: underline; color: var(--accent); }
-.share-card-footer {
+.share-row {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 14px;
-  margin-top: 12px;
-  padding-top: 11px;
-  border-top: 1px solid var(--line-soft);
-  font-size: 11.5px;
-  color: var(--muted-2);
+  gap: 12px;
+  margin: 0;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line-soft);
 }
-.share-stat strong { color: var(--text); font-weight: 600; }
-.btn-revoke {
-  margin-left: auto;
-  padding: 5px 10px;
-  border-radius: 8px;
+.share-row:first-child { padding-top: 0; }
+.share-row:last-child { padding-bottom: 0; border-bottom: 0; }
+.share-row-main { flex: 1; min-width: 0; }
+.share-name { display: block; font-size: 13.5px; font-weight: 620; overflow-wrap: anywhere; }
+.share-public-url {
+  display: block;
+  overflow: hidden;
   font-size: 11.5px;
-  color: var(--err) !important;
-  border-color: var(--err-line) !important;
-  background: transparent !important;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.btn-revoke:hover { background: var(--err-bg) !important; }
+.share-public-url:hover { text-decoration: underline; }
+.share-stats { display: flex; flex-wrap: wrap; gap: 2px 14px; margin-top: 5px; color: var(--muted-2); font-size: 11.5px; }
+.share-stats strong { color: var(--text); font-weight: 600; }
 .placeholder { text-align: center; padding: 32px 16px; color: var(--muted-2); font-size: 12.5px; }
 
 /* Settings */
@@ -387,7 +333,21 @@ main details .settings-grid { margin: 14px 0 18px; }
 .about dt { color: var(--muted); font-size: 13px; font-weight: 400; }
 .about dd { margin: 4px 0 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 
-/* Share form dialog */
+#mode-result { color: var(--err); font-size: 12.5px; }
+#mode-result:empty { display: none; }
+
+/* Tables */
+article table { margin: 0; border-collapse: collapse; font-size: 12.5px; }
+article table th, article table td {
+  padding: 10px 0;
+  background: transparent;
+  border-bottom: 1px solid var(--line-soft);
+}
+article table tr:last-child th, article table tr:last-child td { border-bottom: 0; }
+article table th { width: 32%; color: var(--muted-2); font-weight: 500; text-align: left; }
+article table td { color: var(--text); overflow-wrap: anywhere; }
+
+/* Share details dialog */
 dialog {
   padding: 0;
   border: 0;
@@ -396,7 +356,7 @@ dialog {
 }
 dialog::backdrop { background: var(--overlay); }
 dialog article {
-  width: 100%;
+  width: calc(100% - 24px);
   max-width: 580px;
   max-height: 84vh;
   margin: 0 auto;
@@ -415,10 +375,9 @@ dialog article header {
   border-radius: 18px 18px 0 0;
 }
 dialog h3 { margin: 0; font-size: 16px; font-weight: 640; letter-spacing: -.15px; }
-dialog form > label { display: block; margin-bottom: 14px; }
-dialog form label { color: var(--text); font-size: 12.5px; font-weight: 600; }
-dialog form label small { color: var(--muted-2); font-weight: 400; font-size: 11px; }
-dialog form input, dialog form select { margin-top: 6px; }
+dialog form { margin: 0; padding-top: 16px; border-top: 1px solid var(--line-soft); }
+dialog article table th, dialog article table td { padding: 8px 0; }
+dialog article table { margin-bottom: 8px; }
 dialog fieldset { margin: 0 0 14px; padding: 0; border: 0; }
 dialog fieldset legend {
   margin-bottom: 8px;
@@ -429,15 +388,16 @@ dialog fieldset legend {
   letter-spacing: .12em;
   text-transform: uppercase;
 }
-dialog .grid { gap: 12px; margin-bottom: 14px; }
 dialog footer {
+  display: flex;
+  gap: 8px;
   margin: 16px 0 0;
   padding: 14px 0 0;
   background: transparent;
   border-top: 1px solid var(--line-soft);
 }
-dialog footer .grid { margin-bottom: 0; }
-dialog form small { font-size: 11px; color: var(--muted-2); }
+dialog footer button[type] { width: auto; margin: 0; padding: 8px 14px; }
+dialog form small { display: block; color: var(--muted-2); font-size: 11px; line-height: 1.45; }
 
 /* Mode options */
 .mode-option {
@@ -526,6 +486,4 @@ dialog form small { font-size: 11px; color: var(--muted-2); }
   .theme-switch { gap: 0; padding: 2px; }
   .theme-switch button { width: 24px; height: 24px; }
   .theme-switch svg { width: 14px; height: 14px; }
-  .share-card-header { flex-wrap: wrap; }
-  .modal footer, dialog footer .grid { gap: 8px; }
 }

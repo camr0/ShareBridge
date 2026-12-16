@@ -1,0 +1,78 @@
+{{define "share-details"}}
+<dialog aria-labelledby="share-details-title">
+    <article>
+        <header><h3 id="share-details-title">{{.DisplayName}}</h3></header>
+        <table>
+            <tbody>
+                <tr><th>Link</th><td><a href="{{.PublicURL}}" target="_blank" rel="noopener">{{.PublicURL}}</a></td></tr>
+                <tr><th>Expires</th><td>{{.ExpiresAtFormatted}}</td></tr>
+                <tr><th>Downloads</th><td>{{.Downloads}}{{if .MaxDownloads}} of {{.MaxDownloads}}{{end}}</td></tr>
+            </tbody>
+        </table>
+        {{/* hx-disinherit: otherwise the quota request inside the form would disable Save. */}}
+        <form hx-disinherit="*" hx-put="/api/shares/{{.Code}}/mode" hx-target="#mode-result" hx-disabled-elt="#mode-save"
+            hx-on::before-request="if (event.target === this) document.getElementById('mode-result').textContent = ''"
+            hx-on::response-error="document.getElementById('mode-result').textContent = event.detail.xhr.responseText"
+            hx-on::send-error="if (event.target === this) document.getElementById('mode-result').textContent = 'Could not reach the agent. Try again.'">
+            <fieldset>
+                <legend>Connection mode</legend>
+                <div class="mode-option{{if .RelayOnly}} selected{{end}}" id="relay-option">
+                    <div class="mode-option-header">
+                        <input type="radio" id="mode-relay" name="relay_only" value="true" aria-labelledby="mode-relay-title"{{if .RelayOnly}} checked{{end}}>
+                        <div>
+                            <div class="mode-option-title" id="mode-relay-title">Relay (recommended)</div>
+                            <div class="mode-option-desc">End-to-end encrypted, hides your IP, and provides consistent performance.</div>
+                        </div>
+                    </div>
+                    <div id="quota-container" hx-get="/api/quota-inline" hx-trigger="load" hx-target="this" hx-swap="innerHTML"></div>
+                </div>
+
+                <div class="mode-option{{if not .RelayOnly}} selected{{end}}" id="direct-option">
+                    <div class="mode-option-header">
+                        <input type="radio" id="mode-direct" name="relay_only" value="false" aria-labelledby="mode-direct-title"{{if not .RelayOnly}} checked{{end}}>
+                        <div>
+                            <div class="mode-option-title" id="mode-direct-title">Direct</div>
+                            <div class="mode-option-desc">Peer-to-peer, quota-free.</div>
+                        </div>
+                    </div>
+                    <div class="mode-option-warning amber">
+                        Direct transfers expose your IP address and may be slower due to browser protocol limitations. Use Relay for more consistent performance.
+                    </div>
+                </div>
+                <small>Applies to new connections. People already connected are not interrupted.</small>
+            </fieldset>
+
+            <div id="mode-result" role="status"></div>
+            <footer>
+                <button type="submit" id="mode-save">Save mode</button>
+                <button type="button" class="secondary" onclick="this.closest('dialog').close()">Close</button>
+            </footer>
+        </form>
+    </article>
+</dialog>
+
+<script>
+    (function() {
+        var dlg = document.currentScript.closest('#modal-container').querySelector('dialog');
+        dlg.showModal();
+        // The list refresh replaces the button that opened the dialog, so restore focus by id.
+        dlg.addEventListener('close', function() {
+            var opener = document.getElementById('details-{{.Code}}');
+            if (opener) opener.focus();
+        });
+
+        var pairs = [
+            [dlg.querySelector('#direct-option'), dlg.querySelector('#mode-direct'), true],
+            [dlg.querySelector('#relay-option'),  dlg.querySelector('#mode-relay'),  false]
+        ];
+        function setMode(direct) {
+            pairs[0][0].classList.toggle('selected', direct);
+            pairs[1][0].classList.toggle('selected', !direct);
+        }
+        pairs.forEach(function(p) {
+            p[0].addEventListener('click', function(e) { if (e.target.tagName !== 'INPUT') p[1].checked = true; setMode(p[2]); });
+            p[1].addEventListener('change', function() { setMode(p[2]); });
+        });
+    })();
+</script>
+{{end}}

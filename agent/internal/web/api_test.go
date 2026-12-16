@@ -1,70 +1,139 @@
 package web
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"sharebridge/agent/internal/config"
+	"sharebridge/agent/internal/daemon"
 )
 
-func TestShareForm_RelayRecommendedAndSelectedByDefault(t *testing.T) {
-	cfg := &config.Config{DefaultRelayOnly: true}
-	ws, _ := newV1TestServer(cfg)
-
-	req := httptest.NewRequest(http.MethodGet, "/api/share-form", nil)
+func get(t *testing.T, mux *http.ServeMux, path string) string {
+	t.Helper()
 	rec := httptest.NewRecorder()
-
-	ws.shareFormHandler(rec, req)
-
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+		t.Fatalf("GET %s = %d: %s", path, rec.Code, rec.Body)
 	}
+	return rec.Body.String()
+}
 
-	body := rec.Body.String()
-	relayIndex := strings.Index(body, "Relay (recommended)")
-	directIndex := strings.Index(body, `>Direct<`)
-	if relayIndex == -1 || directIndex == -1 || relayIndex >= directIndex {
-		t.Errorf("Relay (recommended) must appear before Direct")
+func TestShareDetailsShowsCurrentMode(t *testing.T) {
+	for name, relayOnly := range map[string]bool{"relay": true, "direct": false} {
+		t.Run(name, func(t *testing.T) {
+			d, mux := newSettingsTest(t, &config.Config{SignalingURL: "wss://share.example.com"})
+			d.sessions["ABC12345"] = &daemon.Session{Code: "ABC12345", ShareType: "immich", RelayOnly: relayOnly}
+
+			body := get(t, mux, "/api/shares/ABC12345/details")
+			assertRadioChecked(t, body, "mode-relay", "true", relayOnly)
+			assertRadioChecked(t, body, "mode-direct", "false", !relayOnly)
+			assertRadioLabelledBy(t, body, "mode-relay", "mode-relay-title", "Relay (recommended)")
+			assertRadioLabelledBy(t, body, "mode-direct", "mode-direct-title", "Direct")
+			if !strings.Contains(body, `href="https://share.example.com/i/ABC12345"`) {
+				t.Error("details must link to the share")
+			}
+		})
 	}
-	assertRadioChecked(t, body, "mode-relay", "true", true)
-	assertRadioChecked(t, body, "mode-direct", "false", false)
-	assertRadioLabelledBy(t, body, "mode-relay", "mode-relay-title", "Relay (recommended)")
-	assertRadioLabelledBy(t, body, "mode-direct", "mode-direct-title", "Direct")
+}
 
-	for _, want := range []string{
-		"End-to-end encrypted, hides your IP, and provides consistent performance.",
-		"Peer-to-peer, quota-free.",
-		"Direct transfers expose your IP address and may be slower due to browser protocol limitations. Use Relay for more consistent performance.",
+func TestShareNames(t *testing.T) {
+	for _, tc := range []struct{ name, album, want string }{
+		{"escaped", `<script>alert("x")</script>`, "&lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt;"},
+		{"missing", "", "https://cloud.example.com/s/abc"},
 	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("body missing %q", want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			d, mux := newSettingsTest(t, &config.Config{})
+			d.sessions["ABC12345"] = &daemon.Session{Code: "ABC12345", Name: tc.album, ShareURL: "https://cloud.example.com/s/abc"}
+			for _, path := range []string{"/api/shares", "/api/shares/ABC12345/details"} {
+				body := get(t, mux, path)
+				if !strings.Contains(body, ">"+tc.want+"<") || strings.Contains(body, "<script>alert") {
+					t.Errorf("%s does not show %q: %s", path, tc.want, body)
+				}
+			}
+		})
 	}
-	for _, old := range []string{"TURN", "Fast, free", "Requires TURN server"} {
-		if strings.Contains(body, old) {
-			t.Errorf("body contains obsolete copy %q", old)
+}
+
+func TestShareListKeepsItsOrder(t *testing.T) {
+	d, mux := newSettingsTest(t, &config.Config{})
+	now := time.Now()
+	for i, code := range []string{"newest", "middle", "oldest"} {
+		d.sessions[code] = &daemon.Session{Code: code, CreatedAt: now.Add(-time.Duration(i) * time.Hour)}
+	}
+	order := regexp.MustCompile(`(?s)id="share-newest".*id="share-middle".*id="share-oldest"`)
+	for range 10 {
+		if body := get(t, mux, "/api/shares"); !order.MatchString(body) {
+			t.Fatalf("shares are not listed newest first: %s", body)
 		}
 	}
 }
 
-func TestShareForm_PreservesSavedDirectDefault(t *testing.T) {
-	cfg := &config.Config{DefaultRelayOnly: false}
-	ws, _ := newV1TestServer(cfg)
-
-	req := httptest.NewRequest(http.MethodGet, "/api/share-form", nil)
-	rec := httptest.NewRecorder()
-
-	ws.shareFormHandler(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+func TestSetShareMode(t *testing.T) {
+	for _, tc := range []struct {
+		name, code, mode string
+		header           http.Header
+		err              error
+		wantStatus       int
+		wantBody         string
+	}{
+		{name: "saved", mode: "false", wantStatus: http.StatusOK, wantBody: "Saved"},
+		{name: "invalid mode", mode: "maybe", wantStatus: http.StatusBadRequest, wantBody: "Choose Relay or Direct"},
+		{name: "removed share", code: "REMOVED1", mode: "false", wantStatus: http.StatusNotFound, wantBody: "no longer exists"},
+		{name: "server failure", mode: "false", err: errors.New("no answer"), wantStatus: http.StatusBadGateway, wantBody: "no answer"},
+		{name: "cross origin", mode: "false", header: http.Header{"Sec-Fetch-Site": {"cross-site"}}, wantStatus: http.StatusForbidden},
+		{name: "plain form", mode: "false", header: http.Header{"Hx-Request": {""}}, wantStatus: http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, mux := newSettingsTest(t, &config.Config{})
+			session := &daemon.Session{Code: "ABC12345", RelayOnly: true}
+			d.sessions["ABC12345"] = session
+			d.setModeErr = tc.err
+			if tc.code == "" {
+				tc.code = "ABC12345"
+			}
+			req := httptest.NewRequest(http.MethodPut, "/api/shares/"+tc.code+"/mode", strings.NewReader(url.Values{"relay_only": {tc.mode}}.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("HX-Request", "true")
+			for key, value := range tc.header {
+				req.Header[key] = value
+			}
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			if rec.Code != tc.wantStatus || !strings.Contains(rec.Body.String(), tc.wantBody) {
+				t.Fatalf("got %d %q, want %d %q", rec.Code, rec.Body, tc.wantStatus, tc.wantBody)
+			}
+			if changed := !session.RelayOnly; changed != (tc.wantStatus == http.StatusOK) {
+				t.Fatalf("mode changed = %v", changed)
+			}
+		})
 	}
-	assertRadioChecked(t, rec.Body.String(), "mode-direct", "false", true)
-	assertRadioChecked(t, rec.Body.String(), "mode-relay", "true", false)
+}
+
+func TestQuotaShowsResetDate(t *testing.T) {
+	year := time.Now().Year()
+	for _, tc := range []struct {
+		end  time.Time
+		want string
+	}{
+		{time.Date(year, time.March, 21, 0, 0, 0, 0, time.UTC), "Resets Mar 21<"},
+		{time.Date(year+1, time.January, 5, 0, 0, 0, 0, time.UTC), fmt.Sprintf("Resets Jan 5, %d<", year+1)},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, http.StatusOK, quotaResponse{LimitGB: 10, RemainingGB: 5, PercentageUsed: 50, PeriodEnd: tc.end})
+		}))
+		defer server.Close()
+		_, mux := newSettingsTest(t, &config.Config{SignalingURL: server.URL, APIKey: "key"})
+		if body := get(t, mux, "/api/quota-inline"); !strings.Contains(body, tc.want) {
+			t.Errorf("want %q in %s", tc.want, body)
+		}
+	}
 }
 
 func assertRadioChecked(t *testing.T, body, id, value string, wantChecked bool) {
@@ -101,193 +170,4 @@ func findRadioInput(t *testing.T, body, id, value string) string {
 		t.Fatalf("radio id=%q not found", id)
 	}
 	return input
-}
-
-func TestCreateShareForm_RequiresShareType(t *testing.T) {
-	cfg := &config.Config{AgentAPIKey: "key", DefaultExpiry: 24}
-	ws, _ := newV1TestServer(cfg)
-
-	formData := url.Values{}
-	formData.Set("share_url", "https://oc.example.com/s/xyz")
-	// No share_type provided
-
-	req := httptest.NewRequest("POST", "/api/shares", strings.NewReader(formData.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rec := httptest.NewRecorder()
-
-	ws.createShareHandler(rec, req)
-
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400", rec.Code)
-	}
-	if !strings.Contains(rec.Body.String(), "share_type is required") {
-		t.Errorf("body = %q, want 'share_type is required' message", rec.Body.String())
-	}
-}
-
-func TestCreateShareForm_RejectsInvalidShareType(t *testing.T) {
-	cfg := &config.Config{AgentAPIKey: "key", DefaultExpiry: 24}
-	ws, _ := newV1TestServer(cfg)
-
-	formData := url.Values{}
-	formData.Set("share_url", "https://oc.example.com/s/xyz")
-	formData.Set("share_type", "invalid")
-
-	req := httptest.NewRequest("POST", "/api/shares", strings.NewReader(formData.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rec := httptest.NewRecorder()
-
-	ws.createShareHandler(rec, req)
-
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400", rec.Code)
-	}
-	if !strings.Contains(rec.Body.String(), "share_type must be") {
-		t.Errorf("body = %q, want 'share_type must be' message", rec.Body.String())
-	}
-}
-
-func TestCreateShareForm_AcceptsOpencloudShareType(t *testing.T) {
-	cfg := &config.Config{
-		AgentAPIKey:   "key",
-		SignalingURL:  "wss://share.example.com",
-		DefaultExpiry: 24,
-	}
-	ws, mock := newV1TestServer(cfg)
-
-	formData := url.Values{}
-	formData.Set("share_url", "https://oc.example.com/s/xyz")
-	formData.Set("share_type", "opencloud")
-
-	req := httptest.NewRequest("POST", "/api/shares", strings.NewReader(formData.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rec := httptest.NewRecorder()
-
-	ws.createShareHandler(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
-	}
-
-	// Verify session was created
-	session := mock.GetSession("code-1")
-	if session == nil {
-		t.Fatal("session not created")
-	}
-}
-
-func TestCreateShareForm_AcceptsNextcloudShareType(t *testing.T) {
-	cfg := &config.Config{
-		AgentAPIKey:   "key",
-		SignalingURL:  "wss://share.example.com",
-		DefaultExpiry: 24,
-	}
-	ws, mock := newV1TestServer(cfg)
-
-	formData := url.Values{}
-	formData.Set("share_url", "https://nc.example.com/s/xyz")
-	formData.Set("share_type", "nextcloud")
-
-	req := httptest.NewRequest("POST", "/api/shares", strings.NewReader(formData.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rec := httptest.NewRecorder()
-
-	ws.createShareHandler(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
-	}
-
-	// Verify session was created
-	session := mock.GetSession("code-1")
-	if session == nil {
-		t.Fatal("session not created")
-	}
-}
-
-func TestCreateShareForm_AcceptsImmichShareTypeWhenConfigured(t *testing.T) {
-	cfg := &config.Config{
-		AgentAPIKey:       "key",
-		SignalingURL:      "wss://share.example.com",
-		DefaultExpiry:     24,
-		ImmichURL:         "http://immich.lan:2283",
-		ImmichAllowedHost: "immich.lan:2283",
-		ImmichAPIKey:      "api",
-	}
-	ws, mock := newV1TestServer(cfg)
-
-	formData := url.Values{}
-	formData.Set("share_url", "immich://KEY")
-	formData.Set("share_type", "immich")
-
-	req := httptest.NewRequest("POST", "/api/shares", strings.NewReader(formData.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rec := httptest.NewRecorder()
-
-	ws.createShareHandler(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
-	}
-
-	session := mock.GetSession("code-1")
-	if session == nil {
-		t.Fatal("session not created")
-	}
-}
-
-func TestCreateShareForm_RejectsImmichShareTypeWhenMissingConfig(t *testing.T) {
-	cfg := &config.Config{
-		AgentAPIKey:   "key",
-		SignalingURL:  "wss://share.example.com",
-		DefaultExpiry: 24,
-	}
-	ws, _ := newV1TestServer(cfg)
-
-	formData := url.Values{}
-	formData.Set("share_url", "immich://KEY")
-	formData.Set("share_type", "immich")
-
-	req := httptest.NewRequest("POST", "/api/shares", strings.NewReader(formData.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rec := httptest.NewRecorder()
-
-	ws.createShareHandler(rec, req)
-
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400", rec.Code)
-	}
-	if !strings.Contains(rec.Body.String(), "immich is not configured") {
-		t.Errorf("body = %q, want 'immich is not configured' message", rec.Body.String())
-	}
-}
-
-func TestCreateShareForm_ReturnsBadRequestForManualImmichURLValidationError(t *testing.T) {
-	cfg := &config.Config{
-		AgentAPIKey:       "key",
-		SignalingURL:      "wss://share.example.com",
-		DefaultExpiry:     24,
-		ImmichURL:         "http://immich.lan:2283",
-		ImmichAllowedHost: "immich.lan:2283",
-		ImmichAPIKey:      "api",
-	}
-	ws, mock := newV1TestServer(cfg)
-	mock.createSessionErr = testClientValidationError{message: "share_url must be immich://KEY for manual Immich shares"}
-
-	formData := url.Values{}
-	formData.Set("share_url", "https://example.com/share")
-	formData.Set("share_type", "immich")
-
-	req := httptest.NewRequest("POST", "/api/shares", strings.NewReader(formData.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rec := httptest.NewRecorder()
-
-	ws.createShareHandler(rec, req)
-
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "share_url must be immich://KEY for manual Immich shares") {
-		t.Errorf("body = %q, want manual Immich URL validation message", rec.Body.String())
-	}
 }

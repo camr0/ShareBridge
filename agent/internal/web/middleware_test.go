@@ -16,18 +16,19 @@ type mockDaemonMiddleware struct {
 	cfg *config.Config
 }
 
-func (m *mockDaemonMiddleware) ListSessions() []*daemon.Session              { return nil }
-func (m *mockDaemonMiddleware) GetSession(string) *daemon.Session            { return nil }
-func (m *mockDaemonMiddleware) GetConfig() *config.Config                    { return m.cfg }
+func (m *mockDaemonMiddleware) ListSessions() []*daemon.Session   { return nil }
+func (m *mockDaemonMiddleware) GetSession(string) *daemon.Session { return nil }
+func (m *mockDaemonMiddleware) GetConfig() *config.Config         { return m.cfg }
 func (m *mockDaemonMiddleware) CreateSession(_ context.Context, _, _, _ string, _ time.Duration, _ int, _ bool) (string, error) {
 	return "", nil
 }
-func (m *mockDaemonMiddleware) RevokeSession(string) error              { return nil }
-func (m *mockDaemonMiddleware) HasTURN() bool                           { return false }
-func (m *mockDaemonMiddleware) IsConnected() bool                       { return false }
-func (m *mockDaemonMiddleware) GetUptime() time.Duration                { return 0 }
-func (m *mockDaemonMiddleware) GetConfigPath() string                   { return "" }
-func (m *mockDaemonMiddleware) SaveConfig(*config.Config) error         { return nil }
+func (m *mockDaemonMiddleware) RevokeSession(string) error                       { return nil }
+func (m *mockDaemonMiddleware) SetRelayOnly(context.Context, string, bool) error { return nil }
+func (m *mockDaemonMiddleware) HasTURN() bool                                    { return false }
+func (m *mockDaemonMiddleware) IsConnected() bool                                { return false }
+func (m *mockDaemonMiddleware) GetUptime() time.Duration                         { return 0 }
+func (m *mockDaemonMiddleware) GetConfigPath() string                            { return "" }
+func (m *mockDaemonMiddleware) SaveConfig(*config.Config) error                  { return nil }
 
 func newMiddlewareTestServer(cfg *config.Config) *WebServer {
 	return &WebServer{daemon: &mockDaemonMiddleware{cfg: cfg}}

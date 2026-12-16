@@ -22,6 +22,7 @@ type mockDaemonV1 struct {
 	sessions         map[string]*daemon.Session
 	hasTURN          bool
 	createSessionErr error
+	setModeErr       error
 }
 
 func newMockDaemonV1(cfg *config.Config) *mockDaemonV1 {
@@ -86,6 +87,20 @@ func (m *mockDaemonV1) RevokeSession(code string) error {
 		return fmt.Errorf("session %q not found", code)
 	}
 	delete(m.sessions, code)
+	return nil
+}
+
+func (m *mockDaemonV1) SetRelayOnly(_ context.Context, code string, relayOnly bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.setModeErr != nil {
+		return m.setModeErr
+	}
+	session, ok := m.sessions[code]
+	if !ok {
+		return daemon.ErrShareNotFound
+	}
+	session.RelayOnly = relayOnly
 	return nil
 }
 
