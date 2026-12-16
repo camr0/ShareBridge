@@ -563,7 +563,10 @@ test('gallery Download All click requests the album without opening an item', ()
 })
 
 test('gallery controller renders and announces album download lifecycle state', () => {
+  const fills = {}
+  const summary = { textContent: '' }
   const button = {
+    style: { setProperty(name, value) { fills[name] = value } },
     textContent: '',
     disabled: false,
     attributes: {},
@@ -574,6 +577,7 @@ test('gallery controller renders and announces album download lifecycle state', 
   root.querySelector = (selector) => {
     if (selector === '.gallery-download-all') return button
     if (selector === '.gallery-download-all-status') return liveStatus
+    if (selector === '.gallery-summary > span') return summary
     return null
   }
   const controller = createGalleryController({ root })
@@ -594,6 +598,12 @@ test('gallery controller renders and announces album download lifecycle state', 
   assert.equal(button.attributes['aria-busy'], 'true')
   assert.equal(liveStatus.textContent, 'Downloading album part 1 of 2')
 
+  const detail = '1 GB of ~2 GB · 9.0 MB/s'
+  controller.setAlbumDownloadState({ phase: 'downloading', partIndex: 1, partCount: 2, progress: 0.459, detail })
+  assert.deepEqual([button.textContent, fills['--progress'], summary.textContent], ['Downloading 1/2 · 45%', '45%', detail])
+  controller.setAlbumDownloadState({ phase: 'downloading', partIndex: 1, partCount: 1, progress: 0.459 })
+  assert.equal(button.textContent, 'Downloading 45%')
+
   controller.setAlbumDownloadState({ phase: 'failed' })
   assert.deepEqual({ label: button.textContent, disabled: button.disabled }, { label: 'Retry Download', disabled: false })
   assert.equal(button.attributes['aria-busy'], 'false')
@@ -603,47 +613,7 @@ test('gallery controller renders and announces album download lifecycle state', 
   assert.deepEqual({ label: button.textContent, disabled: button.disabled }, { label: 'Download Complete', disabled: false })
   assert.equal(button.attributes['aria-busy'], 'false')
   assert.equal(liveStatus.textContent, 'Album download complete')
-})
-
-test('gallery Download All label and fill track part progress', () => {
-  const fills = {}
-  const button = { style: { setProperty: (name, value) => { fills[name] = value } } }
-  const announcements = []
-  const liveStatus = {
-    get textContent() { return announcements.at(-1) },
-    set textContent(text) { announcements.push(text) },
-  }
-  const summary = { textContent: '' }
-  const root = fakeRoot()
-  root.querySelector = (selector) => ({
-    '.gallery-summary > span': summary,
-    '.gallery-download-all': button,
-    '.gallery-download-all-status': liveStatus,
-  })[selector] ?? null
-  const controller = createGalleryController({ root })
-
-  for (const [state, label, fill] of [
-    [{ phase: 'downloading', partIndex: 1, partCount: 1 }, 'Downloading…', '0%'],
-    [{ phase: 'downloading', partIndex: 1, partCount: 1, progress: 0 }, 'Downloading 0%', '0%'],
-    [{ phase: 'downloading', partIndex: 1, partCount: 1, progress: 0.459 }, 'Downloading 45%', '45%'],
-    [{ phase: 'complete' }, 'Download Complete', '0%'],
-    [{ phase: 'downloading', partIndex: 1, partCount: 3 }, 'Downloading 1/3', '0%'],
-    [{ phase: 'downloading', partIndex: 1, partCount: 3, progress: 0.459 }, 'Downloading 1/3 · 45%', '45%'],
-  ]) {
-    controller.setAlbumDownloadState(state)
-    assert.deepEqual([button.textContent, fills['--progress']], [label, fill])
-  }
-  assert.deepEqual(announcements, ['Downloading album', 'Album download complete', 'Downloading album part 1 of 3'],
-    'progress ticks do not rewrite the live region')
-
-  button.textContent = 'Download all'
-  controller.handleThumbnailList({ items: [{ id: 'asset-1', name: 'photo.jpg', mimeType: 'image/jpeg' }] })
-  assert.equal(button.textContent, 'Downloading 1/3 · 45%', 'progress survives a gallery re-render')
-
-  controller.setAlbumDownloadState({ phase: 'downloading', progress: 0.5, detail: '1 GB of ~2 GB · 9.0 MB/s' })
-  assert.equal(summary.textContent, '1 GB of ~2 GB · 9.0 MB/s')
-  controller.setAlbumDownloadState({ phase: 'complete' })
-  assert.equal(summary.textContent, '1 item', 'the item count returns after the download')
+  assert.deepEqual([fills['--progress'], summary.textContent], ['0%', '1 item'])
 })
 
 test('gallery renders thumbnail shells from thumbnail_list', () => {

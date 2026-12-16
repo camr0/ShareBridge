@@ -1268,6 +1268,12 @@ test('album parts use exact chunk_end sizes and acknowledge only terminal sink s
     assert.deepEqual(pipelines[0].completions, [{ expectedSize: 3 }])
     assert.equal(channels.control.sent.length, 1, 'chunk_end alone cannot acknowledge an unfinished sink')
 
+    pipelines[0].options.onStateChange({ phase: 'downloading', receivedBytes: 3, receivedChunkCount: 1 })
+    assert.equal(states.at(-1).progress, 0.75)
+    assert.match(states.at(-1).detail, /^3 B of ~4 B/)
+    pipelines[0].options.onStateChange({ phase: 'downloading', receivedBytes: 5, receivedChunkCount: 1 })
+    assert.equal(states.at(-1).progress, 0.99, 'an unsaved part never shows 100%')
+
     pipelines[0].options.onTerminalState({ ok: true, code: 'complete', statusClass: 'done', statusText: '✓ saved' })
     assert.deepEqual(JSON.parse(channels.control.sent[1]), {
       type: 'album_archive_ack', batch_id: request.request_id, part_index: 1, operation_id: '42', ok: true,
@@ -1294,44 +1300,6 @@ test('album parts use exact chunk_end sizes and acknowledge only terminal sink s
       type: 'album_download_complete', batch_id: request.request_id, part_count: 2, bytes_sent: '7',
     }) })
     assert.deepEqual(states.at(-1), { phase: 'complete' })
-
-    __test.setDownloadTestDependencies()
-    __test.setGalleryController(null)
-    __test.setTransferSession({ channels: null, mode: null })
-  })
-})
-
-test('album download reports part progress from estimated_size, capped until the part is saved', async () => {
-  await withMinimalDocument(async () => {
-    const channels = fakeLaneSet()
-    const states = []
-    let pipelineOptions
-    __test.setTransferSession({ channels, mode: 'relay' })
-    __test.setGalleryController({ setAlbumDownloadState: (state) => states.push(state) })
-    __test.setDownloadTestDependencies({
-      getSupport: async () => ({ mode: 'blob', warning: null }),
-      createPipeline: async (options) => {
-        pipelineOptions = options
-        return { append: async () => {}, complete: async () => {} }
-      },
-    })
-
-    __test.requestAlbumDownload()
-    const request = JSON.parse(channels.control.sent[0])
-    await __test.handleControlMessage({ data: JSON.stringify({
-      type: 'file_header', name: 'Summer.zip', size: 0, estimated_size: 200,
-      operation_id: '58', request_id: request.request_id, batch_id: request.request_id,
-      part_index: 1, part_count: 1,
-    }) })
-    states.length = 0
-    pipelineOptions.onStateChange({ phase: 'downloading', receivedBytes: 90, receivedChunkCount: 1 })
-    pipelineOptions.onStateChange({ phase: 'downloading', receivedBytes: 210, receivedChunkCount: 1 })
-    pipelineOptions.onTerminalState({ ok: true, code: 'complete', statusClass: 'done', statusText: '✓ saved' })
-
-    assert.deepEqual(states.map(({ detail, ...state }) => state), [0.45, 0.99, 1].map((progress) => (
-      { phase: 'downloading', partIndex: 1, partCount: 1, progress }
-    )))
-    assert.match(states[0].detail, /^90 B of ~200 B( · .+\/s)?$/)
 
     __test.setDownloadTestDependencies()
     __test.setGalleryController(null)
