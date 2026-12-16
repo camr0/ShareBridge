@@ -16,6 +16,7 @@ import (
 
 	"sharebridge/agent/internal/config"
 	"sharebridge/agent/internal/daemon"
+	"sharebridge/agent/internal/immich"
 	"sharebridge/agent/internal/store"
 )
 
@@ -117,17 +118,17 @@ func (ws *WebServer) setShareModeHandler(w http.ResponseWriter, r *http.Request)
 }
 
 func validateShareType(shareType string, cfg *config.Config) error {
-	switch shareType {
-	case "opencloud", "nextcloud":
-		return nil
-	case "immich":
-		if cfg == nil || cfg.ImmichURL == "" || cfg.ImmichAllowedHost == "" || cfg.ImmichAPIKey == "" {
-			return fmt.Errorf("immich is not configured")
-		}
-		return nil
-	default:
+	integration := cfg.Integration(shareType)
+	if integration.Name == "" {
 		return fmt.Errorf("share_type must be 'opencloud', 'nextcloud', or 'immich'")
 	}
+	if !integration.Configured {
+		return fmt.Errorf("%s is not configured", shareType)
+	}
+	if !integration.Enabled {
+		return fmt.Errorf("%s is off", shareType)
+	}
+	return nil
 }
 
 func isValidationError(err error) bool {
@@ -152,6 +153,8 @@ func (ws *WebServer) turnStatusHandler(w http.ResponseWriter, r *http.Request) {
 
 // settingEnvVars names the environment variable that can lock each setting.
 var settingEnvVars = map[string]string{
+	"immich_url":      "IMMICH_URL",
+	"immich_api_key":  "IMMICH_API_KEY",
 	"signaling_url":   "SIGNALING_SERVER",
 	"api_key":         "SHAREBRIDGE_API_KEY",
 	"allowed_host":    "ALLOWED_SHAREBRIDGE_HOST",
@@ -197,6 +200,32 @@ func applySetting(cfg *config.Config, key, value string) error {
 	case "api_key":
 		if cfg.APIKey = strings.TrimSpace(value); cfg.APIKey == "" {
 			return errors.New("Enter an API key.")
+		}
+	case "immich_url":
+		value = strings.TrimSpace(value)
+		if _, err := immich.New(immich.Config{BaseURL: value, AllowedHost: cfg.ImmichAllowedHost}); err != nil {
+			return errors.New("Enter an HTTP or HTTPS URL that matches the allowed Immich host.")
+		}
+		if os.Getenv("IMMICH_API_KEY") != "" && cfg.ImmichAllowedHost == "" && value != cfg.ImmichURL {
+			return errors.New("Set IMMICH_URL or IMMICH_ALLOWED_HOST before using an environment API key.")
+		}
+		cfg.ImmichURL = value
+	case "immich_api_key":
+		if cfg.ImmichAPIKey = strings.TrimSpace(value); cfg.ImmichAPIKey == "" || strings.ContainsAny(cfg.ImmichAPIKey, "\r\n") {
+			return errors.New("Enter an Immich API key.")
+		}
+	case "immich_enabled", "nextcloud_enabled", "opencloud_enabled":
+		enabled, err := parseSwitch(value)
+		if err != nil {
+			return err
+		}
+		switch key {
+		case "immich_enabled":
+			cfg.ImmichEnabled = &enabled
+		case "nextcloud_enabled":
+			cfg.NextcloudEnabled = &enabled
+		case "opencloud_enabled":
+			cfg.OpenCloudEnabled = &enabled
 		}
 	case "allowed_host":
 		cfg.AllowedHost = strings.TrimSpace(value)
@@ -251,6 +280,8 @@ func (ws *WebServer) saveSettingsHandler(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
+	// A registration already in progress can take ten seconds.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(14 * time.Second))
 	if err := ws.daemon.SaveConfig(&cfg); err != nil {
 		http.Error(w, fmt.Sprintf("save config: %v", err), http.StatusInternalServerError)
 		return
@@ -376,4 +407,28 @@ func (ws *WebServer) relayQuotaHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, quota)
+}
+
+func (ws *WebServer) testImmichHandler(w http.ResponseWriter, r *http.Request) {
+	if ws.daemon == nil {
+		http.Error(w, "Agent unavailable.", http.StatusServiceUnavailable)
+		return
+	}
+	cfg := ws.daemon.GetConfig()
+	if !cfg.Integration("immich").Configured {
+		http.Error(w, "Save the Immich URL and API key first.", http.StatusBadRequest)
+		return
+	}
+	client, err := immich.New(immich.Config{BaseURL: cfg.ImmichURL, AllowedHost: cfg.ImmichAllowedHost, APIKey: cfg.ImmichAPIKey})
+	if err != nil {
+		http.Error(w, "Check the Immich URL and allowed host.", http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	if _, err := client.PollShares(ctx); err != nil {
+		http.Error(w, "Could not read shared links. Check the URL and API key.", http.StatusBadGateway)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

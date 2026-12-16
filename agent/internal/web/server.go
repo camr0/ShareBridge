@@ -34,6 +34,7 @@ type daemonProvider interface {
 	SetRelayOnly(ctx context.Context, code string, relayOnly bool) error
 	HasTURN() bool
 	IsConnected() bool
+	IntegrationStatus(string) string
 	GetUptime() time.Duration
 	GetConfigPath() string
 	SaveConfig(cfg *config.Config) error
@@ -139,6 +140,8 @@ func (ws *WebServer) registerRoutes(mux *http.ServeMux) {
 	mux.Handle("PUT /api/shares/{code}/mode", http.NewCrossOriginProtection().Handler(ws.csrfMiddleware(ws.setShareModeHandler)))
 	mux.HandleFunc("GET /api/status", ws.statusHandler)
 	mux.HandleFunc("GET /api/turn-status", ws.turnStatusHandler)
+	mux.Handle("POST /api/settings/immich/test", http.NewCrossOriginProtection().Handler(ws.csrfMiddleware(ws.testImmichHandler)))
+	mux.HandleFunc("GET /api/settings/integrations", ws.integrationStatusHandler)
 	mux.Handle("PUT /api/settings", http.NewCrossOriginProtection().Handler(ws.csrfMiddleware(ws.saveSettingsHandler)))
 	mux.HandleFunc("GET /api/relay-quota", ws.relayQuotaHandler)
 	mux.HandleFunc("GET /api/quota-inline", ws.quotaInlineHandler)
@@ -191,18 +194,27 @@ func (ws *WebServer) corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		cfg := ws.daemon.GetConfig()
-		if cfg.AllowedHost == "" {
-			writeV1Error(w, http.StatusServiceUnavailable, "AllowedHost not configured", "MISCONFIGURED")
-			return
-		}
 		origin := r.Header.Get("Origin")
-		allowedOrigin := "https://" + cfg.AllowedHost
-		for _, host := range []string{cfg.AllowedHost, cfg.NCAllowedHost} {
-			if host != "" && origin == "https://"+host {
-				allowedOrigin = origin
-				break
+		allowedOrigin := ""
+		for _, id := range []string{"opencloud", "nextcloud"} {
+			integration := cfg.Integration(id)
+			if !integration.Enabled {
+				continue
+			}
+			candidate := "https://" + integration.Host
+			if allowedOrigin == "" || origin == candidate {
+				allowedOrigin = candidate
 			}
 		}
+		if allowedOrigin == "" {
+			writeV1Error(w, http.StatusServiceUnavailable, "No extension is enabled", "MISCONFIGURED")
+			return
+		}
+		if origin != "" && allowedOrigin != origin {
+			writeV1Error(w, http.StatusForbidden, "Origin is not allowed", "FORBIDDEN")
+			return
+		}
+		w.Header().Add("Vary", "Origin")
 		w.Header().Set("Access-Control-Allow-Origin", allowedOrigin)
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-API-Key")

@@ -3,6 +3,7 @@ package web
 import (
 	"fmt"
 	"net/http"
+	"os"
 	"runtime"
 	"strings"
 	"time"
@@ -23,7 +24,9 @@ type pageData struct {
 	ConfigPath    string
 	Config        config.Config
 
-	ServerURL, APIKey, OpenCloudHost, NextcloudHost textSetting
+	ImmichHostEnv, ImmichIntervalEnv, AgentKeyEnv bool
+	ServerURL, APIKey                             textSetting
+	Integrations                                  []integrationRow
 }
 
 // textSetting is a typed-in setting with its own Save button.
@@ -84,12 +87,17 @@ func (ws *WebServer) settingsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		configPath = ws.daemon.GetConfigPath()
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	ws.renderPage(w, "settings.html", pageData{
 		Title:      "Settings",
 		ActivePage: "settings",
 		Config:     cfg,
 		GoVersion:  runtime.Version(),
 		ConfigPath: configPath,
+
+		AgentKeyEnv:       os.Getenv("SHAREBRIDGE_AGENT_API_KEY") != "",
+		ImmichHostEnv:     os.Getenv("IMMICH_ALLOWED_HOST") != "",
+		ImmichIntervalEnv: os.Getenv("IMMICH_POLL_INTERVAL") != "",
 
 		ServerURL: textSetting{
 			Key: "signaling_url", Label: "Server URL", Value: cfg.SignalingURL, NeedsRestart: true,
@@ -100,16 +108,7 @@ func (ws *WebServer) settingsHandler(w http.ResponseWriter, r *http.Request) {
 			Placeholder: "ocs_...",
 			Help:        "Create a key on the Account page of your ShareBridge signaling server. It is shown only once.",
 		},
-		OpenCloudHost: textSetting{
-			Key: "allowed_host", Label: "OpenCloud allowed host", Value: cfg.AllowedHost,
-			Placeholder: "opencloud.example.com",
-			Help:        "Hostname of your OpenCloud instance. Also required to create OpenCloud shares from the dashboard.",
-		},
-		NextcloudHost: textSetting{
-			Key: "nc_allowed_host", Label: "Nextcloud allowed host", Value: cfg.NCAllowedHost,
-			Placeholder: "nextcloud.example.com",
-			Help:        "Hostname of your Nextcloud instance. Also required to create Nextcloud shares from the dashboard.",
-		},
+		Integrations: ws.integrationRows(&cfg),
 	})
 }
 
@@ -145,4 +144,57 @@ func derivePublicURL(signalingURL, code, shareType string) string {
 		prefix = "/i/"
 	}
 	return base + prefix + code
+}
+
+type integrationRow struct {
+	config.Integration
+	Status string
+	Fields []textSetting `json:"-"`
+}
+
+func (ws *WebServer) integrationRows(cfg *config.Config) []integrationRow {
+	counts := make(map[string]int)
+	if ws.daemon != nil {
+		for _, session := range ws.daemon.ListSessions() {
+			counts[session.ShareType]++
+		}
+	}
+	rows := []integrationRow{
+		{Integration: cfg.Integration("immich"), Fields: []textSetting{
+			{Key: "immich_url", Label: "Server URL", Value: cfg.ImmichURL, Placeholder: "https://photos.example.com"},
+			{Key: "immich_api_key", Label: "API key", Value: cfg.ImmichAPIKey, Placeholder: "Immich API key"},
+		}},
+		{Integration: cfg.Integration("nextcloud"), Fields: []textSetting{{Key: "nc_allowed_host", Label: "Allowed host", Value: cfg.NCAllowedHost, Placeholder: "nextcloud.example.com"}}},
+		{Integration: cfg.Integration("opencloud"), Fields: []textSetting{{Key: "allowed_host", Label: "Allowed host", Value: cfg.AllowedHost, Placeholder: "opencloud.example.com"}}},
+	}
+	for index := range rows {
+		row := &rows[index]
+		switch {
+		case !row.Configured:
+			row.Status = "Not set up"
+		case !row.Enabled:
+			row.Status = "Off"
+		default:
+			row.Status = ws.daemon.IntegrationStatus(row.ID)
+			if row.Status == "" {
+				row.Status = "Connecting…"
+			}
+			if row.Status != "Connected" && row.Status != "On" {
+				continue
+			}
+			row.Status += fmt.Sprintf(", %d share", counts[row.ID])
+			if counts[row.ID] != 1 {
+				row.Status += "s"
+			}
+		}
+	}
+	return rows
+}
+
+func (ws *WebServer) integrationStatusHandler(w http.ResponseWriter, r *http.Request) {
+	if ws.daemon == nil {
+		http.Error(w, "Agent unavailable.", http.StatusServiceUnavailable)
+		return
+	}
+	writeJSON(w, http.StatusOK, ws.integrationRows(ws.daemon.GetConfig()))
 }

@@ -162,3 +162,5 @@ func TestV1Chain_CORSHeadersPresentOn401(t *testing.T) {
 		t.Errorf("CORS origin missing on 401 response: got %q", origin)
 	}
 }
+
+func (m *mockDaemonMiddleware) IntegrationStatus(string) string { return "Connected" }

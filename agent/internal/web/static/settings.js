@@ -49,6 +49,50 @@
     if (event.key === 'Escape') cancel();
   });
 
+  let refreshID = 0;
+  const refreshIntegrations = async () => {
+    const id = ++refreshID;
+    try {
+      const response = await fetch('/api/settings/integrations', { cache: 'no-store' });
+      const rows = await response.json();
+      if (id !== refreshID) return;
+      for (const row of rows) {
+        document.getElementById(row.ID + '-state').textContent = row.Status;
+        document.querySelector('#' + row.ID + ' [role=switch]').sync(row);
+      }
+    } catch {
+      // A later refresh will pick up a missed poll.
+    }
+  };
+  setInterval(() => { if (!document.hidden) refreshIntegrations(); }, 5000);
+
+  const test = document.getElementById('test-immich');
+  const testBox = test.parentElement;
+  test.addEventListener('click', async () => {
+    if (document.querySelector('#immich .setting-actions:not([hidden])')) {
+      say(testBox, 'Save your changes before testing.', 'error');
+      return;
+    }
+    const fields = document.querySelectorAll('#immich .setting input');
+    fields.forEach(field => { field.disabled = true; });
+    test.disabled = true;
+    say(testBox, 'Testing…');
+    try {
+      const response = await fetch('/api/settings/immich/test', {
+        method: 'POST',
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        signal: AbortSignal.timeout(10000),
+      });
+      if (response.ok) say(testBox, 'Connection successful');
+      else say(testBox, await response.text(), 'error');
+    } catch {
+      say(testBox, 'The agent did not respond.', 'error');
+    }
+    fields.forEach(field => { field.disabled = false; });
+    test.disabled = false;
+  });
+  document.getElementById('immich').addEventListener('input', () => say(testBox, ''));
+
   const bind = form => {
     const control = form.querySelector('[name]');
     const actions = form.querySelector('.setting-actions');
@@ -56,6 +100,15 @@
     const read = () => isSwitch ? String(control.checked) : control.value.trim();
     const write = value => { if (isSwitch) control.checked = value === 'true'; else control.value = value; };
     let saved = read(), wanted = saved, busy = false;
+
+    if (isSwitch && form.closest('.integration')) {
+      control.sync = row => {
+        if (busy || dialog.open) return;
+        control.disabled = !row.Configured;
+        saved = wanted = String(row.Enabled);
+        write(saved);
+      };
+    }
 
     const showActions = () => {
       if (!actions) return;
@@ -82,6 +135,7 @@
         }
       }
       busy = false;
+      if (form.closest('.integration')) refreshIntegrations();
       if (failure && !control.matches(TYPED)) write(saved);
       say(form, failure || form.dataset.saved || 'Saved', failure && 'error');
       showActions();

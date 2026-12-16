@@ -190,6 +190,7 @@ func TestV1ListShares_ReturnsEmptyArray(t *testing.T) {
 
 func TestV1CreateShare_CreatesSession(t *testing.T) {
 	cfg := &config.Config{
+		AllowedHost:         "oc.example.com",
 		AgentAPIKey:         "key",
 		SignalingURL:        "wss://share.example.com",
 		DefaultExpiry:       24,
@@ -220,6 +221,7 @@ func TestV1CreateShare_CreatesSession(t *testing.T) {
 
 func TestV1CreateShare_AcceptsNextcloudShareType(t *testing.T) {
 	cfg := &config.Config{
+		NCAllowedHost:       "nc.example.com",
 		AgentAPIKey:         "key",
 		SignalingURL:        "wss://share.example.com",
 		DefaultExpiry:       24,
@@ -387,6 +389,7 @@ func TestV1CreateShare_RejectsInvalidShareType(t *testing.T) {
 
 func TestV1CreateShare_UsesDefaultExpiryWhenZero(t *testing.T) {
 	cfg := &config.Config{
+		AllowedHost:   "oc.example.com",
 		AgentAPIKey:   "key",
 		SignalingURL:  "wss://share.example.com",
 		DefaultExpiry: 72, // 72 hours default
@@ -476,3 +479,5 @@ func TestV1Settings_ReturnsDefaults(t *testing.T) {
 		t.Errorf("DefaultRelayOnly should be true")
 	}
 }
+
+func (m *mockDaemonV1) IntegrationStatus(string) string { return "Connected" }
