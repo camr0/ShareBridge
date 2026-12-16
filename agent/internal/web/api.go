@@ -166,6 +166,14 @@ func settingLockedBy(key string) string {
 	return ""
 }
 
+func parseWithin(value string, maxVal int) (int, error) {
+	n, err := strconv.Atoi(value)
+	if err != nil || n < 1 || n > maxVal {
+		return 0, fmt.Errorf("Enter a whole number from 1 to %d.", maxVal)
+	}
+	return n, nil
+}
+
 func parseSwitch(value string) (bool, error) {
 	if value != "true" && value != "false" {
 		return false, errors.New("Use true or false.")
@@ -196,6 +204,10 @@ func applySetting(cfg *config.Config, key, value string) error {
 		cfg.NCAllowedHost = strings.TrimSpace(value)
 	case "default_relay_only":
 		cfg.DefaultRelayOnly, err = parseSwitch(value)
+	case "history_entries":
+		cfg.HistoryEntries, err = parseWithin(value, 10000)
+	case "history_days":
+		cfg.HistoryDays, err = parseWithin(value, 365)
 	case "require_account":
 		cfg.RequireAccount, err = parseSwitch(value)
 	case "share_password":

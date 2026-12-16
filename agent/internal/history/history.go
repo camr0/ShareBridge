@@ -14,10 +14,12 @@ import (
 	"time"
 )
 
-const (
-	limit     = 1000
-	retention = 30 * 24 * time.Hour
-)
+// Limits bound how many entries are kept and for how long.
+type Limits struct{ Entries, Days int }
+
+var DefaultLimits = Limits{Entries: 1000, Days: 30}
+
+func (l Limits) cutoff() time.Time { return time.Now().Add(-time.Duration(l.Days) * 24 * time.Hour) }
 
 type Entry struct {
 	Kind      string    `json:"kind"`
@@ -37,12 +39,13 @@ type Entry struct {
 type Store struct {
 	mu      sync.Mutex
 	path    string
+	limits  Limits
 	entries []Entry
 	dirty   bool
 }
 
-func Open(path string) *Store {
-	s := &Store{path: path}
+func Open(path string, limits Limits) *Store {
+	s := &Store{path: path, limits: limits}
 	if path == "" {
 		return s
 	}
@@ -109,17 +112,26 @@ func (s *Store) add(e Entry) {
 		i--
 	}
 	s.entries = slices.Insert(s.entries, i, e)
-	if len(s.entries) > limit {
+	if len(s.entries) > s.limits.Entries {
 		s.entries = slices.Delete(s.entries, 0, 1)
 		s.dirty = true
 	}
 }
 
 func (s *Store) trim() {
-	cutoff := time.Now().Add(-retention)
+	cutoff := s.limits.cutoff()
 	n := len(s.entries)
 	s.entries = slices.DeleteFunc(s.entries, func(e Entry) bool { return e.End.Before(cutoff) })
+	s.entries = slices.Delete(s.entries, 0, max(0, len(s.entries)-s.limits.Entries))
 	s.dirty = s.dirty || n != len(s.entries)
+}
+
+// SetLimits applies new limits and deletes entries outside them.
+func (s *Store) SetLimits(limits Limits) {
+	s.mu.Lock()
+	s.limits = limits
+	s.mu.Unlock()
+	s.Prune()
 }
 
 func (s *Store) Prune() {
@@ -196,7 +208,7 @@ func (s *Store) Clear() error {
 func (s *Store) Recent(code, kind string, count int) []Entry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cutoff := time.Now().Add(-retention)
+	cutoff := s.limits.cutoff()
 	var out []Entry
 	for _, e := range slices.Backward(s.entries) {
 		if e.End.Before(cutoff) || code != "" && code != e.ShareCode || kind != "" && kind != e.Kind {

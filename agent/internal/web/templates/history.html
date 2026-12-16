@@ -10,7 +10,7 @@
                 hx-on::response-error="document.getElementById('clear-error').textContent = event.detail.xhr.responseText">Clear history</button>
             {{end}}
         </div>
-        <small>The agent keeps the latest 1,000 entries for up to 30 days. Sent means the agent finished sending the data.</small>
+        <small>The agent keeps the latest {{.HistoryLimits}}. <a href="/settings#history-entries">Change limits</a>. Sent means the agent finished sending the data.</small>
         {{if .Unprotected}}<div class="mode-option-warning amber">This dashboard has no password. Anyone who can reach it can see file names and recipient emails.</div>{{end}}
         <div id="clear-error" role="alert"></div>
     </header>

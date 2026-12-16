@@ -57,6 +57,8 @@ func TestSettingsUpdateOnlySubmittedFields(t *testing.T) {
 		{"allowed_host", "new.example", func(c *config.Config) { c.AllowedHost = "new.example" }},
 		{"nc_allowed_host", "", func(c *config.Config) { c.NCAllowedHost = "" }},
 		{"default_relay_only", "false", func(c *config.Config) { c.DefaultRelayOnly = false }},
+		{"history_entries", "5000", func(c *config.Config) { c.HistoryEntries = 5000 }},
+		{"history_days", "90", func(c *config.Config) { c.HistoryDays = 90 }},
 		{"require_account", "false", func(c *config.Config) { c.RequireAccount = false }},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
@@ -79,6 +81,10 @@ func TestSettingsRejectInvalidInput(t *testing.T) {
 		{"signaling_url": {"https://example.org"}},
 		{"signaling_url": {"wss://:443"}},
 		{"api_key": {" "}},
+		{"history_entries": {"0"}},
+		{"history_entries": {"10001"}},
+		{"history_days": {"0"}},
+		{"history_days": {"366"}},
 		{"require_account": {""}},
 		{"share_password": {""}},
 		{"share_password": {"long enough"}, "clear_share_password": {"true"}},

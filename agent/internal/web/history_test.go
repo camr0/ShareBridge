@@ -11,8 +11,10 @@ import (
 	"sharebridge/agent/internal/history"
 )
 
-func (m *mockDaemonV1) History() *history.Store         { return history.Open("") }
-func (m *mockDaemonMiddleware) History() *history.Store { return history.Open("") }
+func (m *mockDaemonV1) History() *history.Store { return history.Open("", history.DefaultLimits) }
+func (m *mockDaemonMiddleware) History() *history.Store {
+	return history.Open("", history.DefaultLimits)
+}
 
 type activityDaemon struct {
 	*mockDaemonV1
@@ -22,7 +24,7 @@ type activityDaemon struct {
 func (d *activityDaemon) History() *history.Store { return d.events }
 
 func TestActivityPages(t *testing.T) {
-	d := &activityDaemon{newMockDaemonV1(&config.Config{}), history.Open("")}
+	d := &activityDaemon{newMockDaemonV1(&config.Config{HistoryEntries: 5000, HistoryDays: 90}), history.Open("", history.DefaultLimits)}
 	d.addSession("code", "https://example.test/path", "id")
 	e := history.Entry{End: time.Now(), Kind: "download", Result: "sent", ShareCode: "code", ShareName: "<share>", Recipient: "<recipient>", ItemName: "<file>"}
 	d.events.Record(e)
@@ -43,6 +45,7 @@ func TestActivityPages(t *testing.T) {
 		if path == "/history" {
 			require.Contains(t, html, "Other share")
 			require.Contains(t, html, "no password")
+			require.Contains(t, html, "5,000 entries for up to 90 days")
 			require.Contains(t, html, "hx-confirm")
 		} else {
 			require.NotContains(t, html, "Other share")
@@ -51,7 +54,7 @@ func TestActivityPages(t *testing.T) {
 }
 
 func TestClearHistoryProtection(t *testing.T) {
-	d := &activityDaemon{newMockDaemonV1(&config.Config{}), history.Open("")}
+	d := &activityDaemon{newMockDaemonV1(&config.Config{}), history.Open("", history.DefaultLimits)}
 	d.events.Record(history.Entry{Kind: "view", End: time.Now()})
 	ws, err := NewWebServer(d, "", 0, "")
 	require.NoError(t, err)

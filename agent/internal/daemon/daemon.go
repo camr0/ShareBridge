@@ -288,7 +288,7 @@ func New(cfgMgr ConfigManagerInterface, st StoreInterface) (*Daemon, error) {
 		return nil, err
 	}
 	if dir, ok := st.(interface{ DataDir() string }); ok {
-		d.history = history.Open(filepath.Join(dir.DataDir(), "history.jsonl"))
+		d.history = history.Open(filepath.Join(dir.DataDir(), "history.jsonl"), historyLimits(cfg))
 		d.meter = traffic.Open(filepath.Join(dir.DataDir(), "usage.json"))
 	}
 	return d, nil
@@ -305,7 +305,7 @@ func NewWithSignaling(cfgMgr ConfigManagerInterface, st StoreInterface, sig Sign
 		shareLock: make(chan struct{}, 1),
 		nonces:    make(map[string]nonceEntry),
 		meter:     traffic.Open(""),
-		history:   history.Open(""),
+		history:   history.Open("", history.DefaultLimits),
 		startTime: time.Now(),
 	}, nil
 }
@@ -1521,6 +1521,7 @@ func (d *Daemon) SaveConfig(cfg *config.Config) error {
 		}
 	}
 	d.config = cfg
+	d.history.SetLimits(historyLimits(cfg))
 	return nil
 }
 

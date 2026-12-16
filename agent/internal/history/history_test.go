@@ -12,7 +12,7 @@ import (
 
 func TestRecoveryAndClear(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "history.jsonl")
-	s := Open(path)
+	s := Open(path, DefaultLimits)
 	e := Entry{Kind: "view", ShareCode: "a", End: time.Now().UTC()}
 	s.Record(e)
 	appendLine := func(line string) {
@@ -26,34 +26,48 @@ func TestRecoveryAndClear(t *testing.T) {
 	other := Entry{Kind: "download", ShareCode: "b", End: e.End.Add(time.Second)}
 	s.Record(other)
 	appendLine("{")
-	s = Open(path)
+	s = Open(path, DefaultLimits)
 	s.Record(other)
-	s = Open(path)
+	s = Open(path, DefaultLimits)
 	require.Equal(t, []Entry{other, other, e}, s.Recent("", "", 0))
 	require.Equal(t, []Entry{e}, s.Recent("a", "", 1))
 	info, err := os.Stat(path)
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0600), info.Mode().Perm())
 	require.NoError(t, s.Clear())
-	require.Empty(t, Open(path).Recent("", "", 0))
+	require.Empty(t, Open(path, DefaultLimits).Recent("", "", 0))
 }
 
-func TestRetention(t *testing.T) {
-	s := Open(filepath.Join(t.TempDir(), "history.jsonl"))
-	for i := range limit + 1 {
-		s.Record(Entry{Kind: "download", End: time.Now(), Bytes: int64(i)})
+func TestLimits(t *testing.T) {
+	s := Open(filepath.Join(t.TempDir(), "history.jsonl"), Limits{Entries: 4, Days: 30})
+	now := time.Now()
+	for i, daysAgo := range []int{40, 20, 3, 2, 1, 0} {
+		s.Record(Entry{Kind: "download", End: now.AddDate(0, 0, -daysAgo), Bytes: int64(i)})
 	}
-	s.Record(Entry{Kind: "view", End: time.Now().Add(-retention)})
-	got := Open(s.path).Recent("", "", 0)
-	require.Len(t, got, limit)
-	require.EqualValues(t, limit, got[0].Bytes)
-	require.EqualValues(t, 1, got[limit-1].Bytes)
+	check := func(limits Limits, want ...int64) {
+		t.Helper()
+		for _, store := range []*Store{s, Open(s.path, limits)} {
+			var got []int64
+			for _, e := range store.Recent("", "", 0) {
+				got = append(got, e.Bytes)
+			}
+			require.Equal(t, want, got)
+		}
+	}
+	check(s.limits, 5, 4, 3, 2)
+	for _, tc := range []struct {
+		limits Limits
+		want   []int64
+	}{{Limits{3, 30}, []int64{5, 4, 3}}, {Limits{3, 1}, []int64{5}}, {Limits{100, 365}, []int64{5}}} {
+		s.SetLimits(tc.limits)
+		check(Limits{100, 365}, tc.want...)
+	}
 }
 
 func TestRetryAfterWriteFailure(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "missing")
 	path := filepath.Join(dir, "history.jsonl")
-	s := Open(path)
+	s := Open(path, DefaultLimits)
 	now := time.Now().UTC()
 	latest := Entry{Kind: "view", End: now}
 	earlier := Entry{Kind: "view", End: now.Add(-time.Second)}
@@ -61,5 +75,5 @@ func TestRetryAfterWriteFailure(t *testing.T) {
 	require.Equal(t, []Entry{latest}, s.Recent("", "", 0))
 	require.NoError(t, os.Mkdir(dir, 0700))
 	s.Record(earlier)
-	require.Equal(t, []Entry{latest, earlier}, Open(path).Recent("", "", 0))
+	require.Equal(t, []Entry{latest, earlier}, Open(path, DefaultLimits).Recent("", "", 0))
 }

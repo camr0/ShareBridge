@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"sharebridge/agent/internal/config"
 	"sharebridge/agent/internal/history"
 	"sharebridge/agent/internal/store"
 	"sharebridge/agent/internal/traffic"
@@ -97,3 +98,7 @@ func (d *Daemon) openShare(s *Session, connID string, route traffic.Route) func(
 }
 
 func (d *Daemon) History() *history.Store { return d.history }
+
+func historyLimits(cfg *config.Config) history.Limits {
+	return history.Limits{Entries: cfg.HistoryEntries, Days: cfg.HistoryDays}
+}

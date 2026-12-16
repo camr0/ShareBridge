@@ -12,15 +12,16 @@ import (
 )
 
 type pageData struct {
-	Activity    []activityRow
-	Unprotected bool
-	Title       string
-	ActivePage  string
-	Version     string
-	Uptime      string
-	GoVersion   string
-	ConfigPath  string
-	Config      config.Config
+	Activity      []activityRow
+	Unprotected   bool
+	HistoryLimits string
+	Title         string
+	ActivePage    string
+	Version       string
+	Uptime        string
+	GoVersion     string
+	ConfigPath    string
+	Config        config.Config
 
 	ServerURL, APIKey, OpenCloudHost, NextcloudHost textSetting
 }

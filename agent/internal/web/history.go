@@ -1,9 +1,12 @@
 package web
 
 import (
+	"fmt"
 	"log"
 	"net/http"
+	"strconv"
 
+	"sharebridge/agent/internal/config"
 	"sharebridge/agent/internal/history"
 )
 
@@ -35,9 +38,21 @@ func (ws *WebServer) activity(code, kind string, limit int) []activityRow {
 	return rows
 }
 
+func formatHistoryLimits(cfg *config.Config) string {
+	entries := strconv.Itoa(cfg.HistoryEntries)
+	if n := len(entries) - 3; n > 0 {
+		entries = entries[:n] + "," + entries[n:]
+	}
+	return fmt.Sprintf("%s entries for up to %d days", entries, cfg.HistoryDays)
+}
+
 func (ws *WebServer) historyHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	ws.renderPage(w, "history.html", pageData{Title: "History", ActivePage: "history", Unprotected: ws.password == "", Activity: ws.activity("", "", 0)})
+	limits := ""
+	if ws.daemon != nil {
+		limits = formatHistoryLimits(ws.daemon.GetConfig())
+	}
+	ws.renderPage(w, "history.html", pageData{HistoryLimits: limits, Title: "History", ActivePage: "history", Unprotected: ws.password == "", Activity: ws.activity("", "", 0)})
 }
 
 func (ws *WebServer) recentDownloadsHandler(w http.ResponseWriter, r *http.Request) {

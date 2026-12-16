@@ -101,6 +101,42 @@
 
 <article>
     <header>
+        <h2><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M12 6.5V12l3.5 2"/></svg>History</h2>
+        <p>Views and downloads past either limit are deleted.</p>
+    </header>
+    <div class="settings-grid">
+        <form class="setting" method="post" autocomplete="off" novalidate data-setting>
+            <div class="setting-head"><label for="history-entries">Entries to keep</label> <small role="status"></small></div>
+            <select id="history-entries" name="history_entries" data-confirm-lower
+                data-confirm="Keep fewer entries?"
+                data-confirm-text="Older entries over the new limit are deleted now and cannot be restored."
+                data-confirm-action="Keep fewer">
+                {{if not (eq .Config.HistoryEntries 100 500 1000 5000 10000)}}<option value="{{.Config.HistoryEntries}}" selected>{{.Config.HistoryEntries}}</option>{{end}}
+                <option value="100" {{if eq .Config.HistoryEntries 100}}selected{{end}}>100</option>
+                <option value="500" {{if eq .Config.HistoryEntries 500}}selected{{end}}>500</option>
+                <option value="1000" {{if eq .Config.HistoryEntries 1000}}selected{{end}}>1,000</option>
+                <option value="5000" {{if eq .Config.HistoryEntries 5000}}selected{{end}}>5,000</option>
+                <option value="10000" {{if eq .Config.HistoryEntries 10000}}selected{{end}}>10,000</option>
+            </select>
+        </form>
+        <form class="setting" method="post" autocomplete="off" novalidate data-setting>
+            <div class="setting-head"><label for="history-days">Keep entries for</label> <small role="status"></small></div>
+            <select id="history-days" name="history_days" data-confirm-lower
+                data-confirm="Keep history for less time?"
+                data-confirm-text="Entries older than the new limit are deleted now and cannot be restored."
+                data-confirm-action="Keep for less time">
+                {{if not (eq .Config.HistoryDays 7 30 90 365)}}<option value="{{.Config.HistoryDays}}" selected>{{.Config.HistoryDays}} days</option>{{end}}
+                <option value="7" {{if eq .Config.HistoryDays 7}}selected{{end}}>7 days</option>
+                <option value="30" {{if eq .Config.HistoryDays 30}}selected{{end}}>30 days</option>
+                <option value="90" {{if eq .Config.HistoryDays 90}}selected{{end}}>90 days</option>
+                <option value="365" {{if eq .Config.HistoryDays 365}}selected{{end}}>1 year</option>
+            </select>
+        </form>
+    </div>
+</article>
+
+<article>
+    <header>
         <h2><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><rect x="2.5" y="3" height="7" width="19" rx="2"/><rect x="2.5" y="14" height="7" width="19" rx="2"/><path d="M6 6.5h.6M6 17.5h.6"/></svg>Connection</h2>
     </header>
     <div class="settings-grid">

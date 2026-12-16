@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"sharebridge/agent/internal/history"
 	"sharebridge/agent/internal/immich"
 	"sharebridge/agent/internal/traffic"
 	"sharebridge/agent/internal/transfer"
@@ -50,4 +51,15 @@ func TestPasswordRecipient(t *testing.T) {
 		d.handlePasswordSubmit("conn", "album", "password", "", "a@example.test")
 		require.Equal(t, tc.want, d.visitors.lookup("album", "conn").email)
 	}
+}
+
+func TestSavedHistoryLimitsApplyImmediately(t *testing.T) {
+	d, _ := newTestDaemon(t)
+	for range 3 {
+		d.history.Record(history.Entry{Kind: "view", End: time.Now()})
+	}
+	cfg := *d.GetConfig()
+	cfg.HistoryEntries, cfg.HistoryDays = 1, 7
+	require.NoError(t, d.SaveConfig(&cfg))
+	require.Len(t, d.History().Recent("", "", 0), 1)
 }

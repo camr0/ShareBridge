@@ -10,7 +10,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ### Added
 
 - Recent downloads on the agent dashboard, with view counts and recent activity in each share's Details dialog.
-- Local history of views and downloads, including the recipient's email when Verified accounts is on. Clear history removes the entries without resetting share counters.
+- Local history of views and downloads, including the recipient's email when Verified accounts is on. Clear history removes the entries without resetting share counters. Settings control how many entries are kept and for how long.
 - Verified accounts: an agent setting that requires recipients to sign in with a verified Google, GitHub, or ShareBridge account before any share opens.
 - Share pages show which account you are signed in with, with links to account settings and sign out.
 - The album "Download all" button fills as the download progresses and shows the amount received, the estimated total size and the speed.

@@ -16,7 +16,7 @@ The signaling server checks the account and tells the agent whether it passed an
 
 Recipients see a notice that the sender will see their email, on the sign-in page and again when the share opens. The server sends no email address for shares opened while the setting is off.
 
-When Verified accounts is on, the sender's agent stores the recipient's email with views and downloads in local history. It keeps the latest 1,000 entries for up to 30 days. Choose **History** → **Clear history** to remove them without resetting share counters. Set a dashboard password to protect file names and email addresses.
+When Verified accounts is on, the sender's agent stores the recipient's email with views and downloads in local history. It keeps the latest 1,000 entries for up to 30 days unless you change the limits under **Settings** → **History**. Choose **History** → **Clear history** to remove them without resetting share counters. Set a dashboard password to protect file names and email addresses.
 
 Deploy the signaling server before turning the setting on. With an older server, every connection is refused. ShareBridge email accounts need working SMTP on the server to become verified.
 
