@@ -773,7 +773,7 @@ func TestBrowserWS_ImmichPasswordSubmitReturnsRelayPolicyAfterAuthOK(t *testing.
 	token := createRecipientToken(t, testApp, "recipient@example.com", true)
 	writeOwnershipMessage(t, ctx, browserConn, map[string]any{"type": "account", "token": token})
 	require.Equal(t, "account_ok", readOwnershipMessage(t, ctx, browserConn)["type"])
-	require.NoError(t, browserConn.Write(ctx, websocket.MessageText, []byte(`{"type":"password_submit","code":"IMMICHAUTH2","password":"secret","agent_proof":"proof"}`)))
+	require.NoError(t, browserConn.Write(ctx, websocket.MessageText, []byte(`{"type":"password_submit","code":"IMMICHAUTH2","password":"secret","agent_proof":"proof","account_email":"forged@example.com"}`)))
 	_, rawSubmit, err := agentConn.Read(context.Background())
 	require.NoError(t, err)
 	require.Contains(t, string(rawSubmit), `"type":"password_submit"`)
@@ -781,6 +781,7 @@ func TestBrowserWS_ImmichPasswordSubmitReturnsRelayPolicyAfterAuthOK(t *testing.
 	require.Contains(t, string(rawSubmit), `"password":"secret"`)
 	require.Equal(t, "proof", extractJSONField(t, rawSubmit, "agent_proof"))
 	require.Contains(t, string(rawSubmit), `"account_verified":true`)
+	require.Equal(t, "recipient@example.com", extractJSONField(t, rawSubmit, "account_email"))
 
 	connID := extractJSONField(t, rawSubmit, "conn_id")
 	require.NotEmpty(t, connID)

@@ -113,7 +113,8 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 			}
 		}
 
-		accountVerified := false
+		// Empty means not verified, so a failed check clears the email too.
+		accountEmail := ""
 		for {
 			_, data, err := browserConn.Read(ctx)
 			if err != nil {
@@ -138,7 +139,7 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 			}
 			if msg.Type == "account" {
 				var reply map[string]string
-				accountVerified, reply = checkAccount(app, msg.Token)
+				accountEmail, reply = checkAccount(app, msg.Token)
 				sessionHub.SendDirect(ctx, browserConn, reply)
 				continue
 			}
@@ -163,9 +164,9 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 					sessionHub.SendDirect(ctx, browserConn, map[string]string{"type": "auth_fail", "message": "session code mismatch"})
 					continue
 				}
-				sessionHub.SendToAgent(ctx, apiKeyID, map[string]any{"type": "password_submit", "conn_id": connID, "code": sessionCode, "password": msg.Password, "agent_proof": msg.AgentProof, "account_verified": accountVerified})
+				sessionHub.SendToAgent(ctx, apiKeyID, map[string]any{"type": "password_submit", "conn_id": connID, "code": sessionCode, "password": msg.Password, "agent_proof": msg.AgentProof, "account_verified": accountEmail != "", "account_email": accountEmail})
 			case "join":
-				sessionHub.SendToAgent(ctx, apiKeyID, map[string]any{"type": "join", "conn_id": connID, "code": sessionCode, "hmac": msg.HMAC, "agent_proof": msg.AgentProof, "account_verified": accountVerified})
+				sessionHub.SendToAgent(ctx, apiKeyID, map[string]any{"type": "join", "conn_id": connID, "code": sessionCode, "hmac": msg.HMAC, "agent_proof": msg.AgentProof, "account_verified": accountEmail != "", "account_email": accountEmail})
 			case "answer":
 				sessionHub.ForwardToAgent(ctx, sessionCode, map[string]any{"type": "answer", "session_id": sessionCode, "peer_id": connID, "sdp": msg.SDP})
 			case "ice_candidate":
@@ -175,17 +176,17 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 	}
 }
 
-// checkAccount reports whether token belongs to a user with a verified email,
-// plus the reply for the browser.
-func checkAccount(app core.App, token string) (bool, map[string]string) {
+// checkAccount returns the verified email that token belongs to, or "" if there
+// is none, plus the reply for the browser.
+func checkAccount(app core.App, token string) (string, map[string]string) {
 	user, err := app.FindAuthRecordByToken(token, core.TokenTypeAuth)
 	if err != nil || user.Collection().Name != "users" {
-		return false, map[string]string{"type": "account_rejected", "reason": "sign_in"}
+		return "", map[string]string{"type": "account_rejected", "reason": "sign_in"}
 	}
 	if user.Email() == "" || !user.Verified() {
-		return false, map[string]string{"type": "account_rejected", "reason": "unverified", "email": user.Email()}
+		return "", map[string]string{"type": "account_rejected", "reason": "unverified", "email": user.Email()}
 	}
-	return true, map[string]string{"type": "account_ok"}
+	return user.Email(), map[string]string{"type": "account_ok"}
 }
 
 func lookupAccountForAPIKey(app core.App, apiKeyID string) (*core.Record, error) {

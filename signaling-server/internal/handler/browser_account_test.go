@@ -39,14 +39,13 @@ func TestBrowserWSTellsAgentWhetherAccountIsVerified(t *testing.T) {
 	require.Equal(t, "share_registered", readOwnershipMessage(t, context.Background(), agentConn)["type"])
 
 	for _, tc := range []struct {
-		name, token, reply, reason string
-		verified                   bool
+		name, token, reply, reason, email string
 	}{
-		{name: "verified", token: createRecipientToken(t, testApp, "yes@example.com", true), reply: "account_ok", verified: true},
+		{name: "verified", token: createRecipientToken(t, testApp, "yes@example.com", true), reply: "account_ok", email: "yes@example.com"},
 		{name: "unverified", token: createRecipientToken(t, testApp, "no@example.com", false), reply: "account_rejected", reason: "unverified"},
 		{name: "invalid token", token: "nope", reply: "account_rejected", reason: "sign_in"},
 		{name: "other collection", token: adminToken, reply: "account_rejected", reason: "sign_in"},
-		{name: "browser claims it is verified"},
+		{name: "browser claims an account"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -68,11 +67,38 @@ func TestBrowserWSTellsAgentWhetherAccountIsVerified(t *testing.T) {
 					require.Equal(t, tc.reason, reply["reason"])
 				}
 			}
-			writeOwnershipMessage(t, ctx, browserConn, map[string]any{"type": "join", "account_verified": true})
+			writeOwnershipMessage(t, ctx, browserConn, map[string]any{"type": "join", "account_verified": true, "account_email": "forged@example.com"})
 			join := readOwnershipMessage(t, ctx, agentConn)
 			require.Equal(t, "join", join["type"])
-			require.Equal(t, tc.verified, join["account_verified"])
+			require.Equal(t, tc.email != "", join["account_verified"])
+			require.Equal(t, tc.email, join["account_email"])
 			require.NotContains(t, join, "token")
 		})
+	}
+}
+
+func TestBrowserWSForgetsAccountAfterFailedCheck(t *testing.T) {
+	testApp, serverURL, cleanup := setupBrowserWSTest(t)
+	defer cleanup()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	agentConn := dialAgentAndHello(t, serverURL, createTestAgentAPIKey(t, testApp), "agent")
+	defer agentConn.CloseNow()
+	writeOwnershipMessage(t, ctx, agentConn, map[string]any{"type": "register_share", "share_url": "ocs://example", "code": "ACCOUNT02"})
+	require.Equal(t, "share_registered", readOwnershipMessage(t, ctx, agentConn)["type"])
+	browserConn := dialBrowser(t, serverURL, "ACCOUNT02")
+	defer browserConn.CloseNow()
+	require.Equal(t, "ice_config", readOwnershipMessage(t, ctx, browserConn)["type"])
+
+	for _, check := range []struct{ token, reply, email string }{
+		{createRecipientToken(t, testApp, "yes@example.com", true), "account_ok", "yes@example.com"},
+		{createRecipientToken(t, testApp, "no@example.com", false), "account_rejected", ""},
+	} {
+		writeOwnershipMessage(t, ctx, browserConn, map[string]any{"type": "account", "token": check.token})
+		require.Equal(t, check.reply, readOwnershipMessage(t, ctx, browserConn)["type"])
+		writeOwnershipMessage(t, ctx, browserConn, map[string]any{"type": "join"})
+		join := readOwnershipMessage(t, ctx, agentConn)
+		require.Equal(t, check.email != "", join["account_verified"])
+		require.Equal(t, check.email, join["account_email"])
 	}
 }

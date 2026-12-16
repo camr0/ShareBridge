@@ -593,6 +593,7 @@ func TestAgentWS_AuthOK_SendsRelayPrepareToAgentAndRelayPolicyToBrowser(t *testi
 
 	var agentMsg map[string]interface{}
 	require.NoError(t, json.Unmarshal(agentRelayPrepare, &agentMsg))
+	assert.Equal(t, knockPayload.ConnID, agentMsg["conn_id"])
 	assert.NotEmpty(t, agentMsg["sid"])
 	assert.NotEmpty(t, agentMsg["relay_jwt"])
 	assert.NotEmpty(t, agentMsg["expires_at"])
