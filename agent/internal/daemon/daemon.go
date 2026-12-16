@@ -22,6 +22,7 @@ import (
 	"sharebridge/agent/internal/cloudwebdav"
 	"sharebridge/agent/internal/config"
 	"sharebridge/agent/internal/directwt"
+	"sharebridge/agent/internal/history"
 	"sharebridge/agent/internal/immich"
 	"sharebridge/agent/internal/multilane"
 	"sharebridge/agent/internal/peer"
@@ -210,6 +211,7 @@ type Session struct {
 	ExpiresAt           time.Time
 	MaxDownloads        int
 	Downloads           int  // guarded by mu
+	Views               int  // guarded by mu
 	RelayOnly           bool // guarded by mu
 	CreatedAt           time.Time
 	IsPasswordProtected bool
@@ -238,6 +240,7 @@ func (s *Session) Snapshot() store.SessionEntry {
 		ExpiresAt:           s.ExpiresAt,
 		MaxDownloads:        s.MaxDownloads,
 		Downloads:           s.Downloads,
+		Views:               s.Views,
 		RelayOnly:           s.RelayOnly,
 		CreatedAt:           s.CreatedAt,
 	}
@@ -257,6 +260,8 @@ type Daemon struct {
 	webServer          WebServer
 	wtServer           *directwt.Server
 	meter              *traffic.Meter
+	history            *history.Store
+	visitors           visitorCache
 	startTime          time.Time
 	signalingConnected bool
 	hasTURN            bool
@@ -283,6 +288,7 @@ func New(cfgMgr ConfigManagerInterface, st StoreInterface) (*Daemon, error) {
 		return nil, err
 	}
 	if dir, ok := st.(interface{ DataDir() string }); ok {
+		d.history = history.Open(filepath.Join(dir.DataDir(), "history.jsonl"))
 		d.meter = traffic.Open(filepath.Join(dir.DataDir(), "usage.json"))
 	}
 	return d, nil
@@ -299,6 +305,7 @@ func NewWithSignaling(cfgMgr ConfigManagerInterface, st StoreInterface, sig Sign
 		shareLock: make(chan struct{}, 1),
 		nonces:    make(map[string]nonceEntry),
 		meter:     traffic.Open(""),
+		history:   history.Open(""),
 		startTime: time.Now(),
 	}, nil
 }
@@ -352,6 +359,8 @@ func (d *Daemon) Start(ctx context.Context) <-chan error {
 		go d.runImmichPoller(ctx)
 	}
 	go runEvery(ctx, time.Minute, d.pruneExpiredSessions)
+	go runEvery(ctx, time.Minute, d.history.Prune)
+	go runEvery(ctx, time.Minute, d.visitors.expire)
 	go runEvery(ctx, 15*time.Second, func() { d.settleModes(ctx) })
 	go runEvery(ctx, traffic.TickInterval, d.meter.Tick)
 
@@ -670,12 +679,12 @@ func (d *Daemon) handleSignalingMessage(msg signaling.Message) {
 		if d.rejectUnverified(msg, "auth_failed") {
 			return
 		}
-		go d.handleJoin(msg.ConnID, msg.Code, msg.HMAC, msg.AgentProof)
+		go d.handleJoin(msg.ConnID, msg.Code, msg.HMAC, msg.AgentProof, msg.AccountEmail)
 	case "password_submit":
 		if d.rejectUnverified(msg, "auth_fail") {
 			return
 		}
-		go d.handlePasswordSubmit(msg.ConnID, msg.Code, msg.Password, msg.AgentProof)
+		go d.handlePasswordSubmit(msg.ConnID, msg.Code, msg.Password, msg.AgentProof, msg.AccountEmail)
 	case "answer":
 		d.handleAnswer(msg.PeerID, msg.SDP)
 	case "ice_candidate":
@@ -745,7 +754,7 @@ func (d *Daemon) takeChallenge(connID, code string) (string, bool) {
 	return entry.nonce, found && entry.code == code && time.Now().Before(entry.expiresAt)
 }
 
-func (d *Daemon) handleJoin(connID, sessionCode, receivedHMAC, proof string) {
+func (d *Daemon) handleJoin(connID, sessionCode, receivedHMAC, proof, email string) {
 	session := d.GetSession(sessionCode)
 	if session == nil {
 		log.Printf("join for unknown session %s", sessionCode)
@@ -775,6 +784,7 @@ func (d *Daemon) handleJoin(connID, sessionCode, receivedHMAC, proof string) {
 		}
 	}
 
+	d.rememberRecipient(sessionCode, connID, email)
 	log.Printf("HMAC verified for session %s conn %s — creating peer", sessionCode, connID)
 	d.sendSignal(map[string]any{"type": "auth_ok", "conn_id": connID, "code": sessionCode})
 
@@ -785,7 +795,7 @@ func (d *Daemon) handleJoin(connID, sessionCode, receivedHMAC, proof string) {
 	go d.createPeer(connID, sessionCode)
 }
 
-func (d *Daemon) handlePasswordSubmit(connID, sessionCode, password, proof string) {
+func (d *Daemon) handlePasswordSubmit(connID, sessionCode, password, proof, email string) {
 	nonce, valid := d.takeChallenge(connID, sessionCode)
 	verifier := d.GetConfig().SharePassword
 	if verifier != "" && (!valid || !shareauth.Verify(verifier, nonce, proof)) {
@@ -796,6 +806,7 @@ func (d *Daemon) handlePasswordSubmit(connID, sessionCode, password, proof strin
 	msgType := "auth_fail"
 	if session != nil && session.ShareType == "immich" && session.immichClient != nil {
 		if ok, err := session.immichClient.ValidatePassword(context.Background(), password); err == nil && ok && d.GetConfig().SharePassword == verifier {
+			d.rememberRecipient(sessionCode, connID, email)
 			msgType = "auth_ok"
 		}
 	}
@@ -885,10 +896,11 @@ func (d *Daemon) activateTransferSession(session *Session, peerID string, route 
 	session.mu.Unlock()
 	tm.SetDownloadCount(downloads)
 
+	tm.OnDownloadEnded = d.openShare(session, peerID, route)
 	tm.OnPayloadSent = func(n int) { d.meter.Add(route, n) }
 	tm.OnSessionExpired = func() {
 		msg := map[string]any{"type": "session_expired", "session_id": session.Code}
-		if peerID != "" {
+		if route == traffic.Direct && peerID != "" {
 			msg["peer_id"] = peerID
 		}
 		d.sendSignal(msg)
@@ -1053,7 +1065,7 @@ func (d *Daemon) handleRelayPrepare(msg signaling.Message) {
 	multilane.InstallHandshakeResponder(channel, func() {
 		activateOnce.Do(func() {
 			if isCurrent() {
-				d.activateTransferSession(session, "", traffic.Relay, channel)
+				d.activateTransferSession(session, msg.ConnID, traffic.Relay, channel)
 			}
 		})
 	})
@@ -1105,6 +1117,7 @@ func (d *Daemon) loadSessionsFromStore(ctx context.Context) {
 			ExpiresAt:           entry.ExpiresAt,
 			MaxDownloads:        entry.MaxDownloads,
 			Downloads:           entry.Downloads,
+			Views:               entry.Views,
 			RelayOnly:           entry.RelayOnly,
 			CreatedAt:           entry.CreatedAt,
 			peers:               make(map[string]*peer.Peer),
@@ -1344,6 +1357,7 @@ func (d *Daemon) registerImmichShare(ctx context.Context, link immich.SharedLink
 	if previous := d.store.GetSession(link.Key); previous != nil {
 		session.RelayOnly = previous.RelayOnly
 		session.Downloads = previous.Downloads
+		session.Views = previous.Views
 		session.CreatedAt = previous.CreatedAt
 	}
 	entry := session.Snapshot()

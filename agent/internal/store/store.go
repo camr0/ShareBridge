@@ -29,6 +29,7 @@ type SessionEntry struct {
 	ExpiresAt           time.Time `json:"expires_at"`
 	MaxDownloads        int       `json:"max_downloads,omitempty"` // 0 = unlimited
 	Downloads           int       `json:"downloads"`
+	Views               int       `json:"views"`
 	RelayOnly           bool      `json:"relay_only"`
 	CreatedAt           time.Time `json:"created_at"`
 }
