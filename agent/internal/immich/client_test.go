@@ -120,7 +120,7 @@ func TestPollSharesRejectsRedirectToHostOutsideAllowList(t *testing.T) {
 	}))
 	defer allowed.Close()
 
-	client, err := New(Config{BaseURL: allowed.URL, AllowedHost: mustHost(t, allowed.URL), APIKey: "api-key"})
+	client, err := New(Config{BaseURL: allowed.URL, APIKey: "api-key"})
 	require.NoError(t, err)
 	_, err = client.PollShares(t.Context())
 	require.ErrorContains(t, err, `redirect host "`)

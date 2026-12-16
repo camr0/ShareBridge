@@ -1735,6 +1735,11 @@ func TestLoadSessionsFromStoreWiresPersistedImmichSession(t *testing.T) {
 	require.NoError(t, err)
 
 	d.loadSessionsFromStore(context.Background())
+	require.Nil(t, d.GetSession("IMMICHPERSIST1"))
+	d.newImmichPoller = func() (immichPoller, error) {
+		return &fakeImmichPoller{shares: []immich.SharedLink{{Key: "IMMICHPERSIST1", Type: "ALBUM", Password: "********"}}}, nil
+	}
+	require.NoError(t, d.syncImmichShares(t.Context()))
 
 	session := d.GetSession("IMMICHPERSIST1")
 	require.NotNil(t, session)
@@ -2328,6 +2333,7 @@ func TestImmichExpiryFollowsSource(t *testing.T) {
 	d, sig := newTestDaemon(t)
 	d.config.ImmichURL = "http://immich.lan:2283"
 	d.config.ImmichAllowedHost = "immich.lan:2283"
+	d.config.ImmichAPIKey = "api"
 	const code = "IMMICHDATE1"
 	future := time.Now().Add(time.Hour).UTC()
 	past := time.Now().Add(-time.Hour).UTC()
@@ -2356,6 +2362,7 @@ func newImmichSyncTest(t *testing.T, links ...immich.SharedLink) (*Daemon, *mock
 	d, sig := newTestDaemon(t)
 	d.config.ImmichURL = "http://immich.lan:2283"
 	d.config.ImmichAllowedHost = "immich.lan:2283"
+	d.config.ImmichAPIKey = "api"
 	poller := &fakeImmichPoller{shares: links}
 	d.newImmichPoller = func() (immichPoller, error) { return poller, nil }
 	require.NoError(t, d.syncImmichShares(t.Context()))

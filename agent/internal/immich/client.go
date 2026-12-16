@@ -172,8 +172,11 @@ func New(cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid base URL: %w", err)
 	}
-	if baseURL.Scheme == "" || baseURL.Host == "" {
-		return nil, fmt.Errorf("invalid base URL: missing scheme or host")
+	if (baseURL.Scheme != "http" && baseURL.Scheme != "https") || baseURL.Hostname() == "" || baseURL.User != nil || baseURL.RawQuery != "" || baseURL.Fragment != "" {
+		return nil, fmt.Errorf("invalid Immich server URL")
+	}
+	if cfg.AllowedHost == "" {
+		cfg.AllowedHost = baseURL.Host
 	}
 	if !hostAllowed(baseURL.Host, cfg.AllowedHost) {
 		return nil, fmt.Errorf("host %q not allowed", baseURL.Host)
@@ -187,7 +190,7 @@ func New(cfg Config) (*Client, error) {
 		password: cfg.Password,
 		httpClient: &http.Client{
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if !hostAllowed(req.URL.Host, cfg.AllowedHost) {
+				if len(via) >= 10 || req.URL.Scheme != baseURL.Scheme || !hostAllowed(req.URL.Host, cfg.AllowedHost) {
 					return fmt.Errorf("redirect host %q not allowed", req.URL.Host)
 				}
 				return nil
@@ -221,6 +224,9 @@ func (c *Client) PollShares(ctx context.Context) ([]SharedLink, error) {
 	var shares []SharedLink
 	if err := c.doJSONStatus(req, http.StatusOK, &shares); err != nil {
 		return nil, err
+	}
+	if shares == nil {
+		return nil, fmt.Errorf("missing Immich share list")
 	}
 	log.Printf("immich poll: loaded %d shared links", len(shares))
 	return shares, nil

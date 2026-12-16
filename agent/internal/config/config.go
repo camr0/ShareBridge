@@ -24,6 +24,9 @@ type Config struct {
 	AllowedHost         string `json:"allowed_host,omitempty"`    // OpenCloud hostname for CORS
 	NCAllowedHost       string `json:"nc_allowed_host,omitempty"` // Nextcloud hostname for CORS
 	AgentAPIKey         string `json:"agent_api_key,omitempty"`   // auth key for /api/v1/ JSON endpoints
+	ImmichEnabled       *bool  `json:"immich_enabled,omitempty"`
+	NextcloudEnabled    *bool  `json:"nextcloud_enabled,omitempty"`
+	OpenCloudEnabled    *bool  `json:"opencloud_enabled,omitempty"`
 	ImmichURL           string `json:"immich_url,omitempty"`
 	ImmichAllowedHost   string `json:"immich_allowed_host,omitempty"`
 	ImmichAPIKey        string `json:"immich_api_key,omitempty"`
@@ -45,12 +48,38 @@ type Config struct {
 	MaxDownloads    int    `json:"-"` // Deprecated: use DefaultMaxDownloads
 }
 
+type Integration struct {
+	ID, Name, Host      string
+	Configured, Enabled bool
+}
+
+// An unset switch keeps existing installations running.
+func (cfg *Config) Integration(id string) Integration {
+	item := Integration{ID: id}
+	var enabled *bool
+	switch id {
+	case "immich":
+		item.Name, enabled = "Immich", cfg.ImmichEnabled
+		item.Configured = cfg.ImmichURL != "" && cfg.ImmichAPIKey != ""
+	case "nextcloud":
+		item.Name, item.Host, enabled = "Nextcloud", cfg.NCAllowedHost, cfg.NextcloudEnabled
+		item.Configured = item.Host != ""
+	case "opencloud":
+		item.Name, item.Host, enabled = "OpenCloud", cfg.AllowedHost, cfg.OpenCloudEnabled
+		item.Configured = item.Host != ""
+	}
+	item.Enabled = item.Configured && (enabled == nil || *enabled)
+	return item
+}
+
 // Manager handles configuration persistence.
 type Manager struct {
-	filePath            string
-	config              *Config
-	agentAPIKeyFromEnv  bool // if true, don't persist AgentAPIKey to disk
-	immichAPIKeyFromEnv bool // if true, don't persist ImmichAPIKey to disk
+	filePath           string
+	config             *Config
+	agentAPIKeyFromEnv bool // if true, don't persist AgentAPIKey to disk
+	// Saving a switch must preserve the settings underneath environment overrides.
+	savedImmichURL, savedImmichKey, savedImmichHost *string
+	savedImmichInterval                             *int
 }
 
 // NewManager creates a new config manager, loading from the config file.
@@ -183,16 +212,19 @@ func (m *Manager) load() (*Config, error) {
 		m.agentAPIKeyFromEnv = true
 	}
 	if v := os.Getenv("IMMICH_URL"); v != "" {
+		m.savedImmichURL = new(cfg.ImmichURL)
 		cfg.ImmichURL = v
 	}
 	if v := os.Getenv("IMMICH_ALLOWED_HOST"); v != "" {
+		m.savedImmichHost = new(cfg.ImmichAllowedHost)
 		cfg.ImmichAllowedHost = v
 	}
 	if v := os.Getenv("IMMICH_API_KEY"); v != "" {
+		m.savedImmichKey = new(cfg.ImmichAPIKey)
 		cfg.ImmichAPIKey = v
-		m.immichAPIKeyFromEnv = true
 	}
 	if v := os.Getenv("IMMICH_POLL_INTERVAL"); v != "" {
+		m.savedImmichInterval = new(cfg.ImmichPollInterval)
 		cfg.ImmichPollInterval = getEnvInt("IMMICH_POLL_INTERVAL", cfg.ImmichPollInterval)
 	}
 	if v := os.Getenv("UI_PORT"); v != "" {
@@ -240,8 +272,17 @@ func (m *Manager) save(cfg Config) error {
 	if m.agentAPIKeyFromEnv {
 		cfg.AgentAPIKey = ""
 	}
-	if m.immichAPIKeyFromEnv {
-		cfg.ImmichAPIKey = ""
+	if m.savedImmichURL != nil {
+		cfg.ImmichURL = *m.savedImmichURL
+	}
+	if m.savedImmichHost != nil {
+		cfg.ImmichAllowedHost = *m.savedImmichHost
+	}
+	if m.savedImmichKey != nil {
+		cfg.ImmichAPIKey = *m.savedImmichKey
+	}
+	if m.savedImmichInterval != nil {
+		cfg.ImmichPollInterval = *m.savedImmichInterval
 	}
 
 	// Marshal with indentation for readability

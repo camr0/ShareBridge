@@ -584,3 +584,62 @@ func TestNewManager_ZeroHistoryLimitsUseDefaults(t *testing.T) {
 		t.Fatalf("limits = %d entries, %d days, want 1000 and 30", cfg.HistoryEntries, cfg.HistoryDays)
 	}
 }
+
+func TestIntegrationDefaultsAndExplicitPause(t *testing.T) {
+	t.Setenv("IMMICH_URL", "http://localhost:2283")
+	t.Setenv("IMMICH_API_KEY", "sample")
+	t.Setenv("NC_ALLOWED_SHAREBRIDGE_HOST", "nextcloud.example.com")
+	t.Setenv("ALLOWED_SHAREBRIDGE_HOST", "opencloud.example.com")
+	manager := newTempConfigManager(t)
+	cfg := manager.Get()
+	ids := []string{"immich", "nextcloud", "opencloud"}
+	for _, id := range ids {
+		if !cfg.Integration(id).Enabled || (&Config{}).Integration(id).Enabled {
+			t.Fatalf("wrong default for %s", id)
+		}
+	}
+	off := false
+	cfg.ImmichEnabled, cfg.NextcloudEnabled, cfg.OpenCloudEnabled = &off, &off, &off
+	if err := manager.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := NewManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		if loaded.Get().Integration(id).Enabled {
+			t.Fatalf("%s resumed on restart", id)
+		}
+	}
+}
+
+func TestImmichPausePreservesOverriddenSettings(t *testing.T) {
+	manager := newTempConfigManager(t)
+	original := *manager.Get()
+	original.ImmichURL, original.ImmichAPIKey = "https://photos.example.com", "saved"
+	if err := manager.Save(&original); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("IMMICH_API_KEY", "temporary")
+	t.Setenv("IMMICH_URL", "https://temporary.example.com")
+	override, err := NewManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := *override.Get()
+	cfg.ImmichEnabled = new(bool)
+	if err := override.Save(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("IMMICH_API_KEY", "")
+	t.Setenv("IMMICH_URL", "")
+	reloaded, err := NewManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := reloaded.Get()
+	if got.ImmichURL != original.ImmichURL || got.ImmichAPIKey != original.ImmichAPIKey || got.Integration("immich").Enabled {
+		t.Fatal("lost saved settings or pause")
+	}
+}
