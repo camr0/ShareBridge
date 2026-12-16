@@ -11,6 +11,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - The album "Download all" button fills as the download progresses and shows the amount received, the estimated total size and the speed.
 
+### Fixed
+
+- Gallery videos start playing when opened instead of waiting for a second click on play.
+
 ## [0.9.0] - 2026-12-15
 
 ### Upgrade notes
