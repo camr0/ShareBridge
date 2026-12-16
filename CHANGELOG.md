@@ -14,7 +14,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The album "Download all" button fills as the download progresses and shows the amount received, the estimated total size and the speed.
 - A Details dialog for each share on the agent dashboard, with its link, expiry, downloads and connection mode. Changing the mode applies to new connections and does not interrupt open ones.
 - Immich shares show their album name on the dashboard.
-- The agent dashboard shows the current upload speed and how much file data was sent directly and through the relay over the last 30 days.
+- The agent dashboard shows live upload speed, average speed during active uploads, and how much file data was sent directly and through the relay over the last 30 days.
 
 ### Changed
 

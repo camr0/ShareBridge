@@ -26,7 +26,8 @@ func TestTrafficWidget(t *testing.T) {
 		snapshot traffic.Snapshot
 		want     []string
 	}{
-		{"idle", traffic.Snapshot{}, []string{"<dd>Idle</dd>", "<dd>0 B</dd>"}},
+		{"idle", traffic.Snapshot{}, []string{"<dd>—</dd>", "<dd>Idle</dd>", "<dd>0 B</dd>"}},
+		{"after upload", traffic.Snapshot{AverageBytesPerSecond: 2_000_000}, []string{"<dd>16.0 Mbps</dd>", "<dd>Idle</dd>"}},
 		{"sending", traffic.Snapshot{
 			BytesPerSecond: 6_025_000,
 			Last30Days:     traffic.Totals{Direct: 12_400_000_000, Relay: 999_960},

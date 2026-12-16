@@ -145,3 +145,35 @@ func BenchmarkAddParallel(b *testing.B) {
 		}
 	})
 }
+
+func TestAverageOnlyCountsSecondsWithTraffic(t *testing.T) {
+	m, clock, path := newTestMeter(t)
+	m.Add(Direct, 2000)
+	m.Snapshot()
+	m.Add(Relay, 2000)
+	clock.at = clock.at.Add(TickInterval)
+	m.Tick()
+	run(m, clock, 10, 0)
+	require.Zero(t, m.Snapshot().BytesPerSecond)
+	require.EqualValues(t, 4000, m.Snapshot().AverageBytesPerSecond)
+	require.NoError(t, m.Flush())
+
+	m = open(path, clock.now)
+	clock.at = clock.at.AddDate(0, 0, 1)
+	run(m, clock, 2, 1000)
+	require.EqualValues(t, 2000, m.Snapshot().AverageBytesPerSecond)
+	clock.at = clock.at.AddDate(0, 0, 29)
+	require.EqualValues(t, 1000, m.Snapshot().AverageBytesPerSecond)
+	clock.at = clock.at.AddDate(0, 0, 1)
+	require.Zero(t, m.Snapshot().AverageBytesPerSecond)
+}
+
+func TestAverageExcludesLegacyBytes(t *testing.T) {
+	_, clock, path := newTestMeter(t)
+	require.NoError(t, os.WriteFile(path, []byte(`{"days":{"2026-12-16":{"direct":9000}}}`), 0600))
+	m := open(path, clock.now)
+	require.Zero(t, m.Snapshot().AverageBytesPerSecond)
+	run(m, clock, 1, 1000)
+	require.EqualValues(t, 1000, m.Snapshot().AverageBytesPerSecond)
+	require.EqualValues(t, 10000, m.Snapshot().Last30Days.Direct)
+}

@@ -9,9 +9,10 @@ import (
 var trafficTemplate = template.Must(template.ParseFS(embeddedFS, "templates/traffic.html"))
 
 type trafficData struct {
-	Speed  string
-	Direct string
-	Relay  string
+	Average string
+	Speed   string
+	Direct  string
+	Relay   string
 }
 
 func (ws *WebServer) trafficWidgetHandler(w http.ResponseWriter, r *http.Request) {
@@ -21,9 +22,13 @@ func (ws *WebServer) trafficWidgetHandler(w http.ResponseWriter, r *http.Request
 	}
 	snapshot := ws.daemon.Traffic()
 	data := trafficData{
-		Speed:  "Idle",
-		Direct: formatSI(snapshot.Last30Days.Direct, "B"),
-		Relay:  formatSI(snapshot.Last30Days.Relay, "B"),
+		Average: "—",
+		Speed:   "Idle",
+		Direct:  formatSI(snapshot.Last30Days.Direct, "B"),
+		Relay:   formatSI(snapshot.Last30Days.Relay, "B"),
+	}
+	if snapshot.AverageBytesPerSecond > 0 {
+		data.Average = formatSI(snapshot.AverageBytesPerSecond*8, "bps")
 	}
 	if snapshot.BytesPerSecond > 0 {
 		data.Speed = formatSI(snapshot.BytesPerSecond*8, "bps")

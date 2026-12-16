@@ -40,12 +40,20 @@ type Totals struct {
 
 // Snapshot is the meter's state at one moment.
 type Snapshot struct {
-	BytesPerSecond int64
-	Last30Days     Totals
+	BytesPerSecond        int64
+	AverageBytesPerSecond int64
+	Last30Days            Totals
+}
+
+// Keep timed bytes separate because older usage files only have route totals.
+type dailyUsage struct {
+	Totals
+	TimedBytes    int64 `json:"timed_bytes"`
+	ActiveSeconds int64 `json:"active_seconds"`
 }
 
 type usageFile struct {
-	Days map[string]Totals `json:"days"`
+	Days map[string]dailyUsage `json:"days"`
 }
 
 type sample struct {
@@ -57,15 +65,16 @@ type sample struct {
 type Meter struct {
 	sent [routeCount]atomic.Int64 // since start; the only state Add touches
 
-	mu       sync.Mutex
-	path     string // empty keeps totals in memory only
-	now      func() time.Time
-	today    string
-	days     map[string]Totals
-	folded   Totals   // part of sent already in days
-	samples  []sample // oldest first; the first is the rate baseline
-	dirty    bool
-	lastSave time.Time
+	mu             sync.Mutex
+	path           string // empty keeps totals in memory only
+	now            func() time.Time
+	today          string
+	days           map[string]dailyUsage
+	folded         Totals   // part of sent already in days
+	samples        []sample // oldest first; the first is the rate baseline
+	activeThisTick bool
+	dirty          bool
+	lastSave       time.Time
 }
 
 // Open returns a meter that persists to path. An unreadable file only loses
@@ -79,7 +88,7 @@ func open(path string, now func() time.Time) *Meter {
 	m := &Meter{
 		path:     path,
 		now:      now,
-		days:     make(map[string]Totals),
+		days:     make(map[string]dailyUsage),
 		samples:  []sample{{at: start}},
 		lastSave: start,
 	}
@@ -96,7 +105,7 @@ func open(path string, now func() time.Time) *Meter {
 	return m
 }
 
-func load(path string) (map[string]Totals, error) {
+func load(path string) (map[string]dailyUsage, error) {
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -123,6 +132,7 @@ func (m *Meter) Tick() {
 	defer m.mu.Unlock()
 	now := m.now()
 	m.foldLocked(now)
+	m.activeThisTick = false
 	m.samples = append(m.samples, sample{at: now, total: m.folded.Direct + m.folded.Relay})
 	for len(m.samples) > 1 && now.Sub(m.samples[1].at) >= rateWindow {
 		m.samples = m.samples[1:]
@@ -143,9 +153,15 @@ func (m *Meter) Snapshot() Snapshot {
 	m.foldLocked(now)
 
 	var snap Snapshot
+	var timedBytes, activeSeconds int64
 	for _, day := range m.days {
 		snap.Last30Days.Direct += day.Direct
 		snap.Last30Days.Relay += day.Relay
+		timedBytes += day.TimedBytes
+		activeSeconds += day.ActiveSeconds
+	}
+	if activeSeconds > 0 {
+		snap.AverageBytesPerSecond = timedBytes / activeSeconds
 	}
 	oldest := m.samples[0]
 	if elapsed := now.Sub(oldest.at).Seconds(); elapsed > 0 {
@@ -171,6 +187,7 @@ func (m *Meter) Flush() error {
 func (m *Meter) foldLocked(now time.Time) {
 	if today := now.Format(dayFormat); today != m.today {
 		m.today = today
+		m.activeThisTick = false
 		oldest := now.AddDate(0, 0, 1-keepDays).Format(dayFormat)
 		for day := range m.days {
 			if day < oldest {
@@ -185,6 +202,13 @@ func (m *Meter) foldLocked(now time.Time) {
 		return
 	}
 	day := m.days[m.today]
+	// Snapshot and Flush can fold several times between one-second ticks.
+	// Concurrent uploads share the same second, regardless of route.
+	if !m.activeThisTick {
+		day.ActiveSeconds++
+		m.activeThisTick = true
+	}
+	day.TimedBytes += (sent.Direct - m.folded.Direct) + (sent.Relay - m.folded.Relay)
 	day.Direct += sent.Direct - m.folded.Direct
 	day.Relay += sent.Relay - m.folded.Relay
 	m.days[m.today] = day
