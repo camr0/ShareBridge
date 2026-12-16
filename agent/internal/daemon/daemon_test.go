@@ -648,6 +648,9 @@ func TestRevokeSession(t *testing.T) {
 	if st.GetSession(code) != nil {
 		t.Errorf("session still exists in store after revoke")
 	}
+	if !sigClient.unregisteredCode(code) {
+		t.Errorf("signaling server still lists the share after revoke")
+	}
 }
 
 // TestRevokeNonexistentSession tests revoking a nonexistent session.

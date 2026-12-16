@@ -547,7 +547,9 @@ func (d *Daemon) finalizeRemovedSession(session *Session) {
 	if err := d.store.DeleteSession(session.Code); err != nil {
 		log.Printf("warning: could not delete session from store: %v", err)
 	}
-	d.sendSignal(map[string]string{"type": "deregister", "code": session.Code})
+	if err := d.unregisterShare(context.Background(), session.Code); err != nil {
+		log.Printf("warning: could not unregister share %s: %v", session.Code, err)
+	}
 	if d.OnSessionRemoved != nil {
 		d.OnSessionRemoved(session.Code)
 	}
