@@ -526,8 +526,14 @@ func (d *Daemon) handleSignalingMessage(msg signaling.Message) {
 	case "knock":
 		go d.handleKnock(msg.ConnID, msg.Code)
 	case "join":
+		if d.rejectUnverified(msg, "auth_failed") {
+			return
+		}
 		go d.handleJoin(msg.ConnID, msg.Code, msg.HMAC, msg.AgentProof)
 	case "password_submit":
+		if d.rejectUnverified(msg, "auth_fail") {
+			return
+		}
 		go d.handlePasswordSubmit(msg.ConnID, msg.Code, msg.Password, msg.AgentProof)
 	case "answer":
 		d.handleAnswer(msg.PeerID, msg.SDP)
@@ -540,6 +546,15 @@ func (d *Daemon) handleSignalingMessage(msg signaling.Message) {
 	}
 }
 
+func (d *Daemon) rejectUnverified(msg signaling.Message, reply string) bool {
+	if !d.GetConfig().RequireAccount || msg.AccountVerified {
+		return false
+	}
+	log.Printf("verified account required: session %s conn %s", msg.Code, msg.ConnID)
+	d.sendSignal(map[string]any{"type": reply, "conn_id": msg.ConnID, "code": msg.Code})
+	return true
+}
+
 func (d *Daemon) handleKnock(connID, sessionCode string) {
 	session := d.GetSession(sessionCode)
 	if session == nil {
@@ -547,7 +562,8 @@ func (d *Daemon) handleKnock(connID, sessionCode string) {
 		return
 	}
 
-	salt, err := shareauth.Salt(d.GetConfig().SharePassword)
+	cfg := d.GetConfig()
+	salt, err := shareauth.Salt(cfg.SharePassword)
 	if err != nil {
 		d.sendSignal(map[string]any{"type": "auth_failed", "conn_id": connID})
 		return
@@ -570,11 +586,12 @@ func (d *Daemon) handleKnock(connID, sessionCode string) {
 	d.noncesMu.Unlock()
 
 	d.sendSignal(map[string]any{
-		"type":         "nonce",
-		"conn_id":      connID,
-		"value":        nonce,
-		"has_password": session.Password != "",
-		"agent_salt":   salt,
+		"type":             "nonce",
+		"conn_id":          connID,
+		"value":            nonce,
+		"has_password":     session.Password != "",
+		"agent_salt":       salt,
+		"account_required": cfg.RequireAccount,
 	})
 	log.Printf("nonce sent for session %s conn %s", sessionCode, connID)
 }

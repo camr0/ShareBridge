@@ -36,6 +36,26 @@
     }
     .brand .ic { width: 24px; height: 22px; stroke-width: 2.1; color: var(--accent); }
     .topbar-actions { display: flex; align-items: center; gap: 12px; flex: none; }
+    .account-menu { position: relative; font-size: 12.5px; }
+    .account-menu summary { display: flex; align-items: center; gap: 8px; list-style: none; cursor: pointer; border-radius: 16px; }
+    .account-menu summary::-webkit-details-marker { display: none; }
+    .account-menu summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .account-initial {
+      display: grid; place-items: center; width: 30px; height: 30px; flex: none; border-radius: 50%;
+      background: var(--accent-soft-strong); color: var(--accent); border: 1px solid var(--accent-line-strong); font-weight: 650;
+    }
+    .account-label { display: none; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+    .account-panel {
+      position: absolute; top: calc(100% + 8px); right: 0; z-index: 20; width: 220px; padding: 6px;
+      border: 1px solid var(--card-border); border-radius: 12px; background: var(--card); box-shadow: var(--card-shadow);
+    }
+    .account-panel p { padding: 8px 10px; color: var(--muted); border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+    .account-panel strong { display: block; color: var(--text); overflow-wrap: anywhere; }
+    .account-panel a, .account-panel button {
+      display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px;
+      background: none; color: var(--text); text-align: left; text-decoration: none;
+    }
+    .account-panel a:hover, .account-panel button:hover { background: var(--accent-soft); }
     .access-theme { position: absolute; top: 16px; right: 20px; }
     .connection-badge {
       display: inline-flex; align-items: center; gap: 7px;
@@ -75,6 +95,10 @@
     #password-section svg {
       fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
     }
+    #verify-section { padding: clamp(44px, 11vh, 96px) 0 40px; }
+    #verify-email { font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+    #verify-result:not(:empty) { margin-top: 12px; font-size: 14px; }
+    .access-link { margin-top: 12px; padding: 4px 8px; border: 0; background: none; color: var(--accent-text); font-size: 13px; font-weight: 600; }
     .access-brand {
       position: absolute; top: 20px; left: 24px;
       display: flex; align-items: center; gap: 8px;
@@ -266,6 +290,12 @@
     html.lg-on, body.lg-scroll-lock { overflow: hidden; overscroll-behavior: none; }
     .lg-outer { overscroll-behavior: none; }
 
+    @media (max-width: 380px) {
+      .topbar { padding-inline: 12px; }
+      .topbar, .topbar-actions { gap: 6px; }
+      .topbar .theme-switch { gap: 0; padding: 2px; }
+      .topbar .theme-switch button { width: 24px; height: 24px; }
+    }
     @media (min-width: 600px) {
       .topbar { padding: 18px 22px 10px; }
       .shell { padding: 0 22px 28px; }
@@ -274,6 +304,7 @@
       .gallery-download-all { height: 34px; font-size: 12px; }
       .gallery-load-more { font-size: 12px; }
       .brand { font-size: 15.5px; }
+      .account-label { display: block; }
     }
     @media (min-width: 940px) {
       .topbar { padding: 22px 32px 12px; }
@@ -312,6 +343,14 @@
         <button type="button" data-theme-choice="light" aria-label="Light theme" title="Light"><svg aria-hidden="true"><use href="#sun"/></svg></button>
         <button type="button" data-theme-choice="dark" aria-label="Dark theme" title="Dark"><svg aria-hidden="true"><use href="#moon"/></svg></button>
       </div>
+      <details id="account-menu" class="account-menu" hidden>
+        <summary id="account-toggle"><span id="account-initial" class="account-initial" aria-hidden="true"></span><span id="account-label" class="account-label"></span></summary>
+        <div class="account-panel">
+          <p>Signed in as <strong id="account-email"></strong></p>
+          <a href="/account" target="_blank" rel="noopener">Account settings</a>
+          <button id="account-sign-out" type="button">Sign out</button>
+        </div>
+      </details>
     </div>
   </header>
 
@@ -332,6 +371,18 @@
 
     <div id="status"></div>
     <div id="download-warning" class="download-warning hidden" role="status" aria-live="polite"></div>
+
+    <section id="verify-section" class="hidden">
+      <div class="access-card">
+        <div class="access-icon"><svg aria-hidden="true" width="25" height="25" viewBox="0 0 24 24"><rect x="3.5" y="5.5" width="17" height="13" rx="2.5"/><path d="m4.5 7.5 7.5 6 7.5-6"/></svg></div>
+        <h1>Verify your email</h1>
+        <p>This share needs a verified account. Open the link we sent to <span id="verify-email"></span>, then come back here.</p>
+        <button class="access-submit" type="button" onclick="recheckAccount()">I verified my email</button>
+        <button id="verify-resend" class="access-link" type="button" onclick="resendVerification()">Send the email again</button>
+        <button class="access-link" type="button" onclick="useAnotherAccount()">Use another account</button>
+        <div id="verify-result" role="status"></div>
+      </div>
+    </section>
 
     <form id="password-section" class="hidden" onsubmit="event.preventDefault(); submitPassword()">
       <strong class="access-brand"><svg aria-hidden="true" width="26" height="24" viewBox="0 0 28 24"><path d="M2 18h24M7 22V3m14 19V3M2 13q4-2 5-8c4 11 10 11 14 0q1 6 5 8M11 12v5m6-5v5"/></svg>ShareBridge</strong>

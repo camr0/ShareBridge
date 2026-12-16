@@ -37,6 +37,9 @@ type Message struct {
 	SID         string          `json:"sid,omitempty"`
 	RelayJWT    string          `json:"relay_jwt,omitempty"`
 	ExpiresAt   string          `json:"expires_at,omitempty"`
+
+	// Set by the signaling server, never copied from the browser.
+	AccountVerified bool `json:"account_verified,omitempty"`
 }
 
 type RegisterShareOptions struct {

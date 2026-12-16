@@ -32,6 +32,7 @@ type Config struct {
 	UIPort              int    `json:"ui_port"`           // default: 7878
 	UIAddr              string `json:"ui_addr,omitempty"` // default: 0.0.0.0
 	SharePassword       string `json:"share_password,omitempty"`
+	RequireAccount      bool   `json:"require_account,omitempty"` // recipients must sign in with a verified account
 	UIPassword          string `json:"ui_password,omitempty"`
 
 	// Legacy fields for backward compatibility

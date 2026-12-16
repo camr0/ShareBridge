@@ -88,6 +88,7 @@
         <li><strong>API keys.</strong> We store the key label, a hash of the key, creation and last-used timestamps, and whether the key is active or revoked. The full key is shown once when created and is not stored in readable form.</li>
         <li><strong>Share and usage metadata.</strong> We store relay usage counters for account quotas and share session records such as share codes, session identifiers, expiry times, share type, whether a share is password protected, and relay encryption public keys. We do not store copies of transferred files. Relay traffic is end-to-end encrypted and not readable by the server.</li>
         <li><strong>Technical logs.</strong> Like most online services, we may collect standard server log data such as IP address, browser user agent, timestamps, requested paths, and error details for security, abuse prevention, and troubleshooting. We keep logs only as long as needed for those purposes.</li>
+        <li><strong>Opening shares.</strong> If a sender only allows verified accounts, we check your sign-in and email verification state when you open the share. We tell the sender's agent only whether the check passed, not who you are.</li>
         <li><strong>Browser storage.</strong> The web app stores your sign-in token and theme preference in your browser's local storage. ShareBridge does not use advertising cookies, analytics trackers, or third-party tracking scripts.</li>
       </ul>
 

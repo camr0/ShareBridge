@@ -47,9 +47,9 @@ See [Recipient access rules](docs/recipient-access.md) for the proposed setup fl
 
 - [x] Add an optional **Shared password** in agent settings for new connections to all shares, including Immich quick shares. Keep **Anyone with the link** as the default when the source has no password.
 - [ ] Offer the policy choice during initial setup. Show the effective policy on each link and explain when two passwords are required.
-- [ ] Add **Approved accounts**. Anyone with the link and a verified Google, GitHub, or ShareBridge identity can open it.
-- [ ] Build **Owner approval** on Approved accounts. Require a verified email address on the owner's invite list.
-- [ ] Investigate whether Immich exposes explicit recipients and revocations that ShareBridge can keep in sync.
+- [x] Add **Verified accounts** in agent settings. Anyone with the link can open it after signing in with a verified Google, GitHub, or ShareBridge account.
+- [ ] Build **Owner approval** on Verified accounts. Require a verified email address on a per-share invite list set by the agent.
+- [ ] Investigate whether Immich, OpenCloud, and Nextcloud expose explicit recipients and revocations that ShareBridge can keep in sync.
 
 ## Agent container and authentication
 

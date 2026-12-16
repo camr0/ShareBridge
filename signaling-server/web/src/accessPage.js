@@ -1,5 +1,6 @@
 import { discoverMethods, signInWithOAuth } from './oauth.js'
 import { providerIcons } from './providerIcons.js'
+import { takeSignInDestination } from './shareReturn.js'
 import { accessPageViewState } from './signInMethods.js'
 
 export function initAccessPage(form, mode, setError) {
@@ -13,7 +14,7 @@ export function initAccessPage(form, mode, setError) {
     try {
       const { token } = await signInWithOAuth({ provider })
       localStorage.setItem('pb_token', token)
-      window.location.href = '/account'
+      window.location.href = takeSignInDestination()
     } catch (error) {
       setError(error.message || 'Sign-in failed. Please try again.')
       buttons.forEach(button => { button.disabled = false })

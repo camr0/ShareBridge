@@ -109,8 +109,8 @@
   <main class="auth-stage">
     <div class="access-card">
       <div class="access-icon"><svg class="ic" aria-hidden="true"><use href="#icon-lock"/></svg></div>
-      <h1>Welcome back</h1>
-      <p class="subtitle">Sign in to your ShareBridge account</p>
+      <h1 id="title">Welcome back</h1>
+      <p id="subtitle" class="subtitle">Sign in to your ShareBridge account</p>
 
       <div id="error" class="form-error"></div>
 
@@ -142,10 +142,16 @@
 
   <script type="module">
     import { initAccessPage } from '/src/accessPage.js';
-
-    if (localStorage.getItem('pb_token')) window.location.href = '/account';
+    import { pendingShare, takeSignInDestination } from '/src/shareReturn.js';
 
     const $ = (id) => document.getElementById(id);
+    if (pendingShare()) {
+      $('title').textContent = 'Sign in to open this share';
+      $('subtitle').textContent = 'The sender only lets in people with a verified account.';
+      document.querySelector('.auth-switch a').search = '?share=1';
+    }
+    if (localStorage.getItem('pb_token')) window.location.href = takeSignInDestination();
+
     const form = $('login-form');
     const emailInput = $('email');
     const passwordInput = $('password');
@@ -189,7 +195,7 @@
           throw new Error(message);
         }
         if (data.token) localStorage.setItem('pb_token', data.token);
-        window.location.href = '/account';
+        window.location.href = takeSignInDestination();
       } catch (error) {
         setLoading(false);
         setError(error.message || 'An error occurred. Please try again.');

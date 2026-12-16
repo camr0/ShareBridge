@@ -165,9 +165,12 @@
 
   <script type="module">
     import { initAccessPage } from '/src/accessPage.js';
+    import { pendingShare } from '/src/shareReturn.js';
 
     const $ = (id) => document.getElementById(id);
     const form = $('register-form');
+    const fromShare = Boolean(pendingShare());
+    if (fromShare) document.querySelector('.auth-switch a').search = '?share=1';
     const emailInput = $('email');
     const passwordInput = $('password');
     const confirmInput = $('confirm-password');
@@ -252,7 +255,7 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ email }),
           });
-          window.location.href = '/login?registered=true&verify=true';
+          window.location.href = '/login?registered=true&verify=true' + (fromShare ? '&share=1' : '');
         } else {
           setNotice('error', data.message || 'Registration failed. Please try again.');
           if (data.data?.email) setFieldError(emailInput, emailError, data.data.email.message || 'Invalid email');

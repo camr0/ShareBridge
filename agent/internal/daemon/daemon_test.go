@@ -2270,6 +2270,39 @@ func TestSharedPasswordRequiredOnEveryJoin(t *testing.T) {
 	}
 }
 
+func TestRequiredAccountGatesEveryShareType(t *testing.T) {
+	for _, tc := range []struct {
+		submit, rejected string
+		album            bool
+	}{
+		{submit: "join", rejected: "auth_failed"},
+		{submit: "password_submit", rejected: "auth_fail", album: true},
+	} {
+		t.Run(tc.submit, func(t *testing.T) {
+			d, sig := newTestDaemon(t)
+			session := &Session{Code: "ACCOUNT1", RelayOnly: true}
+			if tc.album {
+				session.ShareType, session.IsPasswordProtected = "immich", true
+				session.immichClient = &fakeImmichAuth{ok: true}
+			}
+			d.sessions[session.Code] = session
+			cfg := *d.GetConfig()
+			cfg.RequireAccount = true
+			require.NoError(t, d.SaveConfig(&cfg))
+
+			d.handleKnock("client", session.Code)
+			require.Equal(t, true, sig.messagesSnapshot()[0]["account_required"])
+			msg := signaling.Message{Type: tc.submit, ConnID: "client", Code: session.Code, Password: "album pass"}
+			d.handleSignalingMessage(msg)
+			require.True(t, sig.hasSentMessage(tc.rejected, nil))
+			require.False(t, sig.hasSentMessage("auth_ok", nil))
+			msg.AccountVerified = true
+			d.handleSignalingMessage(msg)
+			require.Eventually(t, func() bool { return sig.hasSentMessage("auth_ok", nil) }, time.Second, time.Millisecond)
+		})
+	}
+}
+
 func TestImmichExpiryFollowsSource(t *testing.T) {
 	d, sig := newTestDaemon(t)
 	d.config.ImmichURL = "http://immich.lan:2283"
