@@ -316,7 +316,7 @@ main > article code, .about dd { padding: 0; background: none; color: var(--text
 main > article small code { color: inherit; font-size: 12px; }
 /* :not([role]) and button[type] outrank Pico. */
 main > article input:not([role]), main > article select { height: 41px; margin-bottom: 0; font-size: 14px; }
-main > article input[readonly] { background: var(--bg); border-color: var(--line); }
+main > article input[disabled] { background: var(--bg); border-color: var(--line); }
 main > article button[type] { width: auto; margin: 0; padding: 8px 14px; }
 main > article .link-button[type] { margin-bottom: 12px; padding: 0; border: 0; background: none; color: var(--accent-text); font-size: 13px; }
 main > article .link-button[type]:hover { text-decoration: underline; }

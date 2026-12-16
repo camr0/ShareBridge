@@ -108,7 +108,7 @@
     onEscape(form, cancel);
   };
   document.querySelectorAll('form[data-setting]').forEach(form => {
-    if (!form.querySelector('[readonly]')) bind(form);
+    if (!form.querySelector(TYPED + '[disabled]')) bind(form);
   });
 
   const reveal = (button, show) => {

@@ -5,7 +5,7 @@
         <small id="{{.Key}}-status" role="status"></small>
     </div>
     {{if .EnvVar}}
-    <input type="text" id="{{.Key}}" name="{{.Key}}" value="{{if eq .Key "api_key"}}••••••••••••••••{{else}}{{.Value}}{{end}}" readonly aria-describedby="{{.Key}}-help">
+    <input type="text" id="{{.Key}}" name="{{.Key}}" value="{{if eq .Key "api_key"}}••••••••••••••••{{else}}{{.Value}}{{end}}" disabled aria-describedby="{{.Key}}-help">
     <small id="{{.Key}}-help">Set by <code>{{.EnvVar}}</code></small>
     {{else}}
     <div class="field-row">

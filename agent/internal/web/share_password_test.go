@@ -121,7 +121,7 @@ func TestEnvManagedSettings(t *testing.T) {
 			}
 
 			input := regexp.MustCompile(`<input[^>]*name="` + key + `"[^>]*>`).FindString(settingsPage(t, mux))
-			if showsValue := strings.Contains(input, managed); !strings.Contains(input, " readonly") || showsValue == (key == "api_key") {
+			if showsValue := strings.Contains(input, managed); !strings.Contains(input, " disabled") || strings.Contains(input, " readonly") || showsValue == (key == "api_key") {
 				t.Fatalf("want a locked input that shows every value except the API key, got %q", input)
 			}
 		})
