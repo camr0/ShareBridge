@@ -28,6 +28,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ### Removed
 
 - Creating and revoking shares from the agent dashboard.
+- The default expiry and default download limit in the agent settings. Immich sets the expiry of its own shares. The OpenCloud and Nextcloud extensions keep using your saved values.
 
 ### Fixed
 

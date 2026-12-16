@@ -85,27 +85,10 @@
 
 <article>
     <header>
-        <h2><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h5m4 0h7M4 12h10m4 0h2M4 18h2m4 0h10"/><circle cx="11" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg>Defaults for new shares</h2>
+        <h2><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h5m4 0h7M4 12h10m4 0h2M4 18h2m4 0h10"/><circle cx="11" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg>New shares</h2>
+        <p>You can change the mode of an existing share in its Details.</p>
     </header>
     <div class="settings-grid">
-        <form class="setting" method="post" autocomplete="off" novalidate data-setting>
-            <div class="setting-head"><label for="default-expiry">Expiry</label> <small role="status"></small></div>
-            <select id="default-expiry" name="default_expiry_hours">
-                {{if not (eq .Config.DefaultExpiry 1 6 12 24 72 168)}}<option value="{{.Config.DefaultExpiry}}" selected>{{.Config.DefaultExpiry}} hours</option>{{end}}
-                <option value="1"   {{if eq .Config.DefaultExpiry 1}}selected{{end}}>1 hour</option>
-                <option value="6"   {{if eq .Config.DefaultExpiry 6}}selected{{end}}>6 hours</option>
-                <option value="12"  {{if eq .Config.DefaultExpiry 12}}selected{{end}}>12 hours</option>
-                <option value="24"  {{if eq .Config.DefaultExpiry 24}}selected{{end}}>24 hours</option>
-                <option value="72"  {{if eq .Config.DefaultExpiry 72}}selected{{end}}>3 days</option>
-                <option value="168" {{if eq .Config.DefaultExpiry 168}}selected{{end}}>7 days</option>
-            </select>
-        </form>
-        <form class="setting" method="post" autocomplete="off" novalidate data-setting>
-            <div class="setting-head"><label for="default-max-downloads">Max downloads</label> <small id="max-downloads-status" role="status"></small></div>
-            <input type="number" id="default-max-downloads" name="default_max_downloads" value="{{.Config.DefaultMaxDownloads}}"
-                min="0" inputmode="numeric" aria-describedby="max-downloads-status max-downloads-help">
-            <small id="max-downloads-help">0 = unlimited</small>
-        </form>
         <form class="setting" method="post" autocomplete="off" novalidate data-setting>
             <div class="setting-head"><label for="default-mode">Connection mode</label> <small role="status"></small></div>
             <select id="default-mode" name="default_relay_only">

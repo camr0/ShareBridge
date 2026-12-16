@@ -5,7 +5,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -57,8 +56,6 @@ func TestSettingsUpdateOnlySubmittedFields(t *testing.T) {
 		{"api_key", " ocs_new ", func(c *config.Config) { c.APIKey = "ocs_new" }},
 		{"allowed_host", "new.example", func(c *config.Config) { c.AllowedHost = "new.example" }},
 		{"nc_allowed_host", "", func(c *config.Config) { c.NCAllowedHost = "" }},
-		{"default_expiry_hours", "72", func(c *config.Config) { c.DefaultExpiry = 72 }},
-		{"default_max_downloads", "0", func(c *config.Config) { c.DefaultMaxDownloads = 0 }},
 		{"default_relay_only", "false", func(c *config.Config) { c.DefaultRelayOnly = false }},
 		{"require_account", "false", func(c *config.Config) { c.RequireAccount = false }},
 	} {
@@ -82,14 +79,10 @@ func TestSettingsRejectInvalidInput(t *testing.T) {
 		{"signaling_url": {"https://example.org"}},
 		{"signaling_url": {"wss://:443"}},
 		{"api_key": {" "}},
-		{"default_expiry_hours": {"0"}},
-		{"default_max_downloads": {"-1"}},
-		{"default_max_downloads": {"1.5"}},
-		{"default_max_downloads": {""}},
 		{"require_account": {""}},
 		{"share_password": {""}},
 		{"share_password": {"long enough"}, "clear_share_password": {"true"}},
-		{"allowed_host": {"valid.example"}, "default_max_downloads": {"lots"}},
+		{"allowed_host": {"valid.example"}, "default_relay_only": {"maybe"}},
 	} {
 		t.Run(form.Encode(), func(t *testing.T) {
 			start := config.Config{SignalingURL: "wss://old.example", APIKey: "ocs_old", DefaultExpiry: 24, RequireAccount: true}
@@ -161,15 +154,5 @@ func TestGlobalAccessPassword(t *testing.T) {
 	save("clear_share_password", "true", "", http.StatusNoContent)
 	if d.cfg.SharePassword != "" || d.cfg.SignalingURL != "wss://example.org" || d.cfg.UIPassword != "dashboard only" {
 		t.Fatal("removal should affect only the global access password")
-	}
-}
-
-func TestSettingsPageShowsUnlistedExpiry(t *testing.T) {
-	for _, hours := range []string{"0", "48"} {
-		n, _ := strconv.Atoi(hours)
-		_, mux := newSettingsTest(t, &config.Config{DefaultExpiry: n})
-		if !strings.Contains(settingsPage(t, mux), `<option value="`+hours+`" selected>`) {
-			t.Errorf("expiry of %s hours is not shown", hours)
-		}
 	}
 }

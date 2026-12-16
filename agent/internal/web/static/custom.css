@@ -287,6 +287,7 @@ main > article [data-state="error"] { color: var(--err); }
 .field-row, .setting-actions { display: flex; gap: 8px; }
 .field-row input { flex: 1; min-width: 0; }
 .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 18px 22px; }
+.settings-grid > :only-child { max-width: 380px; }
 
 main > article .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 22px; width: 100%; padding: 12px 0; cursor: pointer; }
 header + form .switch-row { padding-top: 0 !important; }

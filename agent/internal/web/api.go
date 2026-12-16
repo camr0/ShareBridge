@@ -163,14 +163,6 @@ func settingLockedBy(key string) string {
 	return ""
 }
 
-func parseWholeNumber(value string, minVal int) (int, error) {
-	n, err := strconv.Atoi(value)
-	if err != nil || n < minVal {
-		return 0, fmt.Errorf("Enter a whole number, %d or more.", minVal)
-	}
-	return n, nil
-}
-
 func parseSwitch(value string) (bool, error) {
 	if value != "true" && value != "false" {
 		return false, errors.New("Use true or false.")
@@ -199,10 +191,6 @@ func applySetting(cfg *config.Config, key, value string) error {
 		cfg.AllowedHost = strings.TrimSpace(value)
 	case "nc_allowed_host":
 		cfg.NCAllowedHost = strings.TrimSpace(value)
-	case "default_expiry_hours":
-		cfg.DefaultExpiry, err = parseWholeNumber(value, 1)
-	case "default_max_downloads":
-		cfg.DefaultMaxDownloads, err = parseWholeNumber(value, 0)
 	case "default_relay_only":
 		cfg.DefaultRelayOnly, err = parseSwitch(value)
 	case "require_account":
