@@ -20,6 +20,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The agent settings page uses the same card layout throughout, with the OpenCloud and Nextcloud options in a collapsed section. Each setting saves on its own, and turning off an access rule asks for confirmation.
 - The shared password in the agent settings is now called the global access password. Its minimum length is 8 characters instead of 12. Existing passwords keep working.
 - The agent dashboard is now a status page. Manage shares in Immich.
+- When Verified accounts is on, the signaling server tells the agent the recipient's verified email address. Recipients see a notice that the sender will see their email.
 
 ### Deprecated
 
