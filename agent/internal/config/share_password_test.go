@@ -48,6 +48,19 @@ func TestSharePasswordPersistence(t *testing.T) {
 	}
 }
 
+func TestSharePasswordLength(t *testing.T) {
+	for password, want := range map[string]error{
+		"1234567":  ErrSharePasswordLength,
+		"12345678": nil,
+		"éééé":     ErrSharePasswordLength, // 8 bytes, 4 characters
+		"        ": ErrSharePasswordLength,
+	} {
+		if _, err := HashSharePassword(password); err != want {
+			t.Errorf("%q: got %v, want %v", password, err, want)
+		}
+	}
+}
+
 func TestInvalidSharePasswordFailsClosed(t *testing.T) {
 	m := newTempConfigManager(t)
 	for _, value := range []string{`null`, `""`, `"secret"`, `"00:00"`, `"` + strings.Repeat("a", 32) + ":" + strings.Repeat("g", 64) + `"`} {

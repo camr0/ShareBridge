@@ -15,7 +15,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
-- The agent settings page uses the same card layout throughout, with the OpenCloud and Nextcloud options in a collapsed section.
+- The agent settings page uses the same card layout throughout, with the OpenCloud and Nextcloud options in a collapsed section. Each setting saves on its own, and turning off an access rule asks for confirmation.
+- The shared password in the agent settings is now called the global access password. Its minimum length is 8 characters instead of 12. Existing passwords keep working.
 
 ### Deprecated
 

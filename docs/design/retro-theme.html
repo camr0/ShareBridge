@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="en" id="settings">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; form-action 'none'">
+<title>Settings · ShareBridge Agent</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box;min-width:0}
+body,h1,h2,p,dl,dd,ul{margin:0}
+[hidden]{display:none!important}
+body{background:var(--bg);color:var(--text);font:14px/1.46 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
+a,button,input,select{font:inherit;color:inherit}
+button,select,summary,.row,[type=checkbox]{cursor:pointer;touch-action:manipulation}
+a{text-decoration:none}
+button{font-size:13px;font-weight:600;display:inline-flex;align-items:center;justify-content:center;gap:7px}
+button,input,select,.value{background:var(--surface);border:1px solid var(--line-strong);padding:9px 13px;border-radius:var(--r);min-height:39px}
+button:disabled{cursor:default}
+button:hover:not(:disabled),select:hover,input:not([type=checkbox]):hover{border-color:var(--accent)}
+button.primary{background:var(--accent);border-color:transparent;color:var(--on-accent)}
+button.primary:hover:not(:disabled){background:var(--accent-hover)}
+button.link{padding:0;border:none;background:none;color:var(--accent);min-height:30px}
+button.link:hover{text-decoration:underline}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+a:hover{text-decoration:underline;text-underline-offset:4px}
+h1,h2{letter-spacing:-.025em;line-height:1.18;font-weight:650}
+h2{font-size:17px}
+small,.hint,dt{display:block;color:var(--muted);font-size:13px;font-weight:400}
+strong,label,.passwordField{font-weight:590}
+code,dd,.value{overflow-wrap:anywhere;font:13px/1.5 ui-monospace,Menlo,monospace}
+.ic,.brand-ic,.theme-switch svg{fill:none;stroke:currentColor;width:19px;height:19px;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.brand,.connected,.theme-switch,nav,.row,.group,.buttons,.actions,.locked strong,summary,.agent{display:flex;align-items:center;gap:8px}
+.connected{font-size:12px;color:var(--ok);font-weight:590;white-space:nowrap}
+.connected:before{content:"";width:7px;height:7px;border-radius:100%;background:currentColor}
+nav a{font-weight:530;font-size:13px;color:var(--muted);padding:8px 11px}
+nav a[aria-current]{color:var(--text)}
+.row{justify-content:space-between;gap:22px;padding:18px 0}
+.row small{margin-top:3px}
+[type=checkbox]{appearance:none;margin:0;padding:3px;flex:none;width:40px;height:24px;min-height:0;background:var(--muted);border:none;border-radius:30px;transition:background .14s}
+[type=checkbox]:checked{background:var(--accent)}
+[type=checkbox]:before{content:"";display:block;border-radius:50%;background:var(--on-accent);width:18px;height:18px;box-shadow:0 1px 4px #0002;transition:transform .14s}
+[type=checkbox]:checked:before{transform:translateX(16px)}
+input:not([type=checkbox]),select,.value{width:100%;display:block;font-size:14px;font-weight:450}
+input::placeholder{color:var(--muted)}
+label>input:not([type=checkbox]),label>select,.value{margin:7px 0 5px}
+.locked .ic,.agent .ic{width:15px;height:15px}
+.locked strong{gap:5px}
+.locked small,.locked code{font-size:12px}
+.value{background:var(--bg);font-size:13px}
+.agent{border-top:1px solid var(--line);padding:13px 0;flex-wrap:wrap}
+.agent strong{width:140px}
+.agent button{margin-left:auto;min-height:34px;padding:6px 10px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:22px}
+.hosts{margin:20px 0}
+.group{margin:6px 0}
+.passwordField{margin:8px 0 16px}
+#warning,.warn{color:var(--err);font-size:13px}
+summary{font-weight:590;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary .ic:last-child{margin-left:auto}
+[open]>summary .ic:last-child{transform:rotate(180deg)}
+.badge{font-size:11px;letter-spacing:.01em;color:var(--muted);font-weight:560}
+dl{display:flex;gap:24px;justify-content:space-between}
+dd{margin-top:4px}
+dialog{padding:26px;width:min(420px,calc(100% - 32px));border-radius:calc(var(--r) + 6px);background:var(--surface);color:var(--text);border:1px solid var(--line-strong);box-shadow:0 15px 80px #0002}
+dialog::backdrop{background:#10141f80;backdrop-filter:blur(3px)}
+dialog h2{font-size:21px}
+dialog p{margin:14px 0}
+dialog ul{list-style:none;padding:0}
+dialog li{padding:7px 0;border-top:1px solid var(--line);overflow-wrap:anywhere;font-size:13px}
+dialog .buttons{justify-content:flex-end;margin-top:24px;flex-wrap:wrap}
+#accept.danger{background:var(--err);color:var(--on-accent)}
+#toast{position:fixed;z-index:12;bottom:22px;left:50%;transform:translateX(-50%);background:var(--text);color:var(--bg);border-radius:var(--r);padding:12px 18px;box-shadow:0 3px 22px #0002;font-size:13px;width:max-content;max-width:92vw;pointer-events:none}
+#toast:empty{display:none}
+@media(max-width:700px){
+.two{grid-template-columns:1fr;gap:18px}
+input:not([type=checkbox]),select{font-size:16px}
+dl{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+dl div:last-child{grid-column:1/-1}
+.agent{display:grid;grid-template-columns:1fr auto}
+.agent code{grid-column:1}
+.agent button{grid-column:2;grid-row:1/3}
+.locked code{font-size:11px}
+}
+
+:root{--bg:#ccccc6;--text:#232423;--muted:#545551;--surface:#ebeae4;--line:#b8b8af;--line-strong:#908f85;--accent:#a5350d;--accent-hover:#762909;--on-accent:#fff;--err:#a4270b;--ok:#b9ef9f;--r:5px;--case:#e1e0d9;--lip:#aba99d;--edge:#88877f;--button:#efeee8;--base:#b3b1a6;--orange:#ff621c;--mono:"SFMono-Regular",Menlo,monospace}
+:root[data-theme=dark]{color-scheme:dark;--bg:#17191a;--text:#f1f1e9;--muted:#c0c1ba;--surface:#383a39;--line:#565952;--line-strong:#757770;--accent:#ff965d;--accent-hover:#ffbe90;--on-accent:#181918;--err:#ff9272;--case:#303231;--lip:#151616;--edge:#111212;--button:#434644;--base:#161717}
+body{font-family:"Helvetica Neue",Arial,sans-serif;background-image:radial-gradient(ellipse at 50% 15%,#ffffff17,transparent 68%),repeating-linear-gradient(105deg,#14161303 0 1px,transparent 1px 3px);min-height:100vh;padding:0 0 50px}
+header,main{width:min(946px,94%);margin:auto}
+header{display:flex;align-items:center;justify-content:space-between;padding:21px 2px}
+nav{gap:22px}
+nav a,.theme-switch button{font:600 12px var(--mono);padding:6px 0;color:var(--text)}
+nav a[aria-current]{box-shadow:0 2px var(--text)}
+.theme-switch{gap:0}
+.theme-switch button{padding:7px 10px;font-size:11px;min-height:31px;border:1px solid var(--line-strong);background:transparent;border-radius:0}
+.theme-switch button+button{border-left:0}
+.theme-switch button:first-child{border-radius:4px 0 0 4px}
+.theme-switch button:last-child{border-radius:0 4px 4px 0}
+.theme-switch button[aria-pressed=true]{background:var(--text);color:var(--bg);border-color:var(--text)}
+main{background:var(--case);border-radius:20px;border:1px solid var(--edge);box-shadow:inset 0 2px 1px #ffffff78,inset 0 -2px 1px #0001,0 6px var(--lip),0 7px 0 var(--edge),0 9px 8px #0003,0 22px 50px #1113}
+.face{padding:23px 30px 26px}
+.nameplate{display:flex;align-items:center;gap:26px;margin:0 2px 19px}
+.brand{font-size:23px;line-height:1;font-weight:800;letter-spacing:-1.2px;gap:11px}
+.stamp{height:22px;width:36px;display:block;transform:skew(-22deg);background:repeating-linear-gradient(90deg,var(--orange) 0 7px,transparent 7px 10px)}
+.vent{flex:1;max-width:180px;margin-left:auto;height:20px;background:repeating-linear-gradient(90deg,#1c1d19 0 3px,#fff5 3px 4px,transparent 4px 8px);mask:linear-gradient(transparent,#000 8%,#000 92%,transparent)}
+.model{font:700 16px var(--mono);letter-spacing:-.08em}
+.model span{color:var(--accent)}
+.screen{padding:24px 34px;display:flex;align-items:center;justify-content:space-between;position:relative;border-radius:12px;background:#171c19;background-image:linear-gradient(110deg,#ffffff08 0%,transparent 52%,#fff1 52.1%,transparent 100%),radial-gradient(#eea36013 .85px,transparent 1px);background-size:auto,4px 4px;color:#ff9a4b;box-shadow:inset 0 0 0 4px #222522,inset 0 0 0 6px #0e100e,inset 0 10px 21px #000,0 2px 2px #fff8,0 -2px 1px #0007;border:2px solid #101210}
+.readout{font-family:var(--mono);text-transform:uppercase;text-shadow:0 0 12px #f7813540;flex:1}
+.signal{display:flex;align-items:center;font-size:11px;gap:14px;letter-spacing:.13em}
+.signal>span+span{border-left:1px solid #9c7959;padding-left:14px}
+.connected{font-size:11px}
+.connected:before{border-radius:1px;box-shadow:0 0 8px #8cf798aa}
+h1{font:700 49px/1.1 var(--mono);letter-spacing:-.06em;margin:8px 0 14px}
+.pixels{width:38%;filter:drop-shadow(0 0 4px #ff80274d)}
+.packet{animation:run 5s linear infinite}
+@keyframes run{to{stroke-dashoffset:-363}}
+.lcd{display:grid;grid-template-columns:auto 1fr;gap:4px 18px;font-size:12px;letter-spacing:.03em;color:#ffc88a}
+.lcd span{color:#eb9b5e}
+.lcd strong{font-weight:500;overflow-wrap:anywhere}
+.work,.transport{border-top:1px solid var(--lip);box-shadow:inset 0 1px #fff4;padding:26px 30px;display:flex;gap:34px}
+.channels{width:205px;flex:none;display:flex;flex-direction:column;gap:10px}
+.channels button,.transport button,.stepper button,.keys button,#replace,#copy,#reveal{background:linear-gradient(#fff1,transparent),var(--button);border:1px solid var(--edge);border-radius:6px;box-shadow:inset 0 1px 1px #fff6,0 2px var(--base),0 3px var(--edge),0 4px 4px #0002;min-height:43px;color:var(--text);transition:transform .1s,box-shadow .1s}
+.channels button{display:grid;grid-template-columns:23px 1fr 10px;justify-items:start;gap:9px;font-size:14px}
+.channels button span{font:11px var(--mono);color:var(--muted)}
+.channels button i{width:10px;height:6px;background:#181a17;box-shadow:0 1px #fff5,inset 0 1px 3px #000a;border-radius:1px}
+.channels button.pending i{background:#ff7424;box-shadow:0 0 5px #ff6200}
+.channels button[aria-pressed=true],.keys button[aria-pressed=true]{background:#30322f;color:#fff;box-shadow:inset 0 2px 4px #0006,0 1px 0 #fffa;border-color:#1a1a19;transform:translateY(2px)}
+.channels button[aria-pressed=true] span{color:#ffae76}
+.channels button[aria-pressed=true] i{background:#ff7325;box-shadow:0 0 7px #ff6200}
+.panel{flex:1;border-left:1px solid var(--line);padding-left:32px}
+h2{font-size:24px;letter-spacing:-.04em;font-weight:700}
+.hint{margin:6px 0 8px}
+.row{padding:16px 0}
+.row+.row,.setting+.setting{border-top:1px solid var(--line)}
+.row+.row{padding-bottom:10px}
+.row strong,.setting b,.setting label{font-size:16px;letter-spacing:-.025em}
+.row small{max-width:425px}
+.row input[type=checkbox]{width:64px;height:33px;background:#272a26;border:2px solid #141513;border-radius:6px;box-shadow:inset 0 4px 6px #0009,0 1px #fff9;position:relative;padding:2px}
+.row input[type=checkbox]:before{width:29px;height:25px;background:repeating-linear-gradient(90deg,transparent 0 3px,#0002 3px 4px) center / 14px 14px no-repeat,linear-gradient(#fff,#d0cfc6);border-radius:3px;box-shadow:0 1px 3px #000b,inset 0 -2px #0002}
+.row input[type=checkbox]:checked:before{transform:translateX(27px);background:repeating-linear-gradient(90deg,transparent 0 3px,#0002 3px 4px) center / 14px 14px no-repeat,linear-gradient(#ff964e,#ff590f)}
+.row input[type=checkbox]:after{content:"0";position:absolute;right:8px;top:7px;font:600 12px var(--mono);color:#e9e6d5}
+.row input[type=checkbox]:checked:after{content:"I";left:9px;color:#ff964e}
+#replace,#copy,#reveal{min-height:31px;padding:6px 11px;font-size:12px}
+.separate{margin-top:13px;font-size:12px}
+.transport{align-items:center;gap:13px;padding-block:20px 24px}
+#count{margin-right:auto;font:600 11px var(--mono);letter-spacing:.06em;color:var(--muted)}
+.transport button{padding:10px 20px}
+button#review{background:linear-gradient(#ff8848,#ff6423);border-color:#993d13;box-shadow:inset 0 1px #fff6,0 2px #b54413,0 3px #6b321c,0 4px 5px #0003;color:#251913}
+.transport button:disabled,#review:disabled{filter:saturate(.25);opacity:.68}
+main button:hover:not(:disabled){border-color:var(--accent)}
+main button:active:not(:disabled){transform:translateY(2px);box-shadow:inset 0 2px 3px #0003}
+.setting{padding:16px 0;display:flex;align-items:center;justify-content:space-between;gap:10px}
+.keys,.stepper{display:flex;gap:5px}
+.keys button{min-width:48px;font:600 13px var(--mono);padding:9px}
+.stepper button{width:42px;font-size:18px}
+.stepper input{width:85px;text-align:center;appearance:textfield;background:#202522;color:#ffad63;font:16px var(--mono)}
+.stepper input::-webkit-inner-spin-button{appearance:none}
+.two,dl{margin-top:22px}
+dl{display:grid;grid-template-columns:1fr 1fr}
+dd{font-size:14px}
+dl div:last-child{grid-column:1/-1}
+.value{background:var(--surface)}
+.badge{vertical-align:middle;letter-spacing:0;font:12px var(--mono)}
+@media(max-width:850px){
+.channels{width:165px}.work{gap:20px}.panel{padding-left:19px}
+.keys button{min-width:40px}
+.setting{flex-wrap:wrap}
+}
+@media(max-width:710px){
+header,main{width:calc(100% - 24px)}
+header{padding:14px 3px;gap:10px;flex-wrap:wrap}
+nav{gap:12px}
+nav a{font-size:11px}
+.theme-switch button{padding:5px;font-size:10px}
+.face{padding:18px 16px}
+.nameplate{gap:15px;margin-bottom:16px}
+.brand{font-size:20px}
+.stamp{width:26px;height:17px;background-size:auto}
+.vent{max-width:80px;height:16px}
+.model{font-size:13px}
+.screen{padding:20px 17px}
+.signal,.connected{font-size:9px;letter-spacing:.04em}
+.signal{gap:9px}
+.signal>span+span{padding-left:9px}
+h1{font-size:34px;margin:10px 0 17px}
+.pixels{position:absolute;width:33%;max-width:150px;right:15px;top:19px}
+.lcd{font-size:10.5px;gap:6px 10px;letter-spacing:0}
+.work{display:block;padding:16px}
+.channels{width:auto;display:grid;grid-template-columns:repeat(6,1fr);gap:9px 6px}
+.channels button{display:flex;justify-content:space-between;grid-column:span 2;font-size:12px;letter-spacing:-.02em;padding:6px 8px;gap:3px;min-height:38px}
+.channels button span{display:none}
+.channels button:nth-child(n+4){grid-column:span 3}
+.channels button i{width:7px;height:5px}
+.panel{padding:23px 0 4px;border:0}
+h2{font-size:22px}
+.row{gap:12px}
+.row strong{font-size:15px}
+.row small,.hint{font-size:13px}
+.transport{padding:15px 16px 19px;gap:9px;flex-wrap:wrap;justify-content:flex-end}
+#count{flex-basis:100%;font-size:10.5px}
+.transport button{padding:8px 13px;flex:1}
+#review{flex:1.6}
+.keys button{padding:7px;min-width:41px}
+.stepper input{width:61px}
+.stepper button{width:36px}
+}
+@media(max-width:375px){
+.pixels{width:28%;top:27px}
+.channels button{justify-content:center}
+.channels i{display:none}
+.keys button{min-width:36px}
+}
+
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+
+<header><nav aria-label="Main"><a href="/">Dashboard</a><a href="/history">History</a><a href="#settings" aria-current="page">Settings</a></nav><div class="theme-switch" role="group" aria-label="Theme"><button data-theme-choice="system">System</button><button data-theme-choice="light">Light</button><button data-theme-choice="dark">Dark</button></div></header>
+<main>
+<div class="face">
+<div class="nameplate"><a href="/" class="brand"><span class="stamp" aria-hidden="true"></span>ShareBridge</a><div class="vent"></div><span class="model">SB<span> / </span>01</span></div>
+<div class="screen">
+<div class="readout"><div class="signal"><span class="connected">Connected</span><span>AGENT</span></div><h1>Settings</h1>
+<div class="lcd"><span>Access</span> <strong id="displayAccess"></strong><span>Defaults</span> <strong id="displayDefaults"></strong></div></div>
+<svg class="pixels" aria-hidden="true" viewBox="0 0 363 165"><path d="M0 90h2.4v2.4h-2.4ZM0 93h2.4v2.4h-2.4ZM0 99h2.4v2.4h-2.4ZM0 102h2.4v2.4h-2.4ZM0 129h2.4v2.4h-2.4ZM0 138h2.4v2.4h-2.4ZM0 150h2.4v2.4h-2.4ZM3 90h2.4v2.4h-2.4ZM3 93h2.4v2.4h-2.4ZM3 99h2.4v2.4h-2.4ZM3 102h2.4v2.4h-2.4ZM3 126h2.4v2.4h-2.4ZM3 138h2.4v2.4h-2.4ZM3 150h2.4v2.4h-2.4ZM6 90h2.4v2.4h-2.4ZM6 93h2.4v2.4h-2.4ZM6 96h2.4v2.4h-2.4ZM6 99h2.4v2.4h-2.4ZM6 102h2.4v2.4h-2.4ZM6 126h2.4v2.4h-2.4ZM6 138h2.4v2.4h-2.4ZM6 150h2.4v2.4h-2.4ZM9 90h2.4v2.4h-2.4ZM9 93h2.4v2.4h-2.4ZM9 99h2.4v2.4h-2.4ZM9 102h2.4v2.4h-2.4ZM9 126h2.4v2.4h-2.4ZM9 138h2.4v2.4h-2.4ZM9 150h2.4v2.4h-2.4ZM12 87h2.4v2.4h-2.4ZM12 90h2.4v2.4h-2.4ZM12 99h2.4v2.4h-2.4ZM12 102h2.4v2.4h-2.4ZM12 126h2.4v2.4h-2.4ZM12 138h2.4v2.4h-2.4ZM12 150h2.4v2.4h-2.4ZM15 87h2.4v2.4h-2.4ZM15 90h2.4v2.4h-2.4ZM15 99h2.4v2.4h-2.4ZM15 102h2.4v2.4h-2.4ZM15 126h2.4v2.4h-2.4ZM15 138h2.4v2.4h-2.4ZM15 150h2.4v2.4h-2.4ZM18 87h2.4v2.4h-2.4ZM18 90h2.4v2.4h-2.4ZM18 93h2.4v2.4h-2.4ZM18 96h2.4v2.4h-2.4ZM18 99h2.4v2.4h-2.4ZM18 102h2.4v2.4h-2.4ZM18 126h2.4v2.4h-2.4ZM18 138h2.4v2.4h-2.4ZM18 150h2.4v2.4h-2.4ZM21 84h2.4v2.4h-2.4ZM21 87h2.4v2.4h-2.4ZM21 99h2.4v2.4h-2.4ZM21 102h2.4v2.4h-2.4ZM21 126h2.4v2.4h-2.4ZM21 138h2.4v2.4h-2.4ZM21 150h2.4v2.4h-2.4ZM24 84h2.4v2.4h-2.4ZM24 87h2.4v2.4h-2.4ZM24 99h2.4v2.4h-2.4ZM24 102h2.4v2.4h-2.4ZM24 126h2.4v2.4h-2.4ZM24 138h2.4v2.4h-2.4ZM24 153h2.4v2.4h-2.4ZM27 81h2.4v2.4h-2.4ZM27 84h2.4v2.4h-2.4ZM27 99h2.4v2.4h-2.4ZM27 102h2.4v2.4h-2.4ZM27 126h2.4v2.4h-2.4ZM27 141h2.4v2.4h-2.4ZM27 153h2.4v2.4h-2.4ZM30 81h2.4v2.4h-2.4ZM30 84h2.4v2.4h-2.4ZM30 87h2.4v2.4h-2.4ZM30 90h2.4v2.4h-2.4ZM30 93h2.4v2.4h-2.4ZM30 96h2.4v2.4h-2.4ZM30 99h2.4v2.4h-2.4ZM30 102h2.4v2.4h-2.4ZM30 129h2.4v2.4h-2.4ZM30 141h2.4v2.4h-2.4ZM30 153h2.4v2.4h-2.4ZM33 78h2.4v2.4h-2.4ZM33 81h2.4v2.4h-2.4ZM33 99h2.4v2.4h-2.4ZM33 102h2.4v2.4h-2.4ZM33 129h2.4v2.4h-2.4ZM33 141h2.4v2.4h-2.4ZM33 156h2.4v2.4h-2.4ZM36 75h2.4v2.4h-2.4ZM36 78h2.4v2.4h-2.4ZM36 99h2.4v2.4h-2.4ZM36 102h2.4v2.4h-2.4ZM36 129h2.4v2.4h-2.4ZM36 144h2.4v2.4h-2.4ZM36 156h2.4v2.4h-2.4ZM39 75h2.4v2.4h-2.4ZM39 78h2.4v2.4h-2.4ZM39 99h2.4v2.4h-2.4ZM39 102h2.4v2.4h-2.4ZM39 132h2.4v2.4h-2.4ZM39 144h2.4v2.4h-2.4ZM39 156h2.4v2.4h-2.4ZM42 72h2.4v2.4h-2.4ZM42 75h2.4v2.4h-2.4ZM42 78h2.4v2.4h-2.4ZM42 81h2.4v2.4h-2.4ZM42 84h2.4v2.4h-2.4ZM42 87h2.4v2.4h-2.4ZM42 90h2.4v2.4h-2.4ZM42 93h2.4v2.4h-2.4ZM42 96h2.4v2.4h-2.4ZM42 99h2.4v2.4h-2.4ZM42 102h2.4v2.4h-2.4ZM42 132h2.4v2.4h-2.4ZM42 144h2.4v2.4h-2.4ZM42 156h2.4v2.4h-2.4ZM45 69h2.4v2.4h-2.4ZM45 72h2.4v2.4h-2.4ZM45 99h2.4v2.4h-2.4ZM45 102h2.4v2.4h-2.4ZM45 132h2.4v2.4h-2.4ZM45 144h2.4v2.4h-2.4ZM45 156h2.4v2.4h-2.4ZM48 66h2.4v2.4h-2.4ZM48 69h2.4v2.4h-2.4ZM48 99h2.4v2.4h-2.4ZM48 102h2.4v2.4h-2.4ZM48 132h2.4v2.4h-2.4ZM48 144h2.4v2.4h-2.4ZM48 156h2.4v2.4h-2.4ZM51 63h2.4v2.4h-2.4ZM51 66h2.4v2.4h-2.4ZM51 99h2.4v2.4h-2.4ZM51 102h2.4v2.4h-2.4ZM51 132h2.4v2.4h-2.4ZM51 144h2.4v2.4h-2.4ZM51 156h2.4v2.4h-2.4ZM54 57h2.4v2.4h-2.4ZM54 60h2.4v2.4h-2.4ZM54 63h2.4v2.4h-2.4ZM54 66h2.4v2.4h-2.4ZM54 69h2.4v2.4h-2.4ZM54 72h2.4v2.4h-2.4ZM54 75h2.4v2.4h-2.4ZM54 78h2.4v2.4h-2.4ZM54 81h2.4v2.4h-2.4ZM54 84h2.4v2.4h-2.4ZM54 87h2.4v2.4h-2.4ZM54 90h2.4v2.4h-2.4ZM54 93h2.4v2.4h-2.4ZM54 96h2.4v2.4h-2.4ZM54 99h2.4v2.4h-2.4ZM54 102h2.4v2.4h-2.4ZM54 132h2.4v2.4h-2.4ZM54 144h2.4v2.4h-2.4ZM54 156h2.4v2.4h-2.4ZM57 54h2.4v2.4h-2.4ZM57 57h2.4v2.4h-2.4ZM57 99h2.4v2.4h-2.4ZM57 102h2.4v2.4h-2.4ZM57 132h2.4v2.4h-2.4ZM57 144h2.4v2.4h-2.4ZM57 156h2.4v2.4h-2.4ZM60 51h2.4v2.4h-2.4ZM60 54h2.4v2.4h-2.4ZM60 99h2.4v2.4h-2.4ZM60 102h2.4v2.4h-2.4ZM60 132h2.4v2.4h-2.4ZM60 144h2.4v2.4h-2.4ZM60 153h2.4v2.4h-2.4ZM63 48h2.4v2.4h-2.4ZM63 51h2.4v2.4h-2.4ZM63 99h2.4v2.4h-2.4ZM63 102h2.4v2.4h-2.4ZM63 132h2.4v2.4h-2.4ZM63 144h2.4v2.4h-2.4ZM63 153h2.4v2.4h-2.4ZM66 42h2.4v2.4h-2.4ZM66 45h2.4v2.4h-2.4ZM66 48h2.4v2.4h-2.4ZM66 51h2.4v2.4h-2.4ZM66 54h2.4v2.4h-2.4ZM66 57h2.4v2.4h-2.4ZM66 60h2.4v2.4h-2.4ZM66 63h2.4v2.4h-2.4ZM66 66h2.4v2.4h-2.4ZM66 69h2.4v2.4h-2.4ZM66 72h2.4v2.4h-2.4ZM66 75h2.4v2.4h-2.4ZM66 78h2.4v2.4h-2.4ZM66 81h2.4v2.4h-2.4ZM66 84h2.4v2.4h-2.4ZM66 87h2.4v2.4h-2.4ZM66 90h2.4v2.4h-2.4ZM66 93h2.4v2.4h-2.4ZM66 96h2.4v2.4h-2.4ZM66 99h2.4v2.4h-2.4ZM66 102h2.4v2.4h-2.4ZM66 132h2.4v2.4h-2.4ZM66 141h2.4v2.4h-2.4ZM66 153h2.4v2.4h-2.4ZM69 39h2.4v2.4h-2.4ZM69 42h2.4v2.4h-2.4ZM69 99h2.4v2.4h-2.4ZM69 102h2.4v2.4h-2.4ZM69 120h2.4v2.4h-2.4ZM69 129h2.4v2.4h-2.4ZM69 141h2.4v2.4h-2.4ZM69 150h2.4v2.4h-2.4ZM72 33h2.4v2.4h-2.4ZM72 36h2.4v2.4h-2.4ZM72 99h2.4v2.4h-2.4ZM72 102h2.4v2.4h-2.4ZM72 120h2.4v2.4h-2.4ZM72 129h2.4v2.4h-2.4ZM72 141h2.4v2.4h-2.4ZM72 150h2.4v2.4h-2.4ZM75 12h2.4v2.4h-2.4ZM75 15h2.4v2.4h-2.4ZM75 18h2.4v2.4h-2.4ZM75 21h2.4v2.4h-2.4ZM75 24h2.4v2.4h-2.4ZM75 27h2.4v2.4h-2.4ZM75 30h2.4v2.4h-2.4ZM75 33h2.4v2.4h-2.4ZM75 36h2.4v2.4h-2.4ZM75 39h2.4v2.4h-2.4ZM75 42h2.4v2.4h-2.4ZM75 45h2.4v2.4h-2.4ZM75 48h2.4v2.4h-2.4ZM75 51h2.4v2.4h-2.4ZM75 54h2.4v2.4h-2.4ZM75 57h2.4v2.4h-2.4ZM75 60h2.4v2.4h-2.4ZM75 63h2.4v2.4h-2.4ZM75 66h2.4v2.4h-2.4ZM75 69h2.4v2.4h-2.4ZM75 72h2.4v2.4h-2.4ZM75 75h2.4v2.4h-2.4ZM75 78h2.4v2.4h-2.4ZM75 81h2.4v2.4h-2.4ZM75 84h2.4v2.4h-2.4ZM75 87h2.4v2.4h-2.4ZM75 90h2.4v2.4h-2.4ZM75 93h2.4v2.4h-2.4ZM75 96h2.4v2.4h-2.4ZM75 99h2.4v2.4h-2.4ZM75 102h2.4v2.4h-2.4ZM75 105h2.4v2.4h-2.4ZM75 108h2.4v2.4h-2.4ZM75 111h2.4v2.4h-2.4ZM75 114h2.4v2.4h-2.4ZM75 117h2.4v2.4h-2.4ZM75 120h2.4v2.4h-2.4ZM75 129h2.4v2.4h-2.4ZM75 138h2.4v2.4h-2.4ZM75 150h2.4v2.4h-2.4ZM78 9h2.4v2.4h-2.4ZM78 12h2.4v2.4h-2.4ZM78 15h2.4v2.4h-2.4ZM78 18h2.4v2.4h-2.4ZM78 21h2.4v2.4h-2.4ZM78 24h2.4v2.4h-2.4ZM78 27h2.4v2.4h-2.4ZM78 30h2.4v2.4h-2.4ZM78 33h2.4v2.4h-2.4ZM78 36h2.4v2.4h-2.4ZM78 39h2.4v2.4h-2.4ZM78 42h2.4v2.4h-2.4ZM78 45h2.4v2.4h-2.4ZM78 48h2.4v2.4h-2.4ZM78 51h2.4v2.4h-2.4ZM78 54h2.4v2.4h-2.4ZM78 57h2.4v2.4h-2.4ZM78 60h2.4v2.4h-2.4ZM78 63h2.4v2.4h-2.4ZM78 66h2.4v2.4h-2.4ZM78 69h2.4v2.4h-2.4ZM78 72h2.4v2.4h-2.4ZM78 75h2.4v2.4h-2.4ZM78 78h2.4v2.4h-2.4ZM78 81h2.4v2.4h-2.4ZM78 84h2.4v2.4h-2.4ZM78 87h2.4v2.4h-2.4ZM78 90h2.4v2.4h-2.4ZM78 93h2.4v2.4h-2.4ZM78 96h2.4v2.4h-2.4ZM78 99h2.4v2.4h-2.4ZM78 102h2.4v2.4h-2.4ZM78 105h2.4v2.4h-2.4ZM78 108h2.4v2.4h-2.4ZM78 111h2.4v2.4h-2.4ZM78 114h2.4v2.4h-2.4ZM78 117h2.4v2.4h-2.4ZM78 120h2.4v2.4h-2.4ZM78 126h2.4v2.4h-2.4ZM78 138h2.4v2.4h-2.4ZM78 150h2.4v2.4h-2.4ZM81 12h2.4v2.4h-2.4ZM81 15h2.4v2.4h-2.4ZM81 18h2.4v2.4h-2.4ZM81 21h2.4v2.4h-2.4ZM81 24h2.4v2.4h-2.4ZM81 27h2.4v2.4h-2.4ZM81 30h2.4v2.4h-2.4ZM81 33h2.4v2.4h-2.4ZM81 36h2.4v2.4h-2.4ZM81 39h2.4v2.4h-2.4ZM81 42h2.4v2.4h-2.4ZM81 45h2.4v2.4h-2.4ZM81 48h2.4v2.4h-2.4ZM81 51h2.4v2.4h-2.4ZM81 54h2.4v2.4h-2.4ZM81 57h2.4v2.4h-2.4ZM81 60h2.4v2.4h-2.4ZM81 63h2.4v2.4h-2.4ZM81 66h2.4v2.4h-2.4ZM81 69h2.4v2.4h-2.4ZM81 72h2.4v2.4h-2.4ZM81 75h2.4v2.4h-2.4ZM81 78h2.4v2.4h-2.4ZM81 81h2.4v2.4h-2.4ZM81 84h2.4v2.4h-2.4ZM81 87h2.4v2.4h-2.4ZM81 90h2.4v2.4h-2.4ZM81 93h2.4v2.4h-2.4ZM81 96h2.4v2.4h-2.4ZM81 99h2.4v2.4h-2.4ZM81 102h2.4v2.4h-2.4ZM81 105h2.4v2.4h-2.4ZM81 108h2.4v2.4h-2.4ZM81 111h2.4v2.4h-2.4ZM81 114h2.4v2.4h-2.4ZM81 117h2.4v2.4h-2.4ZM81 120h2.4v2.4h-2.4ZM81 126h2.4v2.4h-2.4ZM81 138h2.4v2.4h-2.4ZM81 150h2.4v2.4h-2.4ZM84 30h2.4v2.4h-2.4ZM84 33h2.4v2.4h-2.4ZM84 99h2.4v2.4h-2.4ZM84 102h2.4v2.4h-2.4ZM84 120h2.4v2.4h-2.4ZM84 126h2.4v2.4h-2.4ZM84 138h2.4v2.4h-2.4ZM84 150h2.4v2.4h-2.4ZM87 33h2.4v2.4h-2.4ZM87 36h2.4v2.4h-2.4ZM87 99h2.4v2.4h-2.4ZM87 102h2.4v2.4h-2.4ZM87 120h2.4v2.4h-2.4ZM87 126h2.4v2.4h-2.4ZM87 138h2.4v2.4h-2.4ZM87 150h2.4v2.4h-2.4ZM90 36h2.4v2.4h-2.4ZM90 39h2.4v2.4h-2.4ZM90 42h2.4v2.4h-2.4ZM90 45h2.4v2.4h-2.4ZM90 48h2.4v2.4h-2.4ZM90 51h2.4v2.4h-2.4ZM90 54h2.4v2.4h-2.4ZM90 57h2.4v2.4h-2.4ZM90 60h2.4v2.4h-2.4ZM90 63h2.4v2.4h-2.4ZM90 66h2.4v2.4h-2.4ZM90 69h2.4v2.4h-2.4ZM90 72h2.4v2.4h-2.4ZM90 75h2.4v2.4h-2.4ZM90 78h2.4v2.4h-2.4ZM90 81h2.4v2.4h-2.4ZM90 84h2.4v2.4h-2.4ZM90 87h2.4v2.4h-2.4ZM90 90h2.4v2.4h-2.4ZM90 93h2.4v2.4h-2.4ZM90 96h2.4v2.4h-2.4ZM90 99h2.4v2.4h-2.4ZM90 102h2.4v2.4h-2.4ZM90 126h2.4v2.4h-2.4ZM90 138h2.4v2.4h-2.4ZM90 150h2.4v2.4h-2.4ZM93 39h2.4v2.4h-2.4ZM93 42h2.4v2.4h-2.4ZM93 99h2.4v2.4h-2.4ZM93 102h2.4v2.4h-2.4ZM93 126h2.4v2.4h-2.4ZM93 138h2.4v2.4h-2.4ZM93 150h2.4v2.4h-2.4ZM96 42h2.4v2.4h-2.4ZM96 45h2.4v2.4h-2.4ZM96 99h2.4v2.4h-2.4ZM96 102h2.4v2.4h-2.4ZM96 126h2.4v2.4h-2.4ZM96 138h2.4v2.4h-2.4ZM96 150h2.4v2.4h-2.4ZM99 45h2.4v2.4h-2.4ZM99 48h2.4v2.4h-2.4ZM99 99h2.4v2.4h-2.4ZM99 102h2.4v2.4h-2.4ZM99 126h2.4v2.4h-2.4ZM99 138h2.4v2.4h-2.4ZM99 153h2.4v2.4h-2.4ZM102 48h2.4v2.4h-2.4ZM102 51h2.4v2.4h-2.4ZM102 54h2.4v2.4h-2.4ZM102 57h2.4v2.4h-2.4ZM102 60h2.4v2.4h-2.4ZM102 63h2.4v2.4h-2.4ZM102 66h2.4v2.4h-2.4ZM102 69h2.4v2.4h-2.4ZM102 72h2.4v2.4h-2.4ZM102 75h2.4v2.4h-2.4ZM102 78h2.4v2.4h-2.4ZM102 81h2.4v2.4h-2.4ZM102 84h2.4v2.4h-2.4ZM102 87h2.4v2.4h-2.4ZM102 90h2.4v2.4h-2.4ZM102 93h2.4v2.4h-2.4ZM102 96h2.4v2.4h-2.4ZM102 99h2.4v2.4h-2.4ZM102 102h2.4v2.4h-2.4ZM102 126h2.4v2.4h-2.4ZM102 141h2.4v2.4h-2.4ZM102 153h2.4v2.4h-2.4ZM105 51h2.4v2.4h-2.4ZM105 54h2.4v2.4h-2.4ZM105 99h2.4v2.4h-2.4ZM105 102h2.4v2.4h-2.4ZM105 126h2.4v2.4h-2.4ZM105 141h2.4v2.4h-2.4ZM105 153h2.4v2.4h-2.4ZM108 54h2.4v2.4h-2.4ZM108 57h2.4v2.4h-2.4ZM108 99h2.4v2.4h-2.4ZM108 102h2.4v2.4h-2.4ZM108 129h2.4v2.4h-2.4ZM108 141h2.4v2.4h-2.4ZM108 156h2.4v2.4h-2.4ZM111 54h2.4v2.4h-2.4ZM111 57h2.4v2.4h-2.4ZM111 99h2.4v2.4h-2.4ZM111 102h2.4v2.4h-2.4ZM111 129h2.4v2.4h-2.4ZM111 144h2.4v2.4h-2.4ZM111 156h2.4v2.4h-2.4ZM114 57h2.4v2.4h-2.4ZM114 60h2.4v2.4h-2.4ZM114 63h2.4v2.4h-2.4ZM114 66h2.4v2.4h-2.4ZM114 69h2.4v2.4h-2.4ZM114 72h2.4v2.4h-2.4ZM114 75h2.4v2.4h-2.4ZM114 78h2.4v2.4h-2.4ZM114 81h2.4v2.4h-2.4ZM114 84h2.4v2.4h-2.4ZM114 87h2.4v2.4h-2.4ZM114 90h2.4v2.4h-2.4ZM114 93h2.4v2.4h-2.4ZM114 96h2.4v2.4h-2.4ZM114 99h2.4v2.4h-2.4ZM114 102h2.4v2.4h-2.4ZM114 132h2.4v2.4h-2.4ZM114 144h2.4v2.4h-2.4ZM114 156h2.4v2.4h-2.4ZM117 60h2.4v2.4h-2.4ZM117 63h2.4v2.4h-2.4ZM117 99h2.4v2.4h-2.4ZM117 102h2.4v2.4h-2.4ZM117 132h2.4v2.4h-2.4ZM117 144h2.4v2.4h-2.4ZM117 156h2.4v2.4h-2.4ZM120 60h2.4v2.4h-2.4ZM120 63h2.4v2.4h-2.4ZM120 99h2.4v2.4h-2.4ZM120 102h2.4v2.4h-2.4ZM120 132h2.4v2.4h-2.4ZM120 144h2.4v2.4h-2.4ZM120 156h2.4v2.4h-2.4ZM123 63h2.4v2.4h-2.4ZM123 66h2.4v2.4h-2.4ZM123 99h2.4v2.4h-2.4ZM123 102h2.4v2.4h-2.4ZM123 132h2.4v2.4h-2.4ZM123 144h2.4v2.4h-2.4ZM123 156h2.4v2.4h-2.4ZM126 66h2.4v2.4h-2.4ZM126 69h2.4v2.4h-2.4ZM126 72h2.4v2.4h-2.4ZM126 75h2.4v2.4h-2.4ZM126 78h2.4v2.4h-2.4ZM126 81h2.4v2.4h-2.4ZM126 84h2.4v2.4h-2.4ZM126 87h2.4v2.4h-2.4ZM126 90h2.4v2.4h-2.4ZM126 93h2.4v2.4h-2.4ZM126 96h2.4v2.4h-2.4ZM126 99h2.4v2.4h-2.4ZM126 102h2.4v2.4h-2.4ZM126 132h2.4v2.4h-2.4ZM126 144h2.4v2.4h-2.4ZM126 156h2.4v2.4h-2.4ZM129 66h2.4v2.4h-2.4ZM129 69h2.4v2.4h-2.4ZM129 99h2.4v2.4h-2.4ZM129 102h2.4v2.4h-2.4ZM129 132h2.4v2.4h-2.4ZM129 144h2.4v2.4h-2.4ZM129 156h2.4v2.4h-2.4ZM132 69h2.4v2.4h-2.4ZM132 72h2.4v2.4h-2.4ZM132 99h2.4v2.4h-2.4ZM132 102h2.4v2.4h-2.4ZM132 132h2.4v2.4h-2.4ZM132 144h2.4v2.4h-2.4ZM132 156h2.4v2.4h-2.4ZM135 69h2.4v2.4h-2.4ZM135 72h2.4v2.4h-2.4ZM135 99h2.4v2.4h-2.4ZM135 102h2.4v2.4h-2.4ZM135 132h2.4v2.4h-2.4ZM135 144h2.4v2.4h-2.4ZM135 156h2.4v2.4h-2.4ZM138 72h2.4v2.4h-2.4ZM138 75h2.4v2.4h-2.4ZM138 78h2.4v2.4h-2.4ZM138 81h2.4v2.4h-2.4ZM138 84h2.4v2.4h-2.4ZM138 87h2.4v2.4h-2.4ZM138 90h2.4v2.4h-2.4ZM138 93h2.4v2.4h-2.4ZM138 96h2.4v2.4h-2.4ZM138 99h2.4v2.4h-2.4ZM138 102h2.4v2.4h-2.4ZM138 132h2.4v2.4h-2.4ZM138 144h2.4v2.4h-2.4ZM138 153h2.4v2.4h-2.4ZM141 72h2.4v2.4h-2.4ZM141 75h2.4v2.4h-2.4ZM141 99h2.4v2.4h-2.4ZM141 102h2.4v2.4h-2.4ZM141 132h2.4v2.4h-2.4ZM141 141h2.4v2.4h-2.4ZM141 153h2.4v2.4h-2.4ZM144 75h2.4v2.4h-2.4ZM144 78h2.4v2.4h-2.4ZM144 99h2.4v2.4h-2.4ZM144 102h2.4v2.4h-2.4ZM144 129h2.4v2.4h-2.4ZM144 141h2.4v2.4h-2.4ZM144 150h2.4v2.4h-2.4ZM147 75h2.4v2.4h-2.4ZM147 78h2.4v2.4h-2.4ZM147 99h2.4v2.4h-2.4ZM147 102h2.4v2.4h-2.4ZM147 129h2.4v2.4h-2.4ZM147 141h2.4v2.4h-2.4ZM147 150h2.4v2.4h-2.4ZM150 75h2.4v2.4h-2.4ZM150 78h2.4v2.4h-2.4ZM150 81h2.4v2.4h-2.4ZM150 84h2.4v2.4h-2.4ZM150 87h2.4v2.4h-2.4ZM150 90h2.4v2.4h-2.4ZM150 93h2.4v2.4h-2.4ZM150 96h2.4v2.4h-2.4ZM150 99h2.4v2.4h-2.4ZM150 102h2.4v2.4h-2.4ZM150 129h2.4v2.4h-2.4ZM150 138h2.4v2.4h-2.4ZM150 150h2.4v2.4h-2.4ZM153 78h2.4v2.4h-2.4ZM153 81h2.4v2.4h-2.4ZM153 99h2.4v2.4h-2.4ZM153 102h2.4v2.4h-2.4ZM153 126h2.4v2.4h-2.4ZM153 138h2.4v2.4h-2.4ZM153 150h2.4v2.4h-2.4ZM156 78h2.4v2.4h-2.4ZM156 81h2.4v2.4h-2.4ZM156 99h2.4v2.4h-2.4ZM156 102h2.4v2.4h-2.4ZM156 126h2.4v2.4h-2.4ZM156 138h2.4v2.4h-2.4ZM156 150h2.4v2.4h-2.4ZM159 78h2.4v2.4h-2.4ZM159 81h2.4v2.4h-2.4ZM159 99h2.4v2.4h-2.4ZM159 102h2.4v2.4h-2.4ZM159 126h2.4v2.4h-2.4ZM159 138h2.4v2.4h-2.4ZM159 150h2.4v2.4h-2.4ZM162 78h2.4v2.4h-2.4ZM162 81h2.4v2.4h-2.4ZM162 84h2.4v2.4h-2.4ZM162 87h2.4v2.4h-2.4ZM162 90h2.4v2.4h-2.4ZM162 93h2.4v2.4h-2.4ZM162 96h2.4v2.4h-2.4ZM162 99h2.4v2.4h-2.4ZM162 102h2.4v2.4h-2.4ZM162 126h2.4v2.4h-2.4ZM162 138h2.4v2.4h-2.4ZM162 150h2.4v2.4h-2.4ZM165 81h2.4v2.4h-2.4ZM165 84h2.4v2.4h-2.4ZM165 99h2.4v2.4h-2.4ZM165 102h2.4v2.4h-2.4ZM165 126h2.4v2.4h-2.4ZM165 138h2.4v2.4h-2.4ZM165 150h2.4v2.4h-2.4ZM168 81h2.4v2.4h-2.4ZM168 84h2.4v2.4h-2.4ZM168 99h2.4v2.4h-2.4ZM168 102h2.4v2.4h-2.4ZM168 126h2.4v2.4h-2.4ZM168 138h2.4v2.4h-2.4ZM168 150h2.4v2.4h-2.4ZM171 81h2.4v2.4h-2.4ZM171 84h2.4v2.4h-2.4ZM171 99h2.4v2.4h-2.4ZM171 102h2.4v2.4h-2.4ZM171 126h2.4v2.4h-2.4ZM171 138h2.4v2.4h-2.4ZM171 150h2.4v2.4h-2.4ZM174 81h2.4v2.4h-2.4ZM174 84h2.4v2.4h-2.4ZM174 87h2.4v2.4h-2.4ZM174 90h2.4v2.4h-2.4ZM174 93h2.4v2.4h-2.4ZM174 96h2.4v2.4h-2.4ZM174 99h2.4v2.4h-2.4ZM174 102h2.4v2.4h-2.4ZM174 126h2.4v2.4h-2.4ZM174 138h2.4v2.4h-2.4ZM174 153h2.4v2.4h-2.4ZM177 81h2.4v2.4h-2.4ZM177 84h2.4v2.4h-2.4ZM177 99h2.4v2.4h-2.4ZM177 102h2.4v2.4h-2.4ZM177 126h2.4v2.4h-2.4ZM177 141h2.4v2.4h-2.4ZM177 153h2.4v2.4h-2.4ZM180 81h2.4v2.4h-2.4ZM180 84h2.4v2.4h-2.4ZM180 99h2.4v2.4h-2.4ZM180 102h2.4v2.4h-2.4ZM180 126h2.4v2.4h-2.4ZM180 141h2.4v2.4h-2.4ZM180 153h2.4v2.4h-2.4ZM183 81h2.4v2.4h-2.4ZM183 84h2.4v2.4h-2.4ZM183 99h2.4v2.4h-2.4ZM183 102h2.4v2.4h-2.4ZM183 129h2.4v2.4h-2.4ZM183 141h2.4v2.4h-2.4ZM183 156h2.4v2.4h-2.4ZM186 81h2.4v2.4h-2.4ZM186 84h2.4v2.4h-2.4ZM186 87h2.4v2.4h-2.4ZM186 90h2.4v2.4h-2.4ZM186 93h2.4v2.4h-2.4ZM186 96h2.4v2.4h-2.4ZM186 99h2.4v2.4h-2.4ZM186 102h2.4v2.4h-2.4ZM186 129h2.4v2.4h-2.4ZM186 144h2.4v2.4h-2.4ZM186 156h2.4v2.4h-2.4ZM189 81h2.4v2.4h-2.4ZM189 84h2.4v2.4h-2.4ZM189 99h2.4v2.4h-2.4ZM189 102h2.4v2.4h-2.4ZM189 129h2.4v2.4h-2.4ZM189 144h2.4v2.4h-2.4ZM189 156h2.4v2.4h-2.4ZM192 81h2.4v2.4h-2.4ZM192 84h2.4v2.4h-2.4ZM192 99h2.4v2.4h-2.4ZM192 102h2.4v2.4h-2.4ZM192 132h2.4v2.4h-2.4ZM192 144h2.4v2.4h-2.4ZM192 156h2.4v2.4h-2.4ZM195 81h2.4v2.4h-2.4ZM195 84h2.4v2.4h-2.4ZM195 99h2.4v2.4h-2.4ZM195 102h2.4v2.4h-2.4ZM195 132h2.4v2.4h-2.4ZM195 144h2.4v2.4h-2.4ZM195 156h2.4v2.4h-2.4ZM198 78h2.4v2.4h-2.4ZM198 81h2.4v2.4h-2.4ZM198 84h2.4v2.4h-2.4ZM198 87h2.4v2.4h-2.4ZM198 90h2.4v2.4h-2.4ZM198 93h2.4v2.4h-2.4ZM198 96h2.4v2.4h-2.4ZM198 99h2.4v2.4h-2.4ZM198 102h2.4v2.4h-2.4ZM198 132h2.4v2.4h-2.4ZM198 144h2.4v2.4h-2.4ZM198 156h2.4v2.4h-2.4ZM201 78h2.4v2.4h-2.4ZM201 81h2.4v2.4h-2.4ZM201 99h2.4v2.4h-2.4ZM201 102h2.4v2.4h-2.4ZM201 132h2.4v2.4h-2.4ZM201 144h2.4v2.4h-2.4ZM201 156h2.4v2.4h-2.4ZM204 78h2.4v2.4h-2.4ZM204 81h2.4v2.4h-2.4ZM204 99h2.4v2.4h-2.4ZM204 102h2.4v2.4h-2.4ZM204 132h2.4v2.4h-2.4ZM204 144h2.4v2.4h-2.4ZM204 156h2.4v2.4h-2.4ZM207 78h2.4v2.4h-2.4ZM207 81h2.4v2.4h-2.4ZM207 99h2.4v2.4h-2.4ZM207 102h2.4v2.4h-2.4ZM207 132h2.4v2.4h-2.4ZM207 144h2.4v2.4h-2.4ZM207 156h2.4v2.4h-2.4ZM210 75h2.4v2.4h-2.4ZM210 78h2.4v2.4h-2.4ZM210 81h2.4v2.4h-2.4ZM210 84h2.4v2.4h-2.4ZM210 87h2.4v2.4h-2.4ZM210 90h2.4v2.4h-2.4ZM210 93h2.4v2.4h-2.4ZM210 96h2.4v2.4h-2.4ZM210 99h2.4v2.4h-2.4ZM210 102h2.4v2.4h-2.4ZM210 132h2.4v2.4h-2.4ZM210 144h2.4v2.4h-2.4ZM210 156h2.4v2.4h-2.4ZM213 75h2.4v2.4h-2.4ZM213 78h2.4v2.4h-2.4ZM213 99h2.4v2.4h-2.4ZM213 102h2.4v2.4h-2.4ZM213 132h2.4v2.4h-2.4ZM213 144h2.4v2.4h-2.4ZM213 153h2.4v2.4h-2.4ZM216 75h2.4v2.4h-2.4ZM216 78h2.4v2.4h-2.4ZM216 99h2.4v2.4h-2.4ZM216 102h2.4v2.4h-2.4ZM216 132h2.4v2.4h-2.4ZM216 141h2.4v2.4h-2.4ZM216 153h2.4v2.4h-2.4ZM219 72h2.4v2.4h-2.4ZM219 75h2.4v2.4h-2.4ZM219 99h2.4v2.4h-2.4ZM219 102h2.4v2.4h-2.4ZM219 129h2.4v2.4h-2.4ZM219 141h2.4v2.4h-2.4ZM219 153h2.4v2.4h-2.4ZM222 72h2.4v2.4h-2.4ZM222 75h2.4v2.4h-2.4ZM222 78h2.4v2.4h-2.4ZM222 81h2.4v2.4h-2.4ZM222 84h2.4v2.4h-2.4ZM222 87h2.4v2.4h-2.4ZM222 90h2.4v2.4h-2.4ZM222 93h2.4v2.4h-2.4ZM222 96h2.4v2.4h-2.4ZM222 99h2.4v2.4h-2.4ZM222 102h2.4v2.4h-2.4ZM222 129h2.4v2.4h-2.4ZM222 141h2.4v2.4h-2.4ZM222 150h2.4v2.4h-2.4ZM225 69h2.4v2.4h-2.4ZM225 72h2.4v2.4h-2.4ZM225 99h2.4v2.4h-2.4ZM225 102h2.4v2.4h-2.4ZM225 129h2.4v2.4h-2.4ZM225 138h2.4v2.4h-2.4ZM225 150h2.4v2.4h-2.4ZM228 69h2.4v2.4h-2.4ZM228 72h2.4v2.4h-2.4ZM228 99h2.4v2.4h-2.4ZM228 102h2.4v2.4h-2.4ZM228 126h2.4v2.4h-2.4ZM228 138h2.4v2.4h-2.4ZM228 150h2.4v2.4h-2.4ZM231 66h2.4v2.4h-2.4ZM231 69h2.4v2.4h-2.4ZM231 99h2.4v2.4h-2.4ZM231 102h2.4v2.4h-2.4ZM231 126h2.4v2.4h-2.4ZM231 138h2.4v2.4h-2.4ZM231 150h2.4v2.4h-2.4ZM234 66h2.4v2.4h-2.4ZM234 69h2.4v2.4h-2.4ZM234 72h2.4v2.4h-2.4ZM234 75h2.4v2.4h-2.4ZM234 78h2.4v2.4h-2.4ZM234 81h2.4v2.4h-2.4ZM234 84h2.4v2.4h-2.4ZM234 87h2.4v2.4h-2.4ZM234 90h2.4v2.4h-2.4ZM234 93h2.4v2.4h-2.4ZM234 96h2.4v2.4h-2.4ZM234 99h2.4v2.4h-2.4ZM234 102h2.4v2.4h-2.4ZM234 126h2.4v2.4h-2.4ZM234 138h2.4v2.4h-2.4ZM234 150h2.4v2.4h-2.4ZM237 63h2.4v2.4h-2.4ZM237 66h2.4v2.4h-2.4ZM237 99h2.4v2.4h-2.4ZM237 102h2.4v2.4h-2.4ZM237 126h2.4v2.4h-2.4ZM237 138h2.4v2.4h-2.4ZM237 150h2.4v2.4h-2.4ZM240 60h2.4v2.4h-2.4ZM240 63h2.4v2.4h-2.4ZM240 99h2.4v2.4h-2.4ZM240 102h2.4v2.4h-2.4ZM240 126h2.4v2.4h-2.4ZM240 138h2.4v2.4h-2.4ZM240 150h2.4v2.4h-2.4ZM243 60h2.4v2.4h-2.4ZM243 63h2.4v2.4h-2.4ZM243 99h2.4v2.4h-2.4ZM243 102h2.4v2.4h-2.4ZM243 126h2.4v2.4h-2.4ZM243 138h2.4v2.4h-2.4ZM243 150h2.4v2.4h-2.4ZM246 57h2.4v2.4h-2.4ZM246 60h2.4v2.4h-2.4ZM246 63h2.4v2.4h-2.4ZM246 66h2.4v2.4h-2.4ZM246 69h2.4v2.4h-2.4ZM246 72h2.4v2.4h-2.4ZM246 75h2.4v2.4h-2.4ZM246 78h2.4v2.4h-2.4ZM246 81h2.4v2.4h-2.4ZM246 84h2.4v2.4h-2.4ZM246 87h2.4v2.4h-2.4ZM246 90h2.4v2.4h-2.4ZM246 93h2.4v2.4h-2.4ZM246 96h2.4v2.4h-2.4ZM246 99h2.4v2.4h-2.4ZM246 102h2.4v2.4h-2.4ZM246 126h2.4v2.4h-2.4ZM246 138h2.4v2.4h-2.4ZM246 150h2.4v2.4h-2.4ZM249 54h2.4v2.4h-2.4ZM249 57h2.4v2.4h-2.4ZM249 99h2.4v2.4h-2.4ZM249 102h2.4v2.4h-2.4ZM249 126h2.4v2.4h-2.4ZM249 138h2.4v2.4h-2.4ZM249 153h2.4v2.4h-2.4ZM252 54h2.4v2.4h-2.4ZM252 57h2.4v2.4h-2.4ZM252 99h2.4v2.4h-2.4ZM252 102h2.4v2.4h-2.4ZM252 126h2.4v2.4h-2.4ZM252 138h2.4v2.4h-2.4ZM252 153h2.4v2.4h-2.4ZM255 51h2.4v2.4h-2.4ZM255 54h2.4v2.4h-2.4ZM255 99h2.4v2.4h-2.4ZM255 102h2.4v2.4h-2.4ZM255 126h2.4v2.4h-2.4ZM255 141h2.4v2.4h-2.4ZM255 153h2.4v2.4h-2.4ZM258 48h2.4v2.4h-2.4ZM258 51h2.4v2.4h-2.4ZM258 54h2.4v2.4h-2.4ZM258 57h2.4v2.4h-2.4ZM258 60h2.4v2.4h-2.4ZM258 63h2.4v2.4h-2.4ZM258 66h2.4v2.4h-2.4ZM258 69h2.4v2.4h-2.4ZM258 72h2.4v2.4h-2.4ZM258 75h2.4v2.4h-2.4ZM258 78h2.4v2.4h-2.4ZM258 81h2.4v2.4h-2.4ZM258 84h2.4v2.4h-2.4ZM258 87h2.4v2.4h-2.4ZM258 90h2.4v2.4h-2.4ZM258 93h2.4v2.4h-2.4ZM258 96h2.4v2.4h-2.4ZM258 99h2.4v2.4h-2.4ZM258 102h2.4v2.4h-2.4ZM258 129h2.4v2.4h-2.4ZM258 141h2.4v2.4h-2.4ZM258 156h2.4v2.4h-2.4ZM261 45h2.4v2.4h-2.4ZM261 48h2.4v2.4h-2.4ZM261 99h2.4v2.4h-2.4ZM261 102h2.4v2.4h-2.4ZM261 129h2.4v2.4h-2.4ZM261 144h2.4v2.4h-2.4ZM261 156h2.4v2.4h-2.4ZM264 42h2.4v2.4h-2.4ZM264 45h2.4v2.4h-2.4ZM264 99h2.4v2.4h-2.4ZM264 102h2.4v2.4h-2.4ZM264 129h2.4v2.4h-2.4ZM264 144h2.4v2.4h-2.4ZM264 156h2.4v2.4h-2.4ZM267 39h2.4v2.4h-2.4ZM267 42h2.4v2.4h-2.4ZM267 99h2.4v2.4h-2.4ZM267 102h2.4v2.4h-2.4ZM267 132h2.4v2.4h-2.4ZM267 144h2.4v2.4h-2.4ZM267 156h2.4v2.4h-2.4ZM270 36h2.4v2.4h-2.4ZM270 39h2.4v2.4h-2.4ZM270 42h2.4v2.4h-2.4ZM270 45h2.4v2.4h-2.4ZM270 48h2.4v2.4h-2.4ZM270 51h2.4v2.4h-2.4ZM270 54h2.4v2.4h-2.4ZM270 57h2.4v2.4h-2.4ZM270 60h2.4v2.4h-2.4ZM270 63h2.4v2.4h-2.4ZM270 66h2.4v2.4h-2.4ZM270 69h2.4v2.4h-2.4ZM270 72h2.4v2.4h-2.4ZM270 75h2.4v2.4h-2.4ZM270 78h2.4v2.4h-2.4ZM270 81h2.4v2.4h-2.4ZM270 84h2.4v2.4h-2.4ZM270 87h2.4v2.4h-2.4ZM270 90h2.4v2.4h-2.4ZM270 93h2.4v2.4h-2.4ZM270 96h2.4v2.4h-2.4ZM270 99h2.4v2.4h-2.4ZM270 102h2.4v2.4h-2.4ZM270 132h2.4v2.4h-2.4ZM270 144h2.4v2.4h-2.4ZM270 156h2.4v2.4h-2.4ZM273 33h2.4v2.4h-2.4ZM273 36h2.4v2.4h-2.4ZM273 99h2.4v2.4h-2.4ZM273 102h2.4v2.4h-2.4ZM273 120h2.4v2.4h-2.4ZM273 132h2.4v2.4h-2.4ZM273 144h2.4v2.4h-2.4ZM273 156h2.4v2.4h-2.4ZM276 30h2.4v2.4h-2.4ZM276 33h2.4v2.4h-2.4ZM276 99h2.4v2.4h-2.4ZM276 102h2.4v2.4h-2.4ZM276 120h2.4v2.4h-2.4ZM276 132h2.4v2.4h-2.4ZM276 144h2.4v2.4h-2.4ZM276 156h2.4v2.4h-2.4ZM279 12h2.4v2.4h-2.4ZM279 15h2.4v2.4h-2.4ZM279 18h2.4v2.4h-2.4ZM279 21h2.4v2.4h-2.4ZM279 24h2.4v2.4h-2.4ZM279 27h2.4v2.4h-2.4ZM279 30h2.4v2.4h-2.4ZM279 33h2.4v2.4h-2.4ZM279 36h2.4v2.4h-2.4ZM279 39h2.4v2.4h-2.4ZM279 42h2.4v2.4h-2.4ZM279 45h2.4v2.4h-2.4ZM279 48h2.4v2.4h-2.4ZM279 51h2.4v2.4h-2.4ZM279 54h2.4v2.4h-2.4ZM279 57h2.4v2.4h-2.4ZM279 60h2.4v2.4h-2.4ZM279 63h2.4v2.4h-2.4ZM279 66h2.4v2.4h-2.4ZM279 69h2.4v2.4h-2.4ZM279 72h2.4v2.4h-2.4ZM279 75h2.4v2.4h-2.4ZM279 78h2.4v2.4h-2.4ZM279 81h2.4v2.4h-2.4ZM279 84h2.4v2.4h-2.4ZM279 87h2.4v2.4h-2.4ZM279 90h2.4v2.4h-2.4ZM279 93h2.4v2.4h-2.4ZM279 96h2.4v2.4h-2.4ZM279 99h2.4v2.4h-2.4ZM279 102h2.4v2.4h-2.4ZM279 105h2.4v2.4h-2.4ZM279 108h2.4v2.4h-2.4ZM279 111h2.4v2.4h-2.4ZM279 114h2.4v2.4h-2.4ZM279 117h2.4v2.4h-2.4ZM279 120h2.4v2.4h-2.4ZM279 132h2.4v2.4h-2.4ZM279 144h2.4v2.4h-2.4ZM279 156h2.4v2.4h-2.4ZM282 9h2.4v2.4h-2.4ZM282 12h2.4v2.4h-2.4ZM282 15h2.4v2.4h-2.4ZM282 18h2.4v2.4h-2.4ZM282 21h2.4v2.4h-2.4ZM282 24h2.4v2.4h-2.4ZM282 27h2.4v2.4h-2.4ZM282 30h2.4v2.4h-2.4ZM282 33h2.4v2.4h-2.4ZM282 36h2.4v2.4h-2.4ZM282 39h2.4v2.4h-2.4ZM282 42h2.4v2.4h-2.4ZM282 45h2.4v2.4h-2.4ZM282 48h2.4v2.4h-2.4ZM282 51h2.4v2.4h-2.4ZM282 54h2.4v2.4h-2.4ZM282 57h2.4v2.4h-2.4ZM282 60h2.4v2.4h-2.4ZM282 63h2.4v2.4h-2.4ZM282 66h2.4v2.4h-2.4ZM282 69h2.4v2.4h-2.4ZM282 72h2.4v2.4h-2.4ZM282 75h2.4v2.4h-2.4ZM282 78h2.4v2.4h-2.4ZM282 81h2.4v2.4h-2.4ZM282 84h2.4v2.4h-2.4ZM282 87h2.4v2.4h-2.4ZM282 90h2.4v2.4h-2.4ZM282 93h2.4v2.4h-2.4ZM282 96h2.4v2.4h-2.4ZM282 99h2.4v2.4h-2.4ZM282 102h2.4v2.4h-2.4ZM282 105h2.4v2.4h-2.4ZM282 108h2.4v2.4h-2.4ZM282 111h2.4v2.4h-2.4ZM282 114h2.4v2.4h-2.4ZM282 117h2.4v2.4h-2.4ZM282 120h2.4v2.4h-2.4ZM282 132h2.4v2.4h-2.4ZM282 144h2.4v2.4h-2.4ZM282 156h2.4v2.4h-2.4ZM285 12h2.4v2.4h-2.4ZM285 15h2.4v2.4h-2.4ZM285 18h2.4v2.4h-2.4ZM285 21h2.4v2.4h-2.4ZM285 24h2.4v2.4h-2.4ZM285 27h2.4v2.4h-2.4ZM285 30h2.4v2.4h-2.4ZM285 33h2.4v2.4h-2.4ZM285 36h2.4v2.4h-2.4ZM285 39h2.4v2.4h-2.4ZM285 42h2.4v2.4h-2.4ZM285 45h2.4v2.4h-2.4ZM285 48h2.4v2.4h-2.4ZM285 51h2.4v2.4h-2.4ZM285 54h2.4v2.4h-2.4ZM285 57h2.4v2.4h-2.4ZM285 60h2.4v2.4h-2.4ZM285 63h2.4v2.4h-2.4ZM285 66h2.4v2.4h-2.4ZM285 69h2.4v2.4h-2.4ZM285 72h2.4v2.4h-2.4ZM285 75h2.4v2.4h-2.4ZM285 78h2.4v2.4h-2.4ZM285 81h2.4v2.4h-2.4ZM285 84h2.4v2.4h-2.4ZM285 87h2.4v2.4h-2.4ZM285 90h2.4v2.4h-2.4ZM285 93h2.4v2.4h-2.4ZM285 96h2.4v2.4h-2.4ZM285 99h2.4v2.4h-2.4ZM285 102h2.4v2.4h-2.4ZM285 105h2.4v2.4h-2.4ZM285 108h2.4v2.4h-2.4ZM285 111h2.4v2.4h-2.4ZM285 114h2.4v2.4h-2.4ZM285 117h2.4v2.4h-2.4ZM285 120h2.4v2.4h-2.4ZM285 132h2.4v2.4h-2.4ZM285 144h2.4v2.4h-2.4ZM285 156h2.4v2.4h-2.4ZM288 33h2.4v2.4h-2.4ZM288 36h2.4v2.4h-2.4ZM288 99h2.4v2.4h-2.4ZM288 102h2.4v2.4h-2.4ZM288 120h2.4v2.4h-2.4ZM288 132h2.4v2.4h-2.4ZM288 144h2.4v2.4h-2.4ZM288 153h2.4v2.4h-2.4ZM291 39h2.4v2.4h-2.4ZM291 42h2.4v2.4h-2.4ZM291 99h2.4v2.4h-2.4ZM291 102h2.4v2.4h-2.4ZM291 120h2.4v2.4h-2.4ZM291 132h2.4v2.4h-2.4ZM291 141h2.4v2.4h-2.4ZM291 153h2.4v2.4h-2.4ZM294 42h2.4v2.4h-2.4ZM294 45h2.4v2.4h-2.4ZM294 48h2.4v2.4h-2.4ZM294 51h2.4v2.4h-2.4ZM294 54h2.4v2.4h-2.4ZM294 57h2.4v2.4h-2.4ZM294 60h2.4v2.4h-2.4ZM294 63h2.4v2.4h-2.4ZM294 66h2.4v2.4h-2.4ZM294 69h2.4v2.4h-2.4ZM294 72h2.4v2.4h-2.4ZM294 75h2.4v2.4h-2.4ZM294 78h2.4v2.4h-2.4ZM294 81h2.4v2.4h-2.4ZM294 84h2.4v2.4h-2.4ZM294 87h2.4v2.4h-2.4ZM294 90h2.4v2.4h-2.4ZM294 93h2.4v2.4h-2.4ZM294 96h2.4v2.4h-2.4ZM294 99h2.4v2.4h-2.4ZM294 102h2.4v2.4h-2.4ZM294 129h2.4v2.4h-2.4ZM294 141h2.4v2.4h-2.4ZM294 153h2.4v2.4h-2.4ZM297 48h2.4v2.4h-2.4ZM297 51h2.4v2.4h-2.4ZM297 99h2.4v2.4h-2.4ZM297 102h2.4v2.4h-2.4ZM297 129h2.4v2.4h-2.4ZM297 141h2.4v2.4h-2.4ZM297 150h2.4v2.4h-2.4ZM300 51h2.4v2.4h-2.4ZM300 54h2.4v2.4h-2.4ZM300 99h2.4v2.4h-2.4ZM300 102h2.4v2.4h-2.4ZM300 129h2.4v2.4h-2.4ZM300 138h2.4v2.4h-2.4ZM300 150h2.4v2.4h-2.4ZM303 54h2.4v2.4h-2.4ZM303 57h2.4v2.4h-2.4ZM303 99h2.4v2.4h-2.4ZM303 102h2.4v2.4h-2.4ZM303 126h2.4v2.4h-2.4ZM303 138h2.4v2.4h-2.4ZM303 150h2.4v2.4h-2.4ZM306 57h2.4v2.4h-2.4ZM306 60h2.4v2.4h-2.4ZM306 63h2.4v2.4h-2.4ZM306 66h2.4v2.4h-2.4ZM306 69h2.4v2.4h-2.4ZM306 72h2.4v2.4h-2.4ZM306 75h2.4v2.4h-2.4ZM306 78h2.4v2.4h-2.4ZM306 81h2.4v2.4h-2.4ZM306 84h2.4v2.4h-2.4ZM306 87h2.4v2.4h-2.4ZM306 90h2.4v2.4h-2.4ZM306 93h2.4v2.4h-2.4ZM306 96h2.4v2.4h-2.4ZM306 99h2.4v2.4h-2.4ZM306 102h2.4v2.4h-2.4ZM306 126h2.4v2.4h-2.4ZM306 138h2.4v2.4h-2.4ZM306 150h2.4v2.4h-2.4ZM309 63h2.4v2.4h-2.4ZM309 66h2.4v2.4h-2.4ZM309 99h2.4v2.4h-2.4ZM309 102h2.4v2.4h-2.4ZM309 126h2.4v2.4h-2.4ZM309 138h2.4v2.4h-2.4ZM309 150h2.4v2.4h-2.4ZM312 66h2.4v2.4h-2.4ZM312 69h2.4v2.4h-2.4ZM312 99h2.4v2.4h-2.4ZM312 102h2.4v2.4h-2.4ZM312 126h2.4v2.4h-2.4ZM312 138h2.4v2.4h-2.4ZM312 150h2.4v2.4h-2.4ZM315 69h2.4v2.4h-2.4ZM315 72h2.4v2.4h-2.4ZM315 99h2.4v2.4h-2.4ZM315 102h2.4v2.4h-2.4ZM315 126h2.4v2.4h-2.4ZM315 138h2.4v2.4h-2.4ZM315 150h2.4v2.4h-2.4ZM318 72h2.4v2.4h-2.4ZM318 75h2.4v2.4h-2.4ZM318 78h2.4v2.4h-2.4ZM318 81h2.4v2.4h-2.4ZM318 84h2.4v2.4h-2.4ZM318 87h2.4v2.4h-2.4ZM318 90h2.4v2.4h-2.4ZM318 93h2.4v2.4h-2.4ZM318 96h2.4v2.4h-2.4ZM318 99h2.4v2.4h-2.4ZM318 102h2.4v2.4h-2.4ZM318 126h2.4v2.4h-2.4ZM318 138h2.4v2.4h-2.4ZM318 150h2.4v2.4h-2.4ZM321 75h2.4v2.4h-2.4ZM321 78h2.4v2.4h-2.4ZM321 99h2.4v2.4h-2.4ZM321 102h2.4v2.4h-2.4ZM321 126h2.4v2.4h-2.4ZM321 138h2.4v2.4h-2.4ZM321 150h2.4v2.4h-2.4ZM324 75h2.4v2.4h-2.4ZM324 78h2.4v2.4h-2.4ZM324 99h2.4v2.4h-2.4ZM324 102h2.4v2.4h-2.4ZM324 126h2.4v2.4h-2.4ZM324 138h2.4v2.4h-2.4ZM324 153h2.4v2.4h-2.4ZM327 78h2.4v2.4h-2.4ZM327 81h2.4v2.4h-2.4ZM327 99h2.4v2.4h-2.4ZM327 102h2.4v2.4h-2.4ZM327 126h2.4v2.4h-2.4ZM327 138h2.4v2.4h-2.4ZM327 153h2.4v2.4h-2.4ZM330 81h2.4v2.4h-2.4ZM330 84h2.4v2.4h-2.4ZM330 87h2.4v2.4h-2.4ZM330 90h2.4v2.4h-2.4ZM330 93h2.4v2.4h-2.4ZM330 96h2.4v2.4h-2.4ZM330 99h2.4v2.4h-2.4ZM330 102h2.4v2.4h-2.4ZM330 126h2.4v2.4h-2.4ZM330 141h2.4v2.4h-2.4ZM330 153h2.4v2.4h-2.4ZM333 81h2.4v2.4h-2.4ZM333 84h2.4v2.4h-2.4ZM333 99h2.4v2.4h-2.4ZM333 102h2.4v2.4h-2.4ZM333 129h2.4v2.4h-2.4ZM333 141h2.4v2.4h-2.4ZM333 156h2.4v2.4h-2.4ZM336 84h2.4v2.4h-2.4ZM336 87h2.4v2.4h-2.4ZM336 99h2.4v2.4h-2.4ZM336 102h2.4v2.4h-2.4ZM336 129h2.4v2.4h-2.4ZM336 141h2.4v2.4h-2.4ZM336 156h2.4v2.4h-2.4ZM339 84h2.4v2.4h-2.4ZM339 87h2.4v2.4h-2.4ZM339 99h2.4v2.4h-2.4ZM339 102h2.4v2.4h-2.4ZM339 129h2.4v2.4h-2.4ZM339 144h2.4v2.4h-2.4ZM339 156h2.4v2.4h-2.4ZM342 87h2.4v2.4h-2.4ZM342 90h2.4v2.4h-2.4ZM342 93h2.4v2.4h-2.4ZM342 96h2.4v2.4h-2.4ZM342 99h2.4v2.4h-2.4ZM342 102h2.4v2.4h-2.4ZM342 132h2.4v2.4h-2.4ZM342 144h2.4v2.4h-2.4ZM342 156h2.4v2.4h-2.4ZM345 87h2.4v2.4h-2.4ZM345 90h2.4v2.4h-2.4ZM345 99h2.4v2.4h-2.4ZM345 102h2.4v2.4h-2.4ZM345 132h2.4v2.4h-2.4ZM345 144h2.4v2.4h-2.4ZM345 156h2.4v2.4h-2.4ZM348 87h2.4v2.4h-2.4ZM348 90h2.4v2.4h-2.4ZM348 99h2.4v2.4h-2.4ZM348 102h2.4v2.4h-2.4ZM348 132h2.4v2.4h-2.4ZM348 144h2.4v2.4h-2.4ZM348 156h2.4v2.4h-2.4ZM351 90h2.4v2.4h-2.4ZM351 93h2.4v2.4h-2.4ZM351 99h2.4v2.4h-2.4ZM351 102h2.4v2.4h-2.4ZM351 132h2.4v2.4h-2.4ZM351 144h2.4v2.4h-2.4ZM351 156h2.4v2.4h-2.4ZM354 90h2.4v2.4h-2.4ZM354 93h2.4v2.4h-2.4ZM354 96h2.4v2.4h-2.4ZM354 99h2.4v2.4h-2.4ZM354 102h2.4v2.4h-2.4ZM354 132h2.4v2.4h-2.4ZM354 144h2.4v2.4h-2.4ZM354 156h2.4v2.4h-2.4ZM357 90h2.4v2.4h-2.4ZM357 93h2.4v2.4h-2.4ZM357 99h2.4v2.4h-2.4ZM357 102h2.4v2.4h-2.4ZM357 132h2.4v2.4h-2.4ZM357 144h2.4v2.4h-2.4ZM357 156h2.4v2.4h-2.4ZM360 90h2.4v2.4h-2.4ZM360 93h2.4v2.4h-2.4ZM360 99h2.4v2.4h-2.4ZM360 102h2.4v2.4h-2.4ZM360 132h2.4v2.4h-2.4ZM360 144h2.4v2.4h-2.4ZM360 156h2.4v2.4h-2.4Z" fill="currentColor"/><path class="packet" d="M0 93H363" fill="none" stroke="#ffeca9" stroke-width="5" stroke-dasharray="14 107"/></svg>
+</div>
+</div>
+<div class="work">
+<div class="channels" role="group" aria-label="Settings sections"><button data-ch="access" aria-controls="slot-access"><span>01</span>Access<i></i></button><button data-ch="defaults" aria-controls="slot-defaults"><span>02</span>Defaults<i></i></button><button data-ch="server" aria-controls="slot-server"><span>03</span>Connection<i></i></button><button data-ch="extensions" aria-controls="slot-extensions"><span>04</span>Extensions<i></i></button><button data-ch="about" aria-controls="slot-about"><span>05</span>About<i></i></button></div>
+<div class="panel">
+<section data-panel="access" id="slot-access"><h2>Share access</h2><p class="hint">Changes apply to new connections on existing and future links.</p><label class="row" for="verified"><span><strong id="verifiedLabel">Verified accounts</strong><small id="verifiedHint">Recipients sign in with Google, GitHub or ShareBridge.</small></span><input type="checkbox" role="switch" id="verified" checked aria-labelledby="verifiedLabel" aria-describedby="verifiedHint"></label><label class="row" for="protected"><span><strong id="protectedLabel">Shared password</strong><small id="protectedHint">Turning this off removes the shared password from all links.</small></span><input type="checkbox" role="switch" id="protected" checked aria-labelledby="protectedLabel" aria-describedby="protectedHint"></label><div id="pwArea"><button id="replace" class="link">Change password</button><div class="passwordField"><label id="pwdLabel" for="pwd">New shared password</label><div class="group"><input type="password" id="pwd" autocomplete="new-password" minlength="12" placeholder="At least 12 characters" aria-describedby="pwHelp"><button type="button" id="reveal">Show</button></div><small id="pwHelp">Use at least 12 characters.</small></div></div><p id="warning" hidden></p><small class="separate">Your dashboard password is separate.</small></section>
+<section data-panel="defaults" id="slot-defaults"><h2>Defaults for new shares</h2><div class="setting"><b id="exLabel">Expiry</b><div class="keys" role="group" aria-labelledby="exLabel"><button data-for="expiry" value="1 hour">1h</button><button data-for="expiry" value="6 hours">6h</button><button data-for="expiry" value="12 hours">12h</button><button data-for="expiry" value="24 hours">24h</button><button data-for="expiry" value="3 days">3d</button><button data-for="expiry" value="7 days">7d</button></div><input type="hidden" id="expiry"></div>
+ <div class="setting"><label for="downloads">Max downloads<small id="unlimited">0 = unlimited</small></label><div class="stepper"><button id="minus" aria-label="Decrease maximum downloads">−</button><input id="downloads" type="number" min="0" step="1" required value="10" inputmode="numeric" aria-describedby="unlimited"><button id="plus" aria-label="Increase maximum downloads">+</button></div></div>
+ <div class="setting"><b id="modeLabel">Connection mode<small>Relay recommended</small></b><div class="keys" role="group" aria-labelledby="modeLabel"><button data-for="mode" value="Relay">Relay</button><button data-for="mode" value="Direct">Direct</button></div><input type="hidden" id="mode"></div></section>
+<section data-panel="server" id="slot-server"><h2>Connection</h2><p class="hint">Locked by environment variables on your server.</p><div class="two"><div class="locked"><strong><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><rect x="4.5" y="10" width="15" height="11" rx="2"/><path d="M7.5 10V7a4.5 4.5 0 0 1 9 0v3M12 15v1"/></svg>Server URL</strong><span class="value">wss://sharebridge.app</span><small>Set by <code>SIGNALING_SERVER</code></small></div><div class="locked"><strong><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><rect x="4.5" y="10" width="15" height="11" rx="2"/><path d="M7.5 10V7a4.5 4.5 0 0 1 9 0v3M12 15v1"/></svg>API key</strong><span class="value"><span aria-label='Masked API key'>••••••••••••••••</span></span><small>Set by <code>SHAREBRIDGE_API_KEY</code></small></div></div></section>
+<section data-panel="extensions" id="slot-extensions"><h2>OpenCloud and Nextcloud <span class="badge">Deprecated</span></h2><div class="two hosts"><div class="locked"><strong><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><rect x="4.5" y="10" width="15" height="11" rx="2"/><path d="M7.5 10V7a4.5 4.5 0 0 1 9 0v3M12 15v1"/></svg>OpenCloud allowed host</strong><span class="value">cloud.invalid</span><small>Set by <code>ALLOWED_SHAREBRIDGE_HOST</code></small></div><label for="host">Nextcloud allowed host<input id="host" type="text" autocomplete="off" placeholder="nextcloud.example.com" pattern="(?:[a-zA-Z0-9.]|-)+" title="Enter a hostname without a URL scheme or path."></label></div><div class="agent"><strong>Agent URL</strong><code>http://localhost:17802</code></div><div class="agent"><strong>Agent API key</strong><code id="key">sb_agent_0123456789abcdef0123456789abcdef</code><button id="copy"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V3H3v12h2"/></svg>Copy</button></div></section>
+<section data-panel="about" id="slot-about"><h2>About this agent</h2><dl><div><dt>Version</dt><dd>dev</dd></div><div><dt>Uptime</dt><dd>2d 4h 18m</dd></div><div><dt>Go version</dt><dd>go1.27.5</dd></div><div><dt>Config path</dt><dd>/root/.sharebridge/config.json</dd></div></dl></section>
+</div></div>
+<div class="transport"><span id="count" role="status"></span><button id="undo">Discard</button><button id="review">Review changes →</button></div>
+</main>
+<dialog aria-labelledby="question" id="confirm"><h2 id="question"></h2><p id="consequence"></p><ul id="delta"></ul><div class="buttons"><button id="cancel" autofocus>Cancel</button><button id="accept" class="primary"></button></div></dialog>
+<div id="toast" role="status"></div>
+<script>
+const variant='c';
+const $=id=>document.getElementById(id), all=s=>[...document.querySelectorAll(s)];
+const a=variant==='a', b=variant==='b', c=variant==='c';
+const storeKey='sharebridge.mock.'+variant;
+const media=matchMedia('(prefers-color-scheme: dark)');
+let theme='system';
+let saved={verified:true,protected:true,expiry:'24 hours',downloads:'10',mode:'Relay',host:''};
+try {
+ Object.assign(saved,JSON.parse(sessionStorage.getItem(storeKey)));
+ theme=sessionStorage.getItem(storeKey+'.theme')||theme;
+} catch{}
+function applyTheme(){
+ document.documentElement.dataset.theme=theme==='system'?(media.matches?'dark':'light'):theme;
+ all('[data-theme-choice]').forEach(el=>el.setAttribute('aria-pressed',el.dataset.themeChoice===theme));
+}
+all('[data-theme-choice]').forEach(el=>el.onclick=()=>{
+ theme=el.dataset.themeChoice;applyTheme();
+ try{sessionStorage.setItem(storeKey+'.theme',theme)}catch{}
+});
+media.addEventListener('change',applyTheme);applyTheme();
+let timer;
+function notify(msg){
+ clearTimeout(timer);$('toast').textContent=msg;
+ timer=setTimeout(()=>$('toast').textContent='',2400);
+}
+const areas={access:['verified','protected'],defaults:['expiry','downloads','mode'],extensions:['host']};
+const keys=Object.values(areas).flat();
+const names={verified:'Verified accounts',protected:'Shared password',expiry:'Expiry',mode:'Connection mode',downloads:'Max downloads',host:'Nextcloud host',pwd:'Shared password'};
+const read=k=>$(k).type==='checkbox'?$(k).checked:$(k).value;
+function reset(group=keys){
+ group.forEach(k=>{if($(k).type==='checkbox')$(k).checked=saved[k];else $(k).value=saved[k]});
+ if(group.includes('protected'))clearPassword();
+ render();
+}
+let replacing=false;
+function clearPassword(){
+ replacing=false;$('pwd').type='password';$('pwd').value='';$('reveal').textContent='Show';$('pwd').setCustomValidity('');
+}
+$('reveal').onclick=()=>{
+ const show=$('pwd').type==='password';
+ $('pwd').type=show?'text':'password';$('reveal').textContent=show?'Hide':'Show';
+};
+function needsPassword(){
+ return read('protected')&&(replacing||!saved.protected);
+}
+function changes(group=keys){
+ const list=group.filter(k=>read(k)!==saved[k]);
+ if(group.includes('protected')&&needsPassword()&&saved.protected&&read('pwd'))list.push('pwd');
+ return list;
+}
+function summary(){
+ return read('verified')?(read('protected')?'Sign-in + password':'Sign-in only'):(read('protected')?'Password only':'Link only');
+}
+function render(){
+ if(!b){
+  $('pwArea').hidden=!read('protected');
+  document.querySelector('.passwordField').hidden=!needsPassword();
+  $('replace').hidden=!saved.protected;
+  $('replace').textContent=replacing?'Cancel password change':'Change password';
+  $('pwd').required=needsPassword();
+  $('warning').hidden=!(saved.protected&&!read('protected'));
+  $('protectedHint').hidden=!$('warning').hidden;
+  $('warning').textContent='Saving will remove the shared password from every link.';
+ }
+ if(a)all('[data-area]').forEach(bar=>bar.hidden=!changes(areas[bar.dataset.area]).length);
+ if(b){
+  $('editPassword').hidden=!read('protected');
+  $('recap').textContent=read('verified')?
+   (read('protected')?'Recipients must sign in and enter the shared password.':'Recipients must sign in.'):
+   (read('protected')?'Recipients must enter the shared password.':'No agent-wide sign-in or password is required.');
+ }
+ if(c){
+  const n=changes().length;
+  $('count').textContent=n?n+' CHANGE'+(n===1?'':'S')+' PENDING':'NO PENDING CHANGES';
+  $('review').disabled=$('undo').disabled=!n;
+  $('displayAccess').textContent=summary();
+  $('displayDefaults').textContent=read('expiry')+' / '+(read('downloads')===''?'—':+read('downloads')===0?'unlimited':read('downloads')+' max')+' / '+read('mode');
+  for(const btn of all('[data-for]'))btn.setAttribute('aria-pressed',read(btn.dataset.for)===btn.value);
+  all('[data-ch]').forEach(el=>el.classList.toggle('pending',!!changes(areas[el.dataset.ch]||[]).length));
+ }
+}
+const modal=$('confirm');
+function ask(title,body,accept,done,danger=false,lines=[],cancel=()=>{}){
+ $('question').textContent=title;$('consequence').textContent=body;
+ $('delta').replaceChildren(...lines.map(x=>{const li=document.createElement('li');li.textContent=x;return li}));
+ $('accept').hidden=!accept;$('accept').textContent=accept;$('accept').classList.toggle('danger',danger);
+ $('cancel').textContent=accept?'Cancel':'Close';
+ $('accept').onclick=()=>{modal.close();done()};
+ $('cancel').onclick=()=>{modal.close();cancel()};
+ modal.oncancel=cancel;modal.showModal();
+}
+function validate(group){
+ const fields=group.filter(k=>k==='downloads'||k==='host');
+ if(group.includes('protected')&&needsPassword())fields.push('pwd');
+ for(const k of fields){
+  if(k==='pwd')$('pwd').setCustomValidity(read('pwd').length<12?'Use at least 12 characters.':'');
+  if(!$(k).validity.valid){
+   if(c)panel(k==='pwd'?'access':k==='host'?'extensions':'defaults');
+   const fold=$(k).closest('details');if(fold)fold.open=true;
+   $(k).reportValidity();return false;
+  }
+ }
+ return true;
+}
+function commit(group,msg='Changes saved'){
+ for(const k of group)saved[k]=read(k);
+ // Simulate saving only the password state. Never store password text.
+ try{sessionStorage.setItem(storeKey,JSON.stringify(saved))}catch{}
+ if(group.includes('protected'))clearPassword();
+ render();notify(msg);
+}
+const pretty=(k,v)=>typeof v==='boolean'?(v?'On':'Off'):k==='downloads'&&v==='0'?'Unlimited':v||'None';
+function save(group){
+ if(!validate(group))return;
+ const remove=group.includes('protected')&&saved.protected&&!read('protected');
+ const signout=group.includes('verified')&&saved.verified&&!read('verified');
+ const message=[remove?'New connections to all existing and future links will no longer require the shared password.':'',signout?'Recipients will no longer need to sign in.':''].filter(Boolean).join(' ');
+ const lines=changes(group).map(k=>k==='pwd'?'Shared password will be replaced':names[k]+' · '+pretty(k,saved[k])+' → '+pretty(k,read(k)));
+ if(remove||signout||c)ask(remove?'Remove password from all links?':signout?'Stop requiring sign-in?':'Review changes',message||'Apply these changes to the agent?',remove?(lines.length>1?'Remove password and save':'Remove password'):signout?'Allow without sign-in':'Apply changes',()=>commit(group),remove||signout,c||lines.length>1?lines:[],()=>{if(b)reset(group)});
+ else commit(group);
+}
+if(!b){
+ $('replace').onclick=()=>{
+  if(replacing)clearPassword();else replacing=true;
+  render();if(replacing)$('pwd').focus();
+ };
+ for(const key of keys.concat('pwd'))$(key).addEventListener('input',()=>{
+  if(key==='pwd')$('pwd').setCustomValidity('');
+  if(key==='protected'&&!read('protected'))clearPassword();
+  render();
+ });
+}
+if(a)all('.actions').forEach(bar=>{
+ const group=areas[bar.dataset.area];
+ bar.querySelector('.discard').onclick=()=>reset(group);
+ bar.querySelector('.save').onclick=()=>save(group);
+});
+if(b){
+ const pass=$('passwordDialog');
+ function openPassword(){
+  replacing=saved.protected;$('changeTitle').textContent=replacing?'Change shared password':'Set a shared password';
+  pass.showModal();$('pwd').focus();
+ }
+ $('editPassword').onclick=openPassword;
+ $('protected').onchange=()=>{if(read('protected'))openPassword();else save(['protected'])};
+ $('verified').onchange=()=>save(['verified']);
+ pass.oncancel=()=>reset(['protected']);
+ $('cancelPassword').onclick=()=>{pass.close();reset(['protected'])};
+ $('setPassword').onclick=()=>{
+  if(!validate(['protected']))return;
+  pass.close();commit(['protected'],'Shared password saved');
+ };
+ $('pwd').oninput=()=>$('pwd').setCustomValidity('');
+ $('pwd').onkeydown=e=>{if(e.key==='Enter')$('setPassword').click()};
+ for(const k of ['mode','expiry','downloads','host']){
+  $(k).onchange=()=>{if(read(k)!==saved[k]&&$(k).validity.valid)commit([k],names[k]+' saved')};
+  $(k).onkeydown=e=>{if(e.key==='Enter')$(k).blur();if(e.key==='Escape')reset([k])};
+  $(k).onblur=()=>{if(!$(k).validity.valid){reset([k]);notify(k==='host'?'Invalid host. Restored previous value.':'Use a whole number of 0 or more. Previous value restored.')}};
+ }
+}
+function panel(id){
+ all('[data-ch]').forEach(el=>el.setAttribute('aria-pressed',el.dataset.ch===id));
+ all('[data-panel]').forEach(el=>el.hidden=el.dataset.panel!==id);
+}
+if(c){
+ all('[data-ch]').forEach(el=>el.onclick=()=>panel(el.dataset.ch));
+ all('[data-for]').forEach(el=>el.onclick=()=>{$(el.dataset.for).value=el.value;render()});
+ $('review').onclick=()=>save(keys);$('undo').onclick=()=>{reset();notify('Changes discarded')};
+ for(const k of ['minus','plus'])$(k).onclick=()=>{if(k==='plus')$('downloads').stepUp();else $('downloads').stepDown();render()};
+ panel('access');
+}
+$('copy').onclick=async()=>{
+ const value=$('key').textContent;
+ try{await navigator.clipboard.writeText(value);notify('Agent API key copied')}
+ catch{
+  const range=document.createRange();range.selectNodeContents($('key'));
+  getSelection().removeAllRanges();getSelection().addRange(range);
+  try{if(document.execCommand('copy')){notify('Agent API key copied');getSelection().removeAllRanges();return}}catch{}
+  notify('Key selected. Use your device’s copy command.');
+ }
+};
+all('a[href^="/"]').forEach(el=>el.onclick=e=>{
+ e.preventDefault();ask(el.getAttribute('href')==='/'?'Dashboard':'History','This standalone preview includes only Settings. The live agent opens '+el.getAttribute('href')+' here.','');
+});
+reset();
+
+</script></body></html>

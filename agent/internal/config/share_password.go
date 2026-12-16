@@ -10,10 +10,10 @@ import (
 	"unicode/utf8"
 )
 
-var ErrSharePasswordLength = errors.New("Use at least 12 characters for the shared password.")
+var ErrSharePasswordLength = errors.New("Use at least 8 characters for the global access password.")
 
 func HashSharePassword(password string) (string, error) {
-	if !utf8.ValidString(password) || utf8.RuneCountInString(password) < 12 || strings.TrimSpace(password) == "" {
+	if !utf8.ValidString(password) || utf8.RuneCountInString(password) < 8 || strings.TrimSpace(password) == "" {
 		return "", ErrSharePasswordLength
 	}
 	salt := make([]byte, 16)
