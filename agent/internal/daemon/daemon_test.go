@@ -2399,3 +2399,110 @@ func TestImmichExpiryChangeKeepsShareState(t *testing.T) {
 	require.Equal(t, created, got.CreatedAt)
 	require.Equal(t, got, *d.store.GetSession(code))
 }
+
+func TestSetRelayOnlyChangesNewConnectionsOnly(t *testing.T) {
+	const code = "IMMICHMODE1"
+	expires := time.Now().Add(time.Hour).UTC()
+	d, sig, _ := newImmichSyncTest(t, immich.SharedLink{Key: code, Type: "ALBUM", Password: "********", ExpiresAt: expires})
+	session := d.GetSession(code)
+	open := &mockRelayChannel{closeFn: func() error { t.Error("an open connection was closed"); return nil }}
+	session.relayChannels["open"] = open
+
+	require.NoError(t, d.SetRelayOnly(t.Context(), code, false))
+
+	require.Same(t, session, d.GetSession(code))
+	require.False(t, session.Snapshot().RelayOnly)
+	require.False(t, d.store.GetSession(code).RelayOnly)
+	registered := sig.registeredSnapshot()
+	want := registered[0]
+	want.RelayOnly = false
+	require.Equal(t, want, registered[1], "the server replaces every field on registration")
+	require.Empty(t, sig.unregistered)
+}
+
+func TestSetRelayOnlyFailureKeepsModeAndCorrectsServer(t *testing.T) {
+	for name, reply := range map[string]struct {
+		code string
+		err  error
+	}{
+		"rejected":    {err: errors.New("server error")},
+		"stale reply": {code: "ANOTHERSHARE"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			const code = "IMMICHMODE1"
+			d, sig, _ := newImmichSyncTest(t, immich.SharedLink{Key: code, Type: "ALBUM"})
+			sig.registerShare = func(context.Context, string, string, bool, string) (string, bool, error) {
+				return reply.code, false, reply.err
+			}
+			require.ErrorContains(t, d.SetRelayOnly(t.Context(), code, false), "did not confirm")
+			require.True(t, d.GetSession(code).Snapshot().RelayOnly)
+			require.True(t, d.store.GetSession(code).RelayOnly)
+
+			sig.registerShare = nil
+			d.settleModes(t.Context())
+			d.settleModes(t.Context())
+			registered := sig.registeredSnapshot()
+			require.Len(t, registered, 3, "one correction is enough")
+			require.True(t, registered[2].RelayOnly)
+		})
+	}
+}
+
+func TestSetRelayOnlyTakesTurnsWithOtherShareChanges(t *testing.T) {
+	const code = "IMMICHMODE1"
+	link := immich.SharedLink{Key: code, Type: "ALBUM"}
+	extended := link
+	extended.ExpiresAt = time.Now().Add(time.Hour).UTC()
+	for _, tc := range []struct {
+		name      string
+		links     []immich.SharedLink
+		revoke    bool
+		wantShare bool
+	}{
+		{name: "link deleted in Immich"},
+		{name: "revoked", revoke: true},
+		{name: "expiry changed in Immich", links: []immich.SharedLink{extended}, wantShare: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, sig, poller := newImmichSyncTest(t, link)
+			poller.shares = tc.links
+			started, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			sig.registerShare = func(_ context.Context, _, code string, _ bool, _ string) (string, bool, error) {
+				once.Do(func() { close(started); <-release })
+				return code, true, nil
+			}
+
+			changed, other := make(chan error, 1), make(chan error, 1)
+			go func() { changed <- d.SetRelayOnly(t.Context(), code, false) }()
+			<-started
+			go func() {
+				if tc.revoke {
+					other <- d.RevokeSession(code)
+				} else {
+					other <- d.syncImmichShares(t.Context())
+				}
+			}()
+			select {
+			case err := <-other:
+				t.Fatalf("the share changed during a registration: %v", err)
+			case <-time.After(20 * time.Millisecond):
+			}
+			require.False(t, sig.unregisteredCode(code))
+			close(release)
+			require.NoError(t, <-changed)
+			require.NoError(t, <-other)
+
+			require.True(t, sig.unregisteredCode(code))
+			if tc.wantShare {
+				require.False(t, d.GetSession(code).Snapshot().RelayOnly)
+				require.False(t, sig.registeredSnapshot()[2].RelayOnly)
+				return
+			}
+			require.Nil(t, d.GetSession(code))
+			require.Nil(t, d.store.GetSession(code))
+			require.ErrorIs(t, d.SetRelayOnly(t.Context(), code, true), ErrShareNotFound)
+			require.Len(t, sig.registeredSnapshot(), 2)
+		})
+	}
+}

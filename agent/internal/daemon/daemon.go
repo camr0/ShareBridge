@@ -31,7 +31,14 @@ import (
 	"sharebridge/agent/internal/transfer"
 )
 
-const registerTimeout = 10 * time.Second
+const (
+	registerTimeout = 10 * time.Second
+	// Shorter than the dashboard's 10 s write timeout, so the dialog gets an answer.
+	modeChangeTimeout = 8 * time.Second
+)
+
+// ErrShareNotFound means the share was removed, for example by the Immich poller.
+var ErrShareNotFound = errors.New("this share no longer exists")
 
 type nonceEntry struct {
 	code      string
@@ -210,6 +217,7 @@ type Session struct {
 	peers         map[string]*peer.Peer           // peerID -> Peer
 	relayChannels map[string]relayTransferChannel // sid -> relay channel
 	closing       bool
+	modeUnsettled bool // the signaling server may hold another mode than RelayOnly
 	mu            sync.Mutex
 }
 
@@ -333,6 +341,7 @@ func (d *Daemon) Start(ctx context.Context) <-chan error {
 		go d.runImmichPoller(ctx)
 	}
 	go runEvery(ctx, time.Minute, d.pruneExpiredSessions)
+	go runEvery(ctx, 15*time.Second, func() { d.settleModes(ctx) })
 
 	if d.webServer != nil {
 		runBg("web server", d.webServer.Start)
@@ -499,6 +508,81 @@ func (d *Daemon) RevokeSession(code string) error {
 	d.finalizeRemovedSession(session)
 	log.Printf("session revoked: %s", code)
 	return nil
+}
+
+// SetRelayOnly changes the connection mode for new connections to a share.
+// The signaling server changes first, and open connections stay as they are.
+func (d *Daemon) SetRelayOnly(ctx context.Context, code string, relayOnly bool) error {
+	// A closed browser tab must not abandon a change halfway.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), modeChangeTimeout)
+	defer cancel()
+	if err := d.lockShares(ctx); err != nil {
+		return errors.New("another share is being updated, try again in a moment")
+	}
+	defer d.unlockShares()
+
+	session := d.GetSession(code)
+	if session == nil {
+		return ErrShareNotFound
+	}
+	session.mu.Lock()
+	closing, unchanged := session.closing, session.RelayOnly == relayOnly && !session.modeUnsettled
+	session.mu.Unlock()
+	if closing {
+		return ErrShareNotFound
+	}
+	if unchanged {
+		return nil
+	}
+	return d.applyMode(ctx, session, relayOnly)
+}
+
+// applyMode must run with the share lock held, so the session cannot be removed meanwhile.
+func (d *Daemon) applyMode(ctx context.Context, session *Session, relayOnly bool) error {
+	relayStaticPub, err := d.relayStaticPubHex()
+	if err != nil {
+		return err
+	}
+	entry := session.Snapshot()
+	entry.RelayOnly = relayOnly
+	if _, _, err := d.register(ctx, entry, relayStaticPub); err != nil {
+		log.Printf("change mode of share %s: %v", session.Code, err)
+		// The server may have applied it before the reply was lost.
+		session.mu.Lock()
+		session.modeUnsettled = true
+		session.mu.Unlock()
+		return errors.New("the signaling server did not confirm the change")
+	}
+
+	session.mu.Lock()
+	session.RelayOnly = relayOnly
+	session.modeUnsettled = false
+	session.mu.Unlock()
+	log.Printf("share %s now uses relay_only=%v for new connections", session.Code, relayOnly)
+	if err := d.store.UpdateSession(session.Code, func(entry *store.SessionEntry) { entry.RelayOnly = relayOnly }); err != nil {
+		log.Printf("persist mode of share %s: %v", session.Code, err)
+		return errors.New("the mode changed, but it could not be saved and may be lost when the agent restarts")
+	}
+	return nil
+}
+
+// settleModes sends the agent's mode again for shares whose last change was not confirmed.
+func (d *Daemon) settleModes(ctx context.Context) {
+	if err := d.lockShares(ctx); err != nil {
+		return
+	}
+	defer d.unlockShares()
+	for _, session := range d.ListSessions() {
+		session.mu.Lock()
+		unsettled, relayOnly := session.modeUnsettled && !session.closing, session.RelayOnly
+		session.mu.Unlock()
+		if !unsettled {
+			continue
+		}
+		if err := d.applyMode(ctx, session, relayOnly); err != nil {
+			return
+		}
+	}
 }
 
 // ListSessions returns all active sessions.
