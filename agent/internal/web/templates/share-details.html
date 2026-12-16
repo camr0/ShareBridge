@@ -44,7 +44,7 @@
 
             <div id="mode-result" role="status"></div>
             <footer>
-                <button type="submit" id="mode-save">Save mode</button>
+                <button type="submit" id="mode-save">Save</button>
                 <button type="button" class="secondary" onclick="this.closest('dialog').close()">Close</button>
             </footer>
         </form>
@@ -54,6 +54,7 @@
 <script>
     (function() {
         var dlg = document.currentScript.closest('#modal-container').querySelector('dialog');
+        dlg.addEventListener('shareChanged', function() { dlg.close(); });
         dlg.showModal();
         // The list refresh replaces the button that opened the dialog, so restore focus by id.
         dlg.addEventListener('close', function() {

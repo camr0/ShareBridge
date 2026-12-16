@@ -32,6 +32,9 @@ func TestShareDetailsShowsCurrentMode(t *testing.T) {
 			d.sessions["ABC12345"] = &daemon.Session{Code: "ABC12345", ShareType: "immich", RelayOnly: relayOnly}
 
 			body := get(t, mux, "/api/shares/ABC12345/details")
+			if !strings.Contains(body, `id="mode-save">Save</button>`) {
+				t.Error("expected Save button")
+			}
 			assertRadioChecked(t, body, "mode-relay", "true", relayOnly)
 			assertRadioChecked(t, body, "mode-direct", "false", !relayOnly)
 			assertRadioLabelledBy(t, body, "mode-relay", "mode-relay-title", "Relay (recommended)")
@@ -83,7 +86,7 @@ func TestSetShareMode(t *testing.T) {
 		wantStatus       int
 		wantBody         string
 	}{
-		{name: "saved", mode: "false", wantStatus: http.StatusOK, wantBody: "Saved"},
+		{name: "saved", mode: "false", wantStatus: http.StatusNoContent},
 		{name: "invalid mode", mode: "maybe", wantStatus: http.StatusBadRequest, wantBody: "Choose Relay or Direct"},
 		{name: "removed share", code: "REMOVED1", mode: "false", wantStatus: http.StatusNotFound, wantBody: "no longer exists"},
 		{name: "server failure", mode: "false", err: errors.New("no answer"), wantStatus: http.StatusBadGateway, wantBody: "no answer"},
@@ -109,7 +112,11 @@ func TestSetShareMode(t *testing.T) {
 			if rec.Code != tc.wantStatus || !strings.Contains(rec.Body.String(), tc.wantBody) {
 				t.Fatalf("got %d %q, want %d %q", rec.Code, rec.Body, tc.wantStatus, tc.wantBody)
 			}
-			if changed := !session.RelayOnly; changed != (tc.wantStatus == http.StatusOK) {
+			saved := tc.wantStatus == http.StatusNoContent
+			if trigger := rec.Header().Get("HX-Trigger"); (trigger == "shareChanged") != saved {
+				t.Fatalf("unexpected mode save trigger %q", trigger)
+			}
+			if changed := !session.RelayOnly; changed != saved {
 				t.Fatalf("mode changed = %v", changed)
 			}
 		})

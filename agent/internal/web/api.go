@@ -110,7 +110,7 @@ func (ws *WebServer) setShareModeHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	w.Header().Set("HX-Trigger", "shareChanged")
-	writeHTML(w, `<div class="success">Saved. New connections use this mode.</div>`)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func validateShareType(shareType string, cfg *config.Config) error {
