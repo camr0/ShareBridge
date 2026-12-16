@@ -308,7 +308,7 @@ header + form .switch-row { padding-top: 0 !important; }
 .switch-row input:indeterminate::before { margin-inline-start: .55em; }
 #access-form { max-width: 460px; padding: 2px 0 14px; }
 main > article #access-pending { color: var(--warn); font-size: 13px; }
-#confirm-dialog button { margin: 0; }
+#confirm-dialog form { display: flex; gap: 8px; padding: 0; border: 0; }
 .note { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12.5px; }
 
 main details {
