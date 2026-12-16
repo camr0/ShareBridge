@@ -1146,7 +1146,7 @@ func (m *Manager) releaseBulk(operation uint64) {
 		report = m.download
 		report.End = time.Now()
 		report.Bytes = m.bulkBytes.Load()
-		if m.recipientCancelled {
+		if m.recipientCancelled && report.Result != "sent" {
 			report.Result = "cancelled"
 		}
 		m.bulkCancel, m.bulkCtx = nil, nil
