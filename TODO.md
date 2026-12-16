@@ -53,6 +53,7 @@ See [Recipient access rules](docs/recipient-access.md) for the proposed setup fl
 
 ## Agent container and authentication
 
+- [ ] Explore configurable OpenID Connect (OIDC) so self-hosters can sign in through their own identity provider, such as Authentik. Check how account linking and provider discovery would work without contacting the provider before a user chooses it.
 - [ ] Add a stable unauthenticated agent health endpoint and container health check.
 - [ ] Handle `SIGTERM` for graceful daemon shutdown.
 - [ ] Pin the runtime image currently using `alpine:latest`.

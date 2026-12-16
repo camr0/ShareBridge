@@ -44,6 +44,8 @@ func setupAgentTestApp(t *testing.T) (core.App, func()) {
 	require.NoError(t, err)
 	err = migrations.AddImmichSessionFields(testApp)
 	require.NoError(t, err)
+	err = migrations.AddPasswordSetField(testApp)
+	require.NoError(t, err)
 
 	cleanup := func() { testApp.Cleanup() }
 	return testApp, cleanup
@@ -79,6 +81,7 @@ func createTestUser(app core.App, email string) (*core.Record, error) {
 	user := core.NewRecord(usersCol)
 	user.SetEmail(email)
 	user.SetPassword("testpassword123")
+	user.Set("password_set", true)
 	user.Set("relay_quota_gb", 50.0)
 	user.Set("current_period_usage_gb", 0.0)
 	user.Set("quota_period_start", time.Now().UTC())

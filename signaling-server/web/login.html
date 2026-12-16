@@ -2,6 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="x-dns-prefetch-control" content="off">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Log in - ShareBridge</title>
   <meta name="theme-color" content="#f6f7fb">
@@ -30,7 +33,7 @@
     .brand .ic { width: 24px; height: 22px; stroke-width: 2.1; color: var(--accent); }
     .auth-stage { display: flex; justify-content: center; padding: clamp(34px, 8vh, 72px) 16px 48px; }
     .access-card {
-      width: 100%; max-width: 384px; height: fit-content;
+      width: 100%; max-width: 464px; height: fit-content;
       border: 1px solid var(--card-border); border-radius: 22px;
       background: var(--card); padding: clamp(22px, 6vw, 30px);
       box-shadow: var(--card-shadow); text-align: center;
@@ -111,7 +114,17 @@
 
       <div id="error" class="form-error"></div>
 
-      <form id="login-form">
+      <p id="oauth-privacy" class="oauth-privacy" hidden></p>
+      <div id="oauth-stack" class="oauth-stack"></div>
+      <div id="auth-loading" class="auth-loading">Loading sign-in options...</div>
+      <div id="auth-divider" class="auth-divider" hidden>or sign in with email</div>
+      <div id="no-methods" class="empty-methods" hidden>No sign-in methods are configured on this server.</div>
+      <div id="auth-methods-error" class="auth-methods-error" hidden>
+        <span>Unable to load sign-in methods. Check your connection and try again.</span>
+        <button type="button" id="auth-methods-retry">Retry</button>
+      </div>
+
+      <form id="login-form" hidden>
         <div class="field">
           <label for="email">Email</label>
           <input type="email" id="email" name="email" placeholder="you@example.com" required autocomplete="email" />
@@ -127,7 +140,9 @@
     </div>
   </main>
 
-  <script>
+  <script type="module">
+    import { initAccessPage } from '/src/accessPage.js';
+
     if (localStorage.getItem('pb_token')) window.location.href = '/account';
 
     const $ = (id) => document.getElementById(id);
@@ -180,6 +195,8 @@
         setError(error.message || 'An error occurred. Please try again.');
       }
     });
+
+    initAccessPage(form, 'sign-in', setError);
   </script>
 </body>
 </html>

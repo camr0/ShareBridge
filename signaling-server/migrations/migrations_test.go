@@ -3,6 +3,7 @@ package migrations_test
 import (
 	"testing"
 
+	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tests"
 	"github.com/stretchr/testify/require"
 	"sharebridge/server/migrations"
@@ -153,4 +154,70 @@ func TestMigration6_AddImmichSessionFields(t *testing.T) {
 	require.NotNil(t, sessionsCol.Fields.GetByName("is_password_protected"))
 
 	require.NoError(t, migrations.AddImmichSessionFields(testApp))
+}
+
+func TestMigration7_AddPasswordSetField(t *testing.T) {
+	testApp, err := tests.NewTestApp(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { testApp.Cleanup() })
+
+	require.NoError(t, testApp.Bootstrap())
+	require.NoError(t, testApp.RunSystemMigrations())
+	require.NoError(t, migrations.CreateCollections(testApp))
+	require.NoError(t, migrations.AddRelayOnly(testApp))
+	require.NoError(t, migrations.AddSessionRelayStaticPub(testApp))
+	require.NoError(t, migrations.AddImmichSessionFields(testApp))
+
+	usersCol, err := testApp.FindCollectionByNameOrId("users")
+	require.NoError(t, err)
+	// Simulate a data dir created before migration 7 (the registered migration is
+	// applied automatically when the test app is bootstrapped with no users).
+	if usersCol.Fields.GetByName("password_set") != nil {
+		usersCol.Fields.RemoveByName("password_set")
+		require.NoError(t, testApp.Save(usersCol))
+		usersCol, err = testApp.FindCollectionByNameOrId("users")
+		require.NoError(t, err)
+	}
+	require.Nil(t, usersCol.Fields.GetByName("password_set"))
+
+	passwordUser := core.NewRecord(usersCol)
+	passwordUser.SetEmail("migration-password@example.com")
+	passwordUser.SetPassword("testpassword123")
+	require.NoError(t, testApp.Save(passwordUser))
+
+	emptyPasswordUser := core.NewRecord(usersCol)
+	emptyPasswordUser.SetEmail("migration-empty@example.com")
+	require.NoError(t, testApp.SaveNoValidate(emptyPasswordUser))
+
+	require.NoError(t, migrations.AddPasswordSetField(testApp))
+
+	usersCol, err = testApp.FindCollectionByNameOrId("users")
+	require.NoError(t, err)
+	passwordSetField := usersCol.Fields.GetByName("password_set")
+	require.NotNil(t, passwordSetField)
+	require.True(t, passwordSetField.GetHidden())
+
+	reloadedPassword, err := testApp.FindRecordById("users", passwordUser.Id)
+	require.NoError(t, err)
+	require.True(t, reloadedPassword.GetBool("password_set"))
+
+	reloadedEmpty, err := testApp.FindRecordById("users", emptyPasswordUser.Id)
+	require.NoError(t, err)
+	pv, ok := reloadedEmpty.GetRaw("password").(*core.PasswordFieldValue)
+	require.True(t, ok)
+	require.Empty(t, pv.Hash)
+	require.False(t, reloadedEmpty.GetBool("password_set"))
+
+	// Re-running must be a no-op and must not backfill OAuth-style accounts
+	// (random hash, password_set false) that existed before the re-run.
+	oauthUser := core.NewRecord(usersCol)
+	oauthUser.SetEmail("migration-oauth@example.com")
+	oauthUser.SetRandomPassword()
+	oauthUser.Set("password_set", false)
+	require.NoError(t, testApp.Save(oauthUser))
+
+	require.NoError(t, migrations.AddPasswordSetField(testApp))
+	reloadedOAuth, err := testApp.FindRecordById("users", oauthUser.Id)
+	require.NoError(t, err)
+	require.False(t, reloadedOAuth.GetBool("password_set"))
 }

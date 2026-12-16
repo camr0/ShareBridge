@@ -84,3 +84,21 @@ func TestLoad_DefaultsNoLongerExposeTurnOrPrometheusConfig(t *testing.T) {
 	// from the struct definition (otherwise we'd get compile errors when
 	// trying to remove them from the code that uses them)
 }
+
+func TestLoadAuthSignInConfig(t *testing.T) {
+	for value, want := range map[string]bool{"": true, "false": false, "FALSE": false, "0": false, "true": true, "1": true, "yes": true, "anything": true} {
+		t.Setenv("AUTH_PASSWORD_ENABLED", value)
+		if Load().AuthPasswordEnabled != want {
+			t.Errorf("AUTH_PASSWORD_ENABLED=%q: want %v", value, want)
+		}
+	}
+	t.Setenv("GOOGLE_CLIENT_ID", "google")
+	t.Setenv("GITHUB_CLIENT_ID", "github")
+	t.Setenv("GOOGLE_CLIENT_SECRET", "test-google")
+	t.Setenv("GITHUB_CLIENT_SECRET", "test-github")
+	cfg := Load()
+	if cfg.GoogleClientID != "google" || cfg.GoogleClientSecret != "test-google" ||
+		cfg.GitHubClientID != "github" || cfg.GitHubClientSecret != "test-github" {
+		t.Error("provider configuration was not loaded")
+	}
+}

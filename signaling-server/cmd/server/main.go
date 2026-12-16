@@ -39,6 +39,11 @@ func main() {
 	}
 
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
+		if err := handler.ConfigureAuthMethods(app, cfg); err != nil {
+			return err
+		}
+		app.OnRecordAuthWithOAuth2Request().BindFunc(handler.GuardOAuth2Linking)
+
 		router := se.Router
 		router.BindFunc(noIndexExceptHomepage)
 		apiKeyAuth := middleware.APIKeyAuth(app)
@@ -64,6 +69,8 @@ func main() {
 			{"/register", "./web/register.html"},
 			{"/login", "./web/login.html"},
 			{"/account", "./web/account.html"},
+			{"/oauth2/callback", "./web/oauth-callback.html"},
+			{"/privacy", "./web/privacy.html"},
 		}
 		for _, r := range staticFiles {
 			router.GET(r[0], handler.ServeFileNoCache(r[1]))
@@ -83,6 +90,7 @@ func main() {
 		accountGroup := router.Group("/api/account")
 		accountGroup.Bind(apis.RequireAuth())
 		accountGroup.GET("", handler.GetAccount(app))
+		handler.BindSignInMethods(accountGroup)
 
 		quotaHandler := handler.GetAccountQuota(app)
 		router.GET("/api/account/quota", wrapHTTP(apiKeyAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -109,6 +117,8 @@ func main() {
 			e.Record.Set("turn_baseline_bytes", 0.0)
 			return e.Next()
 		})
+
+		bindPasswordSetHooks(app)
 
 		log.Printf("signaling server listening on :%s", cfg.Port)
 		log.Printf("pocketbase data dir: %s", cfg.DataDir)

@@ -51,5 +51,7 @@ func rollQuotaPeriod(app core.App, record *core.Record, now time.Time) error {
 	record.Set("current_period_usage_gb", 0.0)
 	record.Set("quota_period_start", utcNow)
 	record.Set("quota_period_end", utcNow.Add(QuotaPeriodDays*24*time.Hour))
-	return app.Save(record)
+	// Only write the quota fields changed above so a stale copy cannot
+	// overwrite a concurrent password or tokenKey change on the same user.
+	return app.Save(record.IgnoreUnchangedFields(true))
 }
