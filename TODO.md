@@ -40,6 +40,12 @@ The [agent](agent/internal/directwt/server.go) currently advertises IPv4 interfa
 - [ ] Queue browser download requests in order while the bulk lane is busy. Preserve the existing Immich Download All behavior, which streams ordered ZIP parts serially and counts a successful batch as one download.
 - [ ] Design parallel file downloads using per-transfer IDs and a higher bulk concurrency limit. Current striping accelerates a single file.
 - [ ] Evaluate WebTransport between the browser and the relay as a separate experiment behind the three-lane API. Measure it against the current encrypted WebSocket relay.
+- [ ] Redesign the download metric. An album ZIP, one photo and one file all count as 1.
+
+## Share discovery
+
+- [ ] Discover individual Immich links. Only album links are found today.
+- [ ] Discover OpenCloud and Nextcloud shares from the agent, as with Immich. This replaces the browser extensions. The dashboard no longer creates shares.
 
 ## Recipient access policies
 
@@ -70,6 +76,6 @@ See [Recipient access rules](docs/recipient-access.md) for the proposed setup fl
 
 - [ ] Review responsibilities in [daemon.go](agent/internal/daemon/daemon.go), [manager.go](agent/internal/transfer/manager.go) and [app.js](signaling-server/web/src/app.js). Split them along tested boundaries and assess how much duplication can be removed before setting a line-count target.
 - [ ] Audit `agent/forks/_bbr` and other Pion fork remnants for removal. Once transport investigations finish, archive reproducible results and retire unused `benchdirect` code, `agent/run_*.sh` scripts and `*_results.jsonl` files.
-- [ ] Once a release has carried the deprecation notice, remove `extensions/opencloud`, `extensions/nextcloud`, their agent settings and the `/api/v1` endpoints only they use. Decide then whether OpenCloud and Nextcloud shares created from the dashboard still need the allowed hosts.
+- [ ] Once a release has carried the deprecation notice, remove `extensions/opencloud`, `extensions/nextcloud`, their agent settings and the `/api/v1` endpoints only they use.
 - [ ] Consolidate the identical `signaling-server/web/sw.js` and `web/src/sw.js` files while preserving their deployment paths.
 - [ ] Review smaller alternatives to vendored `hash-wasm` and compare hashing speed and integrity checks.
