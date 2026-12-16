@@ -15,6 +15,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Cancelling a browser download over Relay now tells the agent to stop sending the file or album.
 - Gallery videos start playing when opened instead of waiting for a second click on play.
 
 ## [0.9.0] - 2026-12-15

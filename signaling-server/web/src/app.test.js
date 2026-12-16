@@ -11,7 +11,7 @@ import {
 } from './binaryEnvelope.js'
 import { createDirectWebTransportClient } from './directWebTransport.js'
 import { createDownloadPipeline } from './downloadPipeline.js'
-import { createBlobSink } from './downloadSinks.js'
+import { createBlobSink, createStreamingSinkFixed } from './downloadSinks.js'
 import {
   installSessionMessageHandler,
   applyConnectionBadge,
@@ -1347,6 +1347,46 @@ test('album parts use exact chunk_end sizes and acknowledge only terminal sink s
   })
 })
 
+test('cancelled streaming write stops the relay operation and allows retry on the same channel', async () => {
+  await withMinimalDocument(async () => {
+    const channels = fakeLaneSet()
+    __test.setTransferSession({ channels, mode: 'relay' })
+    __test.setDownloadTestDependencies({
+      getSupport: async () => ({ mode: 'streaming', warning: null }),
+      createPipeline: (options) => createDownloadPipeline({
+        ...options,
+        sinkFactory: () => createStreamingSinkFixed({
+          tailBytes: 1,
+          createHasher: () => ({ update() {} }),
+          createWriter: () => ({
+            write: async () => { throw new DOMException('Download cancelled', 'AbortError') },
+            abort: async () => {},
+          }),
+        }),
+      }),
+    })
+    try {
+      __test.requestGalleryAsset('photo')
+      const request = JSON.parse(channels.control.sent[0])
+      await __test.handleControlMessage({ data: JSON.stringify({
+        type: 'file_header', name: 'photo.jpg', size: 100,
+        operation_id: '42', request_id: request.request_id,
+      }) })
+      await __test.handleBulkMessage({ data: encodeChunkEnvelope('42', 0, new Uint8Array([1, 2, 3])).buffer })
+      assert.deepEqual(JSON.parse(channels.control.sent[1]), { type: 'bulk_cancel', operation_id: '42' })
+      __test.requestGalleryAsset('photo')
+      await __test.handleBulkMessage({ data: encodeChunkEnvelope('42', 0, new Uint8Array([4])).buffer })
+      assert.equal(channels.control.sent.length, 3)
+      assert.equal(JSON.parse(channels.control.sent[2]).type, 'asset_request')
+      assert.equal(channels.closeCalls, 0)
+    } finally {
+      await __test.handleError({ message: 'cleanup' })
+      __test.setDownloadTestDependencies()
+      __test.setTransferSession({ channels: null, mode: null })
+    }
+  })
+})
+
 test('failed album sink sends one negative acknowledgement and rejects later parts', async () => {
   await withMinimalDocument(async () => {
     const channels = fakeLaneSet()
@@ -1376,10 +1416,11 @@ test('failed album sink sends one negative acknowledgement and rejects later par
     pipelines[0].onTerminalState({ ok: false, code: 'write-failed', statusClass: 'failed', statusText: '✗ failed' })
     pipelines[0].onTerminalState({ ok: false, code: 'write-failed', statusClass: 'failed', statusText: '✗ failed' })
 
-    assert.deepEqual(JSON.parse(channels.control.sent[1]), {
+    assert.deepEqual(JSON.parse(channels.control.sent[1]), { type: 'bulk_cancel', operation_id: '52' })
+    assert.deepEqual(JSON.parse(channels.control.sent[2]), {
       type: 'album_archive_ack', batch_id: request.request_id, part_index: 1, operation_id: '52', ok: false,
     })
-    assert.equal(channels.control.sent.length, 2, 'a terminal callback cannot duplicate its acknowledgement')
+    assert.equal(channels.control.sent.length, 3, 'a terminal callback cannot duplicate cancellation or acknowledgement')
     assert.deepEqual(states.at(-1), { phase: 'failed' })
 
     await __test.handleControlMessage({ data: JSON.stringify({
@@ -2990,9 +3031,15 @@ test('failed bulk initialization discards queued bytes before a new download', a
     }) })
     const staleChunk = __test.handleBulkMessage({ data: encodeChunkEnvelope('920', 0, new Uint8Array([9])).buffer })
     await Promise.all([firstHeader, staleChunk])
+    assert.deepEqual(JSON.parse(channels.control.sent[1]), { type: 'bulk_cancel', operation_id: '920' })
 
     __test.requestFile('second.bin')
-    const second = JSON.parse(channels.control.sent[1])
+    const second = JSON.parse(channels.control.sent[2])
+    // An older agent can reject the optional cancel after Retry has already started.
+    await __test.handleControlMessage({ data: JSON.stringify({
+      type: 'error', scope: 'connection', message: 'unknown message type: bulk_cancel',
+    }) })
+    assert.equal(channels.closeCalls, 0)
     await __test.handleControlMessage({ data: JSON.stringify({
       type: 'file_header', name: 'second.bin', size: 1, operation_id: '921', request_id: second.request_id,
     }) })

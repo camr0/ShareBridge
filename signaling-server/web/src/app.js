@@ -825,6 +825,9 @@ async function handleAccessMessage(msg) {
 async function handleControlMessage(event, { isCurrentSession = () => true } = {}) {
   if (isBinaryTransferData(event?.data)) throw new Error('control lane received binary data')
   const msg = JSON.parse(event.data)
+  // Older agents reject this optional message. Keep the share open for retry.
+  if (currentTransferMode === 'relay' && msg.type === 'error' && msg.scope === 'connection' &&
+      msg.message === 'unknown message type: bulk_cancel' && !msg.request_id) return
   if (directStripeManager?.handleControlMessage(msg)) return
   switch (msg.type) {
     case 'file_list':
@@ -1619,7 +1622,7 @@ async function initializeDownloadOperation(operation) {
       },
       onTerminalState: (result) => {
         if (!isCurrentBulkOperation(operation)) return
-        if (!result.ok) directStripeManager?.cancelBulk(operation.operationId)
+        if (!result.ok) cancelBulkTransfer(operation.operationId)
         releaseReorderBuffer(operation)
         abortWTStream(operation.operationId, new Error('WebTransport stream cleared'))
         clearCompletionTimeout('bulk', operation.operationId)
@@ -1649,9 +1652,25 @@ function isCurrentBulkOperation(operation) {
   return Boolean(operation?.active && currentBulkOperation === operation)
 }
 
+function cancelBulkTransfer(operationId) {
+  if (!operationId) return
+  if (currentTransferMode !== 'relay') {
+    directStripeManager?.cancelBulk(operationId)
+    return
+  }
+  const control = controlEndpoint()
+  if (control?.readyState !== 'open') return
+  // Relay has no Direct stripe manager. Stop the sender on the control lane
+  // without closing previews or the connection used by Retry.
+  try {
+    const delivery = control.send(JSON.stringify({ type: 'bulk_cancel', operation_id: operationId }))
+    if (isThenable(delivery)) void Promise.resolve(delivery).catch(() => {})
+  } catch {} // The channel may have closed while the sink was aborting.
+}
+
 function discardBulkOperation(operation, error) {
   if (!operation) return
-  if (isCurrentBulkOperation(operation)) directStripeManager?.cancelBulk(operation.operationId)
+  if (isCurrentBulkOperation(operation)) cancelBulkTransfer(operation.operationId)
   const err = error || new Error('bulk operation discarded')
   releaseReorderBuffer(operation, err)
   abortWTStream(operation.operationId, err)
