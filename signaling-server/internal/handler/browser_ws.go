@@ -25,6 +25,7 @@ type browserMsg struct {
 	Candidate  json.RawMessage `json:"candidate,omitempty"`
 	AgentProof string          `json:"agent_proof,omitempty"`
 	HMAC       string          `json:"hmac,omitempty"`
+	Token      string          `json:"token,omitempty"`
 }
 
 func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.HandlerFunc {
@@ -112,6 +113,7 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 			}
 		}
 
+		accountVerified := false
 		for {
 			_, data, err := browserConn.Read(ctx)
 			if err != nil {
@@ -129,10 +131,16 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 				return
 			}
 			switch msg.Type {
-			case "knock", "password_challenge", "password_submit", "join":
+			case "knock", "password_challenge", "password_submit", "join", "account":
 				if !allowAuth() {
 					return
 				}
+			}
+			if msg.Type == "account" {
+				var reply map[string]string
+				accountVerified, reply = checkAccount(app, msg.Token)
+				sessionHub.SendDirect(ctx, browserConn, reply)
+				continue
 			}
 			if immichPasswordRequired && msg.Type == "password_challenge" {
 				sessionHub.SendToAgent(ctx, apiKeyID, map[string]any{"type": "knock", "conn_id": connID, "code": sessionCode})
@@ -155,9 +163,9 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 					sessionHub.SendDirect(ctx, browserConn, map[string]string{"type": "auth_fail", "message": "session code mismatch"})
 					continue
 				}
-				sessionHub.SendToAgent(ctx, apiKeyID, map[string]any{"type": "password_submit", "conn_id": connID, "code": sessionCode, "password": msg.Password, "agent_proof": msg.AgentProof})
+				sessionHub.SendToAgent(ctx, apiKeyID, map[string]any{"type": "password_submit", "conn_id": connID, "code": sessionCode, "password": msg.Password, "agent_proof": msg.AgentProof, "account_verified": accountVerified})
 			case "join":
-				sessionHub.SendToAgent(ctx, apiKeyID, map[string]any{"type": "join", "conn_id": connID, "code": sessionCode, "hmac": msg.HMAC, "agent_proof": msg.AgentProof})
+				sessionHub.SendToAgent(ctx, apiKeyID, map[string]any{"type": "join", "conn_id": connID, "code": sessionCode, "hmac": msg.HMAC, "agent_proof": msg.AgentProof, "account_verified": accountVerified})
 			case "answer":
 				sessionHub.ForwardToAgent(ctx, sessionCode, map[string]any{"type": "answer", "session_id": sessionCode, "peer_id": connID, "sdp": msg.SDP})
 			case "ice_candidate":
@@ -165,6 +173,19 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 			}
 		}
 	}
+}
+
+// checkAccount reports whether token belongs to a user with a verified email,
+// plus the reply for the browser.
+func checkAccount(app core.App, token string) (bool, map[string]string) {
+	user, err := app.FindAuthRecordByToken(token, core.TokenTypeAuth)
+	if err != nil || user.Collection().Name != "users" {
+		return false, map[string]string{"type": "account_rejected", "reason": "sign_in"}
+	}
+	if user.Email() == "" || !user.Verified() {
+		return false, map[string]string{"type": "account_rejected", "reason": "unverified", "email": user.Email()}
+	}
+	return true, map[string]string{"type": "account_ok"}
 }
 
 func lookupAccountForAPIKey(app core.App, apiKeyID string) (*core.Record, error) {

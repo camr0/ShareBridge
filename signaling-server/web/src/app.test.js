@@ -24,6 +24,7 @@ import {
   handleBrowserSignalingClose,
   __test,
 } from './app.js'
+import { takeSignInDestination } from './shareReturn.js'
 
 function fakeLaneSet() {
   const endpoint = () => ({ readyState: 'open', sent: [], send(value) { this.sent.push(value) }, close() {} })
@@ -587,6 +588,56 @@ test('remembers a verified agent password key and reuses it on later challenges'
   field('password-input').value = 'album secret'
   await __test.submitPassword()
   assert.deepEqual(sent.pop(), { type: 'password_submit', code: 'immich-code', password: 'album secret', agent_proof: proof })
+})
+
+test('an account requirement is settled before passwords and survives the sign-in round trip', async (t) => {
+  const store = installFakeLocalStorage(t)
+  const { field } = installPasswordFieldStub(t)
+  const previous = { location: globalThis.location, sessionStorage: globalThis.sessionStorage }
+  t.after(() => Object.assign(globalThis, previous))
+  const visits = []
+  const saved = new Map()
+  globalThis.location = { pathname: '/s/file-code', replace: path => visits.push(path) }
+  globalThis.sessionStorage = {
+    getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value), removeItem: key => saved.delete(key),
+  }
+  const sent = []
+  const connect = () => {
+    __test.setGallerySession({ galleryMode: false, sessionCode: 'file-code', socket: { send: payload => sent.push(JSON.parse(payload)), close() {} } })
+  }
+  const nonce = { type: 'nonce', value: 'example', has_password: true, account_required: true }
+
+  connect()
+  await __test.handleAccessMessage(nonce)
+  assert.deepEqual(visits, ['/login'])
+  assert.deepEqual(sent, [])
+  assert.equal(takeSignInDestination(), '/s/file-code')
+  assert.equal(takeSignInDestination(), '/account', 'the return link is used once')
+
+  store.set('pb_token', 'token')
+  connect()
+  await __test.handleAccessMessage(nonce)
+  assert.deepEqual(sent.pop(), { type: 'account', token: 'token' })
+  assert.equal(field('password-input').required, undefined, 'no password prompt before the account passes')
+  await __test.handleAccessMessage({ type: 'account_ok' })
+  assert.equal(field('password-input').required, true)
+
+  connect()
+  await __test.handleAccessMessage(nonce)
+  await __test.handleAccessMessage({ type: 'account_rejected', reason: 'unverified', email: 'lee@example.com' })
+  assert.equal(field('verify-email').textContent, 'lee@example.com')
+  assert.equal(store.get('pb_token'), 'token')
+
+  connect()
+  await __test.handleAccessMessage(nonce)
+  await __test.handleAccessMessage({ type: 'account_rejected', reason: 'sign_in' })
+  assert.equal(store.has('pb_token'), false)
+  assert.equal(visits.length, 2)
+
+  connect()
+  globalThis.localStorage.getItem = () => { throw new Error('blocked') }
+  await __test.handleAccessMessage(nonce)
+  assert.match(field('status').textContent, /Allow site storage/)
 })
 
 test('forgets a rejected remembered agent key and prompts for the password again', async (t) => {

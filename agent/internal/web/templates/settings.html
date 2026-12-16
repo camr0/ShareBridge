@@ -5,7 +5,13 @@
         hx-on::response-error="document.getElementById('access-result').textContent = event.detail.xhr.responseText">
         <input type="hidden" name="settings_scope" value="access">
         <h2>Share access</h2>
-        <p>Require the same ShareBridge password for all shares on this agent.</p>
+        <p>Choose what recipients need to open any share on this agent.</p>
+        <label class="access-switch" for="require-account">
+            <span>Verified accounts
+                <small>Anyone with the link can open it after signing in with Google, GitHub or ShareBridge.</small>
+            </span>
+            <input type="checkbox" role="switch" id="require-account" name="require_account" value="true" {{if .Config.RequireAccount}}checked{{end}}>
+        </label>
         <label class="access-switch" for="access-enabled">Shared password
             <input type="checkbox" role="switch" id="access-enabled" {{if .Config.SharePassword}}checked{{end}}
                 onchange="document.getElementById('access-fields').hidden = !this.checked; document.getElementById('share-password').disabled = !this.checked; document.getElementById('remove-password').disabled = this.checked">

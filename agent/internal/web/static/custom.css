@@ -343,6 +343,7 @@ button:disabled { opacity: .5; cursor: not-allowed; }
   font-size: 14px;
 }
 .access-settings .access-switch { margin-bottom: 18px; }
+.access-switch small { margin-top: 3px; font-weight: 400; }
 .access-switch input { flex-shrink: 0; margin: 0; }
 .access-switch input:checked {
   background-color: var(--accent);

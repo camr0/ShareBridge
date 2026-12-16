@@ -75,6 +75,10 @@
     #password-section svg {
       fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
     }
+    #verify-section { padding: clamp(44px, 11vh, 96px) 0 40px; }
+    #verify-email { font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+    #verify-result:not(:empty) { margin-top: 12px; font-size: 14px; }
+    .access-link { margin-top: 12px; padding: 4px 8px; border: 0; background: none; color: var(--accent-text); font-size: 13px; font-weight: 600; }
     .access-brand {
       position: absolute; top: 20px; left: 24px;
       display: flex; align-items: center; gap: 8px;
@@ -325,6 +329,18 @@
 
     <div id="status"></div>
     <div id="download-warning" class="download-warning hidden" role="status" aria-live="polite"></div>
+
+    <section id="verify-section" class="hidden">
+      <div class="access-card">
+        <div class="access-icon"><svg aria-hidden="true" width="25" height="25" viewBox="0 0 24 24"><rect x="3.5" y="5.5" width="17" height="13" rx="2.5"/><path d="m4.5 7.5 7.5 6 7.5-6"/></svg></div>
+        <h1>Verify your email</h1>
+        <p>This share needs a verified account. Open the link we sent to <span id="verify-email"></span>, then come back here.</p>
+        <button class="access-submit" type="button" onclick="recheckAccount()">I verified my email</button>
+        <button id="verify-resend" class="access-link" type="button" onclick="resendVerification()">Send the email again</button>
+        <button class="access-link" type="button" onclick="useAnotherAccount()">Use another account</button>
+        <div id="verify-result" role="status"></div>
+      </div>
+    </section>
 
     <form id="password-section" class="hidden" onsubmit="event.preventDefault(); submitPassword()">
       <strong class="access-brand"><svg aria-hidden="true" width="26" height="24" viewBox="0 0 28 24"><path d="M2 18h24M7 22V3m14 19V3M2 13q4-2 5-8c4 11 10 11 14 0q1 6 5 8M11 12v5m6-5v5"/></svg>ShareBridge</strong>

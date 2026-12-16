@@ -8,7 +8,15 @@ New connections to existing and future links require the password, including Imm
 
 Leave the field blank to keep the current password. Turn off the switch and save to remove only the ShareBridge password. The agent dashboard password is independent.
 
-## How verification works
+## Require a verified account
+
+In the agent dashboard, open **Settings**, turn on **Verified accounts** under **Share access**, and save. Recipients then sign in with Google, GitHub, or a ShareBridge account with a verified email before any share opens. The setting applies to new connections on existing and future links and does not end open transfers. It can be combined with the shared password. Standalone CLI shares read the setting at startup.
+
+The signaling server checks the account and tells the agent only whether it passed. The agent does not learn who the recipient is, and it refuses connections without that confirmation. This check trusts the signaling server. Use the shared password when a share must stay closed even if that server is compromised.
+
+Deploy the signaling server before turning the setting on. With an older server, every connection is refused. ShareBridge email accounts need working SMTP on the server to become verified.
+
+## How password verification works
 
 The agent stores a salted PBKDF2-SHA256 key with 600,000 iterations. Treat the agent configuration as a secret. The browser derives the key locally and sends a one-time HMAC proof. The signaling server forwards the proof and limits authentication messages across connections to each agent. This reduces repeated requests. It cannot stop all traffic, and heavy use can delay other recipients.
 
@@ -18,16 +26,16 @@ Deploy the signaling server and browser together before enabling the setting on 
 
 ## Who can open a link?
 
-Every mode requires an active link. Approved accounts and Owner approval are planned. The table describes the additional checks ShareBridge would make.
+Every mode requires an active link. Owner approval is planned. The table describes the additional checks ShareBridge would make.
 
 | Mode | Who gets in | What happens if a recipient forwards the link? |
 | --- | --- | --- |
 | Anyone with the link | Anyone who has the link | The next person can open it immediately. |
 | Shared password | Anyone who also knows the agent's shared password | The next person needs the password too. |
-| Approved accounts | Anyone signed in with a verified Google, GitHub, or ShareBridge account | The next person can sign in with their own account. |
+| Verified accounts | Anyone signed in with a verified Google, GitHub, or ShareBridge account | The next person can sign in with their own account. |
 | Owner approval | A signed-in recipient with a verified email address the owner invited | The next person must also be on the invite list. |
 
-**Approved accounts** means any verified account. Sign-in identifies the visitor. Automated clients can also have accounts. Show "Anyone signed in" under this option in setup.
+**Verified accounts** keeps a link public while stopping anonymous bots. It does not limit which people can open the link, and a determined operator can still automate a real account.
 
 **Owner approval** adds an email check to the same sign-in flow. The owner can invite any email address in advance. They do not have to approve each visit. For example, an invitation to Lee's work address works with any supported account that verifies that address. Lee's personal Gmail account alone would not qualify.
 
@@ -42,7 +50,7 @@ Every mode requires an active link. Approved accounts and Owner approval are pla
 ## Delivery order and acceptance tests
 
 1. **Link and shared password.** The agent-wide setting is available. Remembered access is future work. Create a quick share without an Immich password. Confirm the agent policy alone determines whether the recipient sees a prompt. Test a separate Immich password too. Let owners rotate the shared password and invalidate remembered access. Limit repeated guesses.
-2. **Approved accounts.** Offer Google, GitHub, and ShareBridge sign-in. Require a verified email. If the provider supplies none, offer email verification. Test a signed-out visitor, an unverified address, and two unrelated verified accounts. Both verified accounts should get in.
+2. **Verified accounts.** The agent-wide setting is available. Offer Google, GitHub, and ShareBridge sign-in. Require a verified email. If the provider supplies none, offer email verification. Test a signed-out visitor, an unverified address, and two unrelated verified accounts. Both verified accounts should get in.
 3. **Owner approval.** Reuse sign-in and match a verified address against the current invite list. Test a forwarded link, a removed recipient, and an empty list. A typed address alone never proves ownership.
 4. **Immich integration.** Check whether Immich exposes the intended recipients, their verified addresses, and membership changes. Test removal and loss of sync before enabling imports. Keep manual invitations available. Never interpret missing data as permission to open a share.
 

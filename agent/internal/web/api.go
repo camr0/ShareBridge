@@ -193,6 +193,7 @@ func (ws *WebServer) saveSettingsHandler(w http.ResponseWriter, r *http.Request)
 	ws.settingsMu.Lock()
 	defer ws.settingsMu.Unlock()
 	cfg := *ws.daemon.GetConfig()
+	previousPassword := cfg.SharePassword
 	if clearPassword {
 		cfg.SharePassword = ""
 	} else if password != "" {
@@ -207,7 +208,9 @@ func (ws *WebServer) saveSettingsHandler(w http.ResponseWriter, r *http.Request)
 		}
 		cfg.SharePassword = verifier
 	}
-	if r.PostFormValue("settings_scope") != "access" {
+	if r.PostFormValue("settings_scope") == "access" {
+		cfg.RequireAccount = r.PostFormValue("require_account") == "true"
+	} else {
 		for _, field := range []struct {
 			env, key string
 			dst      *string
@@ -229,7 +232,7 @@ func (ws *WebServer) saveSettingsHandler(w http.ResponseWriter, r *http.Request)
 		http.Error(w, fmt.Sprintf("save config: %v", err), http.StatusInternalServerError)
 		return
 	}
-	if clearPassword || password != "" {
+	if cfg.SharePassword != previousPassword {
 		w.Header().Set("HX-Refresh", "true")
 	}
 	writeHTML(w, `<div class="success"><p>Settings saved successfully!</p></div>`)

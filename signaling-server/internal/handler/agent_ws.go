@@ -38,6 +38,7 @@ type agentMsg struct {
 	Password            string          `json:"password,omitempty"`
 	AgentSalt           string          `json:"agent_salt,omitempty"`
 	HasPassword         bool            `json:"has_password,omitempty"`
+	AccountRequired     bool            `json:"account_required,omitempty"`
 	RelayOnly           *bool           `json:"relay_only,omitempty"`
 	RelayStaticPub      string          `json:"relay_static_pub,omitempty"`
 	ShareType           string          `json:"share_type,omitempty"`
@@ -126,6 +127,7 @@ func AgentWS(app core.App, h *hub.Hub, reg *relay.Registry, cfg *config.Config) 
 				log.Printf("agent_ws: forwarding nonce to browser conn_id=%s has_password=%v", msg.ConnID, msg.HasPassword)
 				h.ForwardToBrowserByConnID(ctx, apiKeyID, conn, msg.ConnID, map[string]any{
 					"type": "nonce", "conn_id": msg.ConnID, "value": msg.Value, "has_password": msg.HasPassword, "agent_salt": msg.AgentSalt,
+					"account_required": msg.AccountRequired,
 				})
 			case "auth_ok":
 				handleAuthOK(ctx, conn, h, app, reg, cfg, apiKeyID, accountID, agentID, msg)

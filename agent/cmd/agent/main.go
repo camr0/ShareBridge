@@ -390,11 +390,12 @@ func runSession(ctx context.Context, cfg *config.Config, webdavClient *cloudwebd
 
 			send("nonce", map[string]any{
 				"type": "nonce", "conn_id": msg.ConnID, "value": nonce, "has_password": password != "", "agent_salt": salt,
+				"account_required": cfg.RequireAccount,
 			})
 
 		case "join":
 			connID, sessionCode := msg.ConnID, msg.Code
-			if !verifyJoin(connID, msg.HMAC, msg.AgentProof) {
+			if (cfg.RequireAccount && !msg.AccountVerified) || !verifyJoin(connID, msg.HMAC, msg.AgentProof) {
 				send("auth_failed", map[string]any{"type": "auth_failed", "conn_id": connID})
 				return
 			}

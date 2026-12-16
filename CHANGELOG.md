@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- Verified accounts: an agent setting that requires recipients to sign in with a verified Google, GitHub, or ShareBridge account before any share opens.
+
 ## [0.9.0] - 2026-12-15
 
 ### Upgrade notes

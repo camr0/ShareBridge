@@ -23,6 +23,7 @@ import { createBulkReorderBuffer } from './bulkReorder.js'
 import { createDirectStripeManager } from './directStripeManager.js'
 import { createGalleryController } from './gallery.js'
 import { createVideoBufferWarningMonitor } from './videoBufferWarning.js'
+import { rememberShare } from './shareReturn.js'
 
 // Module state
 let pc, ws, dc
@@ -200,6 +201,8 @@ let sessionPassword = '' // Optional per-file password from the link fragment.
 // HMAC pre-challenge state
 let challenge = null
 let immichPasswordRequired = false
+let accountVerified = false
+let challengeAwaitingAccount = null
 // The last agent-password attempt, kept until the agent accepts or rejects it.
 let lastAgentAttempt = null // { salt, key, remembered, needShare }
 
@@ -248,8 +251,8 @@ export function handleBrowserSignalingClose({ event, transferChannel, pc, resetU
   return true
 }
 
-export function publishGlobalActions(globals, { join, submitPassword, navigateTo }) {
-  Object.assign(globals, { join, submitPassword, navigateTo })
+export function publishGlobalActions(globals, actions) {
+  Object.assign(globals, actions)
 }
 
 export function applyConnectionBadge({ statusContainer, badge, mode }) {
@@ -526,6 +529,8 @@ function join() {
   debugLog('join invoked', { code })
   updateStatus('Connecting...')
 
+  accountVerified = false
+  challengeAwaitingAccount = null
   relayQuotaExceeded = false
   quotaPeriodEnd = null
   directChannelPromise = new Promise((resolve, reject) => {
@@ -578,6 +583,8 @@ function join() {
         case 'nonce':
         case 'auth_failed':
         case 'auth_fail':
+        case 'account_ok':
+        case 'account_rejected':
           await handleAccessMessage(msg)
           break
         case 'relay_policy':
@@ -696,7 +703,70 @@ async function agentProofFromKey(keyHex, nonce) {
   return computeHMAC(Uint8Array.from(keyHex.match(/../g), pair => parseInt(pair, 16)), 'ShareBridge:agent:v1:' + nonce)
 }
 
+function disconnectForAccount() {
+  if (ws) {
+    ws.onmessage = ws.onclose = ws.onerror = null
+    ws.close()
+    ws = null
+  }
+  cancelDirectTransport(pc, 'account required')
+  challenge = null
+}
+
+function requestSignIn() {
+  disconnectForAccount()
+  rememberShare(sessionCode, sessionPassword)
+  location.replace('/login')
+}
+
+function showVerifyEmail(email) {
+  // The signaling socket can idle out while the recipient checks their inbox.
+  disconnectForAccount()
+  hideSection('join-section')
+  updateStatus('')
+  $('verify-email').textContent = email
+  $('verify-result').textContent = ''
+  showSection('verify-section')
+}
+
+function recheckAccount() {
+  hideSection('verify-section')
+  join()
+}
+
+async function resendVerification() {
+  const button = $('verify-resend')
+  button.disabled = true
+  try {
+    const response = await fetch('/api/collections/users/request-verification', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: $('verify-email').textContent }),
+    })
+    if (!response.ok) throw new Error('request failed')
+    $('verify-result').textContent = 'Check your inbox and spam folder. If nothing arrives in a few minutes, try again.'
+  } catch {
+    $('verify-result').textContent = 'Could not send the email. Please try again.'
+  } finally {
+    button.disabled = false
+  }
+}
+
+function useAnotherAccount() {
+  localStorage.removeItem('pb_token')
+  requestSignIn()
+}
+
 async function handleAccessMessage(msg) {
+  if (msg.type === 'account_rejected') {
+    return msg.reason === 'unverified' ? showVerifyEmail(msg.email) : useAnotherAccount()
+  }
+  if (msg.type === 'account_ok') {
+    accountVerified = true
+    msg = challengeAwaitingAccount
+    challengeAwaitingAccount = null
+    if (!msg) return
+  }
   if (msg.type === 'password_required') {
     immichPasswordRequired = true
     ws.send(JSON.stringify({ type: 'password_challenge' }))
@@ -710,6 +780,22 @@ async function handleAccessMessage(msg) {
     sessionPassword = ''
     $('password-error').textContent = `Could not open this share. ${msg.attempts_remaining} attempts remaining.`
     ws.send(JSON.stringify({ type: immichPasswordRequired ? 'password_challenge' : 'knock' }))
+    return
+  }
+
+  // Check the account before asking for passwords.
+  if (msg.account_required && !accountVerified) {
+    let token
+    try {
+      token = localStorage.getItem('pb_token')
+    } catch {
+      disconnectForAccount()
+      updateStatus('This share needs you to sign in. Allow site storage for this page, then reload.')
+      return
+    }
+    if (!token) return requestSignIn()
+    challengeAwaitingAccount = msg
+    ws.send(JSON.stringify({ type: 'account', token }))
     return
   }
 
@@ -2441,7 +2527,7 @@ function initFromURL() {
 }
 
 if (typeof window !== 'undefined') {
-  publishGlobalActions(window, { join, submitPassword, navigateTo })
+  publishGlobalActions(window, { join, submitPassword, navigateTo, recheckAccount, resendVerification, useAnotherAccount })
   document.addEventListener('DOMContentLoaded', () => {
     for (const button of document.querySelectorAll('.access-field button')) {
       const input = $(button.getAttribute('aria-controls'))
@@ -2506,6 +2592,8 @@ export const __test = {
   },
   setGallerySession({ galleryMode: nextGalleryMode, sessionCode: nextSessionCode, socket }) {
     immichPasswordRequired = false
+    accountVerified = false
+    challengeAwaitingAccount = null
     challenge = null
     lastAgentAttempt = null
     galleryMode = nextGalleryMode
