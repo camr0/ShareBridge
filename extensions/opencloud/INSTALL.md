@@ -1,5 +1,7 @@
 # ShareBridge OpenCloud Extension — Installation
 
+> **Deprecated:** this extension will be removed in a future release.
+
 ## Prerequisites
 
 - OpenCloud instance (v5.0+)

@@ -144,7 +144,7 @@ footer.container a:hover { color: var(--text); }
   flex-shrink: 0;
 }
 .badge-direct { color: var(--ok); background: var(--ok-bg); border-color: var(--ok-line); }
-.badge-relay { color: var(--warn); background: var(--warn-bg); border-color: var(--warn-line); }
+.badge-relay, .badge-deprecated { color: var(--warn); background: var(--warn-bg); border-color: var(--warn-line); }
 
 /* Buttons */
 button, [type="submit"], [type="button"], [type="reset"], [role="button"] {
@@ -290,96 +290,6 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .placeholder { text-align: center; padding: 32px 16px; color: var(--muted-2); font-size: 12.5px; }
 
 /* Settings */
-.access-stage {
-  display: flex;
-  justify-content: center;
-  padding: 28px 0 8px;
-  border-radius: 0;
-  background: transparent;
-}
-.access-settings {
-  width: 100%;
-  max-width: 400px;
-  margin: 0 auto;
-  padding: clamp(18px, 4vw, 29px);
-  background: var(--card);
-  border: 1px solid var(--card-border);
-  border-radius: 22px;
-  box-shadow: var(--card-shadow);
-  font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --pico-form-element-background-color: var(--field-bg);
-  --pico-form-element-border-color: var(--field-border);
-  --pico-form-element-color: var(--text);
-  --pico-form-element-placeholder-color: var(--placeholder);
-}
-.access-settings h2 {
-  margin: 0;
-  color: var(--text);
-  font-size: 25px;
-  line-height: 1.16;
-  letter-spacing: -.9px;
-  font-weight: 650;
-  text-align: center;
-}
-.access-settings p {
-  max-width: 265px;
-  margin: 9px auto 22px;
-  color: var(--muted);
-  font-size: 14px;
-  line-height: 1.45;
-  text-align: center;
-}
-.access-settings label { color: var(--text); font-size: 13px; font-weight: 600; }
-.access-settings #access-fields > label { display: block; margin-bottom: 0; text-align: left; }
-.access-settings .access-switch {
-  display: flex;
-  width: 100%;
-  gap: 12px;
-  justify-content: space-between;
-  align-items: center;
-  margin: 0;
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--line);
-  font-size: 14px;
-}
-.access-settings .access-switch { margin-bottom: 18px; }
-.access-switch small { margin-top: 3px; font-weight: 400; }
-.access-switch input { flex-shrink: 0; margin: 0; }
-.access-switch input:checked {
-  background-color: var(--accent);
-  border-color: var(--accent);
-  --pico-switch-thumb-color: var(--on-accent);
-}
-.access-settings input[type="password"] {
-  height: 45px;
-  margin: 7px 0 0;
-  padding: 0 12px;
-  font-size: 16px;
-  border-radius: 11px;
-}
-.access-settings small {
-  display: block;
-  margin: 9px 0 0;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.5;
-  text-align: left;
-}
-.access-settings .remove-warning,
-#access-result { color: var(--err); }
-.access-settings:has(#access-enabled:checked) .remove-warning { display: none; }
-.access-settings button {
-  width: 100%;
-  height: 45px;
-  margin: 16px 0 0;
-  border-radius: 11px;
-  font-size: 15px;
-  font-weight: 600;
-}
-#access-result { margin-top: 10px; font-size: 12.5px; text-align: center; }
-#access-result:empty { display: none; }
-
-/* Dashboard + settings articles */
 main > article {
   margin: 0 0 16px;
   padding: clamp(16px, 2.6vw, 22px);
@@ -397,10 +307,10 @@ main > article > header {
 }
 main > article > header h2 { margin: 0; font-size: 15px; font-weight: 640; letter-spacing: -.15px; }
 main > article > header hgroup { margin: 0; }
-main > article > header hgroup p { margin: 4px 0 0; color: var(--muted-2); font-size: 11.5px; }
+main > article > header hgroup > p:not(:first-child):last-child { margin: 4px 0 0; color: var(--muted-2); font-size: 11.5px; }
 
-main article fieldset { margin: 0 0 18px; padding: 0; border: 0; }
-main article fieldset:last-of-type { margin-bottom: 0; }
+main > article > form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
+main article fieldset { margin: 0; }
 main article legend {
   margin: 0 0 10px;
   padding: 0;
@@ -411,31 +321,56 @@ main article legend {
   text-transform: uppercase;
 }
 main article label { margin-bottom: 0; color: var(--text); font-size: 12.5px; font-weight: 600; }
-main article label small {
+main > article small {
   display: block;
-  margin-top: 4px;
-  color: var(--muted-2);
-  font-size: 11px;
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
   font-weight: 400;
   line-height: 1.45;
 }
-main article input, main article select { margin-bottom: 0; }
-main article .grid { gap: 12px; }
-main article form > .grid { margin-bottom: 14px; }
-
-.api-key-row { display: flex; gap: 8px; align-items: stretch; margin-top: 6px; }
-.api-key-row input { flex: 1; min-width: 0; margin-bottom: 0; }
-.api-key-row button { flex: none; margin: 0; padding: 0 12px; }
-.env-managed-note {
-  display: block;
-  margin-top: 4px;
-  color: var(--warn);
-  font-size: 11px;
-  font-weight: 400;
+/* :not([role]) and button[type] below are there to outrank Pico. */
+main article input:not([role]), main article select { margin-bottom: 0; }
+main article input:not([role]):disabled {
+  opacity: 1;
+  pointer-events: auto;
+  background: var(--surface-2);
 }
-#settings-result { color: var(--ok); margin-top: 8px; font-size: 12.5px; }
-#settings-result:empty { display: none; }
-main article > form > .grid:last-of-type { margin-top: 4px; }
+main article .grid { gap: 12px; }
+main > article button[type] { justify-self: start; width: auto; margin: 0; padding: 8px 14px; }
+.form-actions { display: flex; gap: 8px; }
+
+main > article .access-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.access-switch input { flex-shrink: 0; margin: 0; }
+.access-switch input:checked { --pico-switch-color: var(--on-accent); }
+#access-fields { max-width: 420px; }
+main > article .remove-warning { color: var(--err); }
+form:has(#access-enabled:checked) .remove-warning { display: none; }
+
+.api-key-row { display: flex; gap: 8px; margin-top: 4px; }
+.api-key-row input { flex: 1; min-width: 0; }
+
+main details {
+  margin: 0;
+  padding-top: 18px;
+  border-top: 1px solid var(--line-soft);
+  --pico-accordion-open-summary-color: var(--text);
+  --pico-accordion-active-summary-color: var(--text);
+}
+main details summary { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; }
+main details summary::after { flex: none; margin-left: auto; }
+main details .grid { margin: 14px 0; }
+
+#access-result, #settings-result { color: var(--err); font-size: 12.5px; }
+#access-result:empty, #settings-result:empty { display: none; }
 
 /* Tables */
 article table { margin: 0; border-collapse: collapse; font-size: 12.5px; }
@@ -446,7 +381,7 @@ article table th, article table td {
 }
 article table tr:last-child th, article table tr:last-child td { border-bottom: 0; }
 article table th { width: 32%; color: var(--muted-2); font-weight: 500; text-align: left; }
-article table td { color: var(--text); }
+article table td { color: var(--text); overflow-wrap: anywhere; }
 article code {
   display: inline-block;
   padding: 2px 6px;
@@ -455,8 +390,8 @@ article code {
   color: var(--text);
   font-size: 11.5px;
 }
-article td button { margin: 0 0 0 8px; padding: 4px 10px; font-size: 11.5px; border-radius: 8px; }
-article td > span + button { vertical-align: middle; }
+#ext-api-key { margin-right: 8px; }
+main > article td button[type] { margin: 4px 0; padding: 4px 10px; font-size: 11.5px; border-radius: 8px; }
 
 /* Share form dialog */
 dialog {
@@ -568,7 +503,6 @@ dialog form small { font-size: 11px; color: var(--muted-2); }
 
 /* Feedback */
 .success {
-  margin-top: 1rem;
   padding: 10px 12px;
   border-radius: 10px;
   background: var(--ok-bg);

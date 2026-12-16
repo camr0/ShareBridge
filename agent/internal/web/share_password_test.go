@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -98,5 +99,16 @@ func TestRecipientPasswordSettings(t *testing.T) {
 	save("", true, false, 200)
 	if d.cfg.SignalingURL != "wss://example.org" || !d.cfg.DefaultRelayOnly || d.cfg.SharePassword != "" || d.cfg.UIPassword != "dashboard only" {
 		t.Fatal("clear should affect only the recipient password")
+	}
+}
+
+func TestEnvManagedSettingShowsConfiguredValue(t *testing.T) {
+	t.Setenv("SIGNALING_SERVER", "wss://managed.example")
+	_, mux := newSettingsTest(t, &config.Config{SignalingURL: "wss://managed.example"})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/settings", nil))
+	input := regexp.MustCompile(`<input[^>]*id="signaling-url"[^>]*>`).FindString(rec.Body.String())
+	if !strings.Contains(input, `value="wss://managed.example"`) || !strings.Contains(input, " disabled") {
+		t.Fatalf("want a disabled input with the configured value, got %q", input)
 	}
 }

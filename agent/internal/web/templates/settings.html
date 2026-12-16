@@ -1,11 +1,20 @@
-{{define "env-note"}}{{if .Var}}<small id="{{.ID}}" class="env-managed-note">Managed by environment variable <code>{{.Var}}</code>. Remove it to edit this in the UI.</small>{{end}}{{end}}
+{{define "env-note"}}{{if .Var}}<small id="{{.ID}}">Set by the <code>{{.Var}}</code> environment variable.</small>{{end}}{{end}}
 {{define "content"}}
-<section class="access-stage">
-    <form class="access-settings" method="post" hx-put="/api/settings" hx-target="#access-result"
+<div class="page-header">
+    <h2>Settings</h2>
+</div>
+
+<article>
+    <header>
+        <hgroup>
+            <h2>Share access</h2>
+            <p>Choose what recipients need to open any share on this agent.</p>
+        </hgroup>
+    </header>
+
+    <form method="post" hx-put="/api/settings" hx-target="#access-result"
         hx-on::response-error="document.getElementById('access-result').textContent = event.detail.xhr.responseText">
         <input type="hidden" name="settings_scope" value="access">
-        <h2>Share access</h2>
-        <p>Choose what recipients need to open any share on this agent.</p>
         <label class="access-switch" for="require-account">
             <span>Verified accounts
                 <small>Anyone with the link can open it after signing in with Google, GitHub or ShareBridge.</small>
@@ -18,10 +27,11 @@
         </label>
         <input id="remove-password" type="hidden" name="clear_share_password" value="true" {{if .Config.SharePassword}}disabled{{end}}>
         <div id="access-fields" {{if not .Config.SharePassword}}hidden{{end}}>
-            <label for="share-password">{{if .Config.SharePassword}}New ShareBridge password{{else}}ShareBridge password{{end}}</label>
-            <input type="password" id="share-password" name="share_password" minlength="12" {{if not .Config.SharePassword}}disabled required{{end}}
-                autocomplete="new-password" aria-describedby="share-password-help"
-                placeholder="{{if .Config.SharePassword}}Leave blank to keep current password{{else}}At least 12 characters{{end}}">
+            <label for="share-password">{{if .Config.SharePassword}}New ShareBridge password{{else}}ShareBridge password{{end}}
+                <input type="password" id="share-password" name="share_password" minlength="12" {{if not .Config.SharePassword}}disabled required{{end}}
+                    autocomplete="new-password" aria-describedby="share-password-help"
+                    placeholder="{{if .Config.SharePassword}}Leave blank to keep current password{{else}}At least 12 characters{{end}}">
+            </label>
             <small id="share-password-help">Use at least 12 characters. If a share has its own password, recipients will need both.</small>
         </div>
         {{if .Config.SharePassword}}<small class="remove-warning">Saving will remove the ShareBridge password from all links. Individual share passwords still apply.</small>{{end}}
@@ -29,13 +39,13 @@
         <button type="submit">Save access settings</button>
         <div id="access-result" role="status"></div>
     </form>
-</section>
+</article>
 
 <article>
     <header>
         <hgroup>
-            <h2>Settings</h2>
-            <p>Configure your agent connection and defaults</p>
+            <h2>Connection and defaults</h2>
+            <p>Connect this agent to a signaling server and choose defaults for new shares.</p>
         </hgroup>
     </header>
 
@@ -57,37 +67,13 @@
                         <input type="password" id="api-key" name="api_key"
                             placeholder="ocs_..." value="{{.Config.APIKey}}"
                             {{if .EnvManaged.APIKey.Var}}disabled aria-describedby="{{.EnvManaged.APIKey.ID}}"{{end}}>
-                        <button type="button" {{if .EnvManaged.APIKey.Var}}disabled{{end}}
+                        <button type="button" class="secondary" {{if .EnvManaged.APIKey.Var}}disabled{{end}}
                             onclick="var inp=document.getElementById('api-key'); inp.type=inp.type==='password'?'text':'password'; this.textContent=inp.type==='password'?'Show':'Hide'">Show</button>
                     </div>
                     {{template "env-note" .EnvManaged.APIKey}}
-                    <small>Key shown once on creation — enter from your OpenCloud instance</small>
+                    <small>Create a key on the Account page of your ShareBridge signaling server. It is shown only once.</small>
                 </label>
             </div>
-        </fieldset>
-
-        <fieldset>
-            <legend>OpenCloud</legend>
-            <label for="allowed-host">
-                Allowed host
-                <input type="text" id="allowed-host" name="allowed_host"
-                    placeholder="opencloud.example.com" value="{{.Config.AllowedHost}}"
-                    {{if .EnvManaged.AllowedHost.Var}}disabled aria-describedby="{{.EnvManaged.AllowedHost.ID}}"{{end}}>
-                {{template "env-note" .EnvManaged.AllowedHost}}
-                <small>Hostname of your OpenCloud instance (used for CORS)</small>
-            </label>
-        </fieldset>
-
-        <fieldset>
-            <legend>Nextcloud</legend>
-            <label for="nc-allowed-host">
-                Allowed host
-                <input type="text" id="nc-allowed-host" name="nc_allowed_host"
-                    placeholder="nextcloud.example.com" value="{{.Config.NCAllowedHost}}"
-                    {{if .EnvManaged.NCAllowedHost.Var}}disabled aria-describedby="{{.EnvManaged.NCAllowedHost.ID}}"{{end}}>
-                {{template "env-note" .EnvManaged.NCAllowedHost}}
-                <small>Hostname of your Nextcloud instance (used for CORS)</small>
-            </label>
         </fieldset>
 
         <fieldset>
@@ -120,8 +106,44 @@
             </div>
         </fieldset>
 
-        <div class="grid" style="margin-top: 1.5rem;">
-            <button type="submit" class="primary">Save settings</button>
+        <details>
+            <summary>OpenCloud and Nextcloud extensions <span class="badge badge-deprecated">Deprecated</span></summary>
+            <small>Both extensions are deprecated and will be removed in a future release.</small>
+            <div class="grid">
+                <label for="allowed-host">
+                    OpenCloud allowed host
+                    <input type="text" id="allowed-host" name="allowed_host"
+                        placeholder="opencloud.example.com" value="{{.Config.AllowedHost}}"
+                        {{if .EnvManaged.AllowedHost.Var}}disabled aria-describedby="{{.EnvManaged.AllowedHost.ID}}"{{end}}>
+                    {{template "env-note" .EnvManaged.AllowedHost}}
+                    <small>Hostname of your OpenCloud instance. Also required to create OpenCloud shares from the dashboard.</small>
+                </label>
+                <label for="nc-allowed-host">
+                    Nextcloud allowed host
+                    <input type="text" id="nc-allowed-host" name="nc_allowed_host"
+                        placeholder="nextcloud.example.com" value="{{.Config.NCAllowedHost}}"
+                        {{if .EnvManaged.NCAllowedHost.Var}}disabled aria-describedby="{{.EnvManaged.NCAllowedHost.ID}}"{{end}}>
+                    {{template "env-note" .EnvManaged.NCAllowedHost}}
+                    <small>Hostname of your Nextcloud instance. Also required to create Nextcloud shares from the dashboard.</small>
+                </label>
+            </div>
+            <table>
+                <tbody>
+                    <tr><th>Agent URL</th><td><code>http://localhost:{{.Config.UIPort}}</code></td></tr>
+                    <tr>
+                        <th>Agent API key</th>
+                        <td>
+                            <code id="ext-api-key">{{.Config.AgentAPIKey}}</code>
+                            <button type="button" class="secondary"
+                                onclick="navigator.clipboard.writeText(document.getElementById('ext-api-key').textContent).then(() => { this.textContent='Copied!'; setTimeout(() => this.textContent='Copy', 2000); })">Copy</button>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </details>
+
+        <div class="form-actions">
+            <button type="submit">Save settings</button>
             <button type="reset">Reset</button>
         </div>
 
@@ -137,28 +159,6 @@
             <tr><th>Uptime</th><td>{{.Uptime}}</td></tr>
             <tr><th>Go</th><td>{{.GoVersion}}</td></tr>
             <tr><th>Config</th><td><code>{{.ConfigPath}}</code></td></tr>
-        </tbody>
-    </table>
-</article>
-
-<article>
-    <header>
-        <hgroup>
-            <h2>Extension configuration</h2>
-            <p>Use these values to configure the ShareBridge OpenCloud extension</p>
-        </hgroup>
-    </header>
-    <table>
-        <tbody>
-            <tr><th>Agent URL</th><td><code>http://localhost:{{.Config.UIPort}}</code></td></tr>
-            <tr>
-                <th>API key</th>
-                <td>
-                    <span id="ext-api-key">{{.Config.AgentAPIKey}}</span>
-                    <button type="button"
-                        onclick="navigator.clipboard.writeText(document.getElementById('ext-api-key').textContent).then(() => { this.textContent='Copied!'; setTimeout(() => this.textContent='Copy', 2000); })">Copy</button>
-                </td>
-            </tr>
         </tbody>
     </table>
 </article>

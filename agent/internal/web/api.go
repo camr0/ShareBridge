@@ -235,7 +235,7 @@ func (ws *WebServer) saveSettingsHandler(w http.ResponseWriter, r *http.Request)
 	if cfg.SharePassword != previousPassword {
 		w.Header().Set("HX-Refresh", "true")
 	}
-	writeHTML(w, `<div class="success"><p>Settings saved successfully!</p></div>`)
+	writeHTML(w, `<div class="success">Settings saved successfully!</div>`)
 }
 
 func formatExpiry(expiresAt time.Time) string {
