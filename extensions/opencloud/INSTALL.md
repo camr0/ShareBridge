@@ -43,16 +43,9 @@ Best for remote access with proper security.
 
 ### CORS Configuration
 
-The ShareBridge agent must allow requests from your OpenCloud origin. Set the environment variable when starting the agent:
+In the agent, open **Settings > Integrations** and enter your OpenCloud host under **OpenCloud**. Use the hostname and any nonstandard port, without the HTTPS prefix. You can also set `ALLOWED_SHAREBRIDGE_HOST` when starting the agent. Keep OpenCloud turned on to allow requests from its HTTPS origin.
 
-```bash
-CORS_ALLOWED_ORIGINS="https://cloud.your-tailnet.ts.net,http://192.168.1.50:9200" sharebridge agent
-```
-
-Or in your agent's `.env` file:
-```
-CORS_ALLOWED_ORIGINS=https://cloud.your-tailnet.ts.net
-```
+Find the agent URL and API key under **Extension connection details**.
 
 ## Build
 

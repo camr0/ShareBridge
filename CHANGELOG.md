@@ -9,6 +9,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Set up and test Immich in the agent's Integrations card. Pause Immich, Nextcloud or OpenCloud without losing links or share counts.
 - Recent downloads on the agent dashboard, with view counts and recent activity in each share's Details dialog.
 - Local history of views and downloads, including the recipient's email when Verified accounts is on. Clear history removes the entries without resetting share counters. Settings control how many entries are kept and for how long.
 - Verified accounts: an agent setting that requires recipients to sign in with a verified Google, GitHub, or ShareBridge account before any share opens.
@@ -20,7 +21,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
-- The agent settings page uses the same card layout throughout, with the OpenCloud and Nextcloud options in a collapsed section. Each setting saves on its own, and turning off an access rule asks for confirmation.
+- The agent settings page uses the same card layout throughout. Each setting saves on its own, and turning off an access rule asks for confirmation.
 - The shared password in the agent settings is now called the global access password. Its minimum length is 8 characters instead of 12. Existing passwords keep working.
 - The agent dashboard is now a status page. Manage shares in Immich.
 - When Verified accounts is on, the signaling server tells the agent the recipient's verified email address. Recipients see a notice that the sender will see their email.
@@ -38,6 +39,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ### Fixed
 
 - Cancelling a browser download over Relay now tells the agent to stop sending the file or album.
+- The Nextcloud extension works when only the Nextcloud host is set.
 - Agent settings that come from environment variables show as real values instead of looking like placeholder text.
 - Gallery videos start playing when opened instead of waiting for a second click on play.
 - The relay quota shows the correct reset day.

@@ -58,7 +58,11 @@ Immich support is configured on the agent, not on the signaling server. The
 signaling server stores Immich keys as normal sessions and serves gallery links at
 `/i/<immich-share-key>`.
 
-Set these environment variables on the agent:
+Use **Settings > Integrations** in the agent or set the environment variables below.
+The agent derives the allowed host and port from the server URL unless you set
+`IMMICH_ALLOWED_HOST`. An explicit value must match the server URL. If you supply
+the API key through the environment, set the URL or allowed host there too
+before editing the URL in Settings.
 
 ```bash
 IMMICH_URL=http://immich.lan:2283
@@ -67,7 +71,8 @@ IMMICH_API_KEY=sb_immich_read_key_example
 IMMICH_POLL_INTERVAL=30
 ```
 
-Immich shares are always relay-only. Protected Immich shares validate passwords
+Immich shares use the agent’s default connection mode when first discovered.
+Protected Immich shares validate passwords
 through the agent against Immich before any transfer channel is opened; recipient
 passwords are not persisted.
 
