@@ -32,16 +32,16 @@ func run(m *Meter, clock *fakeClock, seconds, perSecond int) {
 
 func TestRateFollowsTheLastFewSeconds(t *testing.T) {
 	m, clock, _ := newTestMeter(t)
-	require.Zero(t, m.Snapshot().BytesPerSecond)
+	require.Zero(t, m.Snapshot().BytesPerSecond.Direct)
 
 	run(m, clock, 10, 1000)
-	require.EqualValues(t, 1000, m.Snapshot().BytesPerSecond)
+	require.EqualValues(t, 1000, m.Snapshot().BytesPerSecond.Direct)
 
 	run(m, clock, 5, 4000)
-	require.EqualValues(t, 4000, m.Snapshot().BytesPerSecond)
+	require.EqualValues(t, 4000, m.Snapshot().BytesPerSecond.Direct)
 
 	run(m, clock, 5, 0)
-	require.Zero(t, m.Snapshot().BytesPerSecond)
+	require.Zero(t, m.Snapshot().BytesPerSecond.Direct)
 }
 
 func TestTotalsRollOverAndExpireWhileRunning(t *testing.T) {
@@ -150,30 +150,45 @@ func TestAverageOnlyCountsSecondsWithTraffic(t *testing.T) {
 	m, clock, path := newTestMeter(t)
 	m.Add(Direct, 2000)
 	m.Snapshot()
-	m.Add(Relay, 2000)
+	m.Add(Direct, 2000)
+	m.Add(Relay, 9000)
 	clock.at = clock.at.Add(TickInterval)
 	m.Tick()
 	run(m, clock, 10, 0)
-	require.Zero(t, m.Snapshot().BytesPerSecond)
-	require.EqualValues(t, 4000, m.Snapshot().AverageBytesPerSecond)
+	require.Zero(t, m.Snapshot().BytesPerSecond.Direct)
+	require.Equal(t, Totals{Direct: 4000, Relay: 9000}, m.Snapshot().AverageBytesPerSecond)
 	require.NoError(t, m.Flush())
 
 	m = open(path, clock.now)
 	clock.at = clock.at.AddDate(0, 0, 1)
 	run(m, clock, 2, 1000)
-	require.EqualValues(t, 2000, m.Snapshot().AverageBytesPerSecond)
+	require.Equal(t, Totals{Direct: 2000, Relay: 9000}, m.Snapshot().AverageBytesPerSecond)
 	clock.at = clock.at.AddDate(0, 0, 29)
-	require.EqualValues(t, 1000, m.Snapshot().AverageBytesPerSecond)
+	require.Equal(t, Totals{Direct: 1000}, m.Snapshot().AverageBytesPerSecond)
 	clock.at = clock.at.AddDate(0, 0, 1)
 	require.Zero(t, m.Snapshot().AverageBytesPerSecond)
 }
 
 func TestAverageExcludesLegacyBytes(t *testing.T) {
 	_, clock, path := newTestMeter(t)
-	require.NoError(t, os.WriteFile(path, []byte(`{"days":{"2026-12-16":{"direct":9000}}}`), 0600))
+	require.NoError(t, os.WriteFile(path, []byte(`{"days":{"2026-12-16":{"direct":9000,"relay":200,"timed_bytes":9200,"active_seconds":3}}}`), 0600))
 	m := open(path, clock.now)
 	require.Zero(t, m.Snapshot().AverageBytesPerSecond)
 	run(m, clock, 1, 1000)
-	require.EqualValues(t, 1000, m.Snapshot().AverageBytesPerSecond)
-	require.EqualValues(t, 10000, m.Snapshot().Last30Days.Direct)
+	require.Equal(t, Totals{Direct: 1000}, m.Snapshot().AverageBytesPerSecond)
+	require.Equal(t, Totals{Direct: 10000, Relay: 200}, m.Snapshot().Last30Days)
+}
+
+func TestGraphRecordsBothRoutesWithoutDashboardPolling(t *testing.T) {
+	m, clock, _ := newTestMeter(t)
+	m.Add(Relay, 3000)
+	run(m, clock, 1, 1000)
+	require.Equal(t, Totals{Direct: 1000, Relay: 3000}, m.Snapshot().BytesPerSecond)
+	run(m, clock, 60, 2000)
+	snap := m.Snapshot()
+	require.Equal(t, Totals{Direct: 1000, Relay: 3000}, snap.Recent[0])
+	require.Equal(t, Totals{Direct: 2000}, snap.Recent[60])
+	require.Equal(t, snap.Recent, m.Snapshot().Recent)
+	run(m, clock, 65, 0)
+	require.Zero(t, m.Snapshot().Recent)
 }

@@ -4,15 +4,39 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"strings"
+
+	"sharebridge/agent/internal/traffic"
 )
 
 var trafficTemplate = template.Must(template.ParseFS(embeddedFS, "templates/traffic.html"))
 
-type trafficData struct {
-	Average string
-	Speed   string
-	Direct  string
-	Relay   string
+type uploadCard struct {
+	Name, Speed, Unit, Average, Sent string
+	Points                           string
+	TipY                             int
+}
+
+func newUploadCard(name string, speed, average, sent, peak int64, rates [traffic.GraphPoints]int64) uploadCard {
+	card := uploadCard{Name: name, Speed: "Idle", Average: "—", Sent: formatSI(sent, "B")}
+	if speed > 0 {
+		card.Speed, card.Unit, _ = strings.Cut(formatSI(speed*8, "bps"), " ")
+		card.Speed = strings.TrimSuffix(card.Speed, ".0")
+	}
+	if average > 0 {
+		card.Average = formatSI(average*8, "bps")
+	}
+	// Both graphs use the same peak and an SVG viewBox of 180 by 48.
+	var points strings.Builder
+	for i, rate := range rates {
+		card.TipY = 45 - int(42*rate/peak)
+		if i > 0 {
+			points.WriteByte(' ')
+		}
+		fmt.Fprintf(&points, "%d,%d", i*3, card.TipY)
+	}
+	card.Points = points.String()
+	return card
 }
 
 func (ws *WebServer) trafficWidgetHandler(w http.ResponseWriter, r *http.Request) {
@@ -20,18 +44,16 @@ func (ws *WebServer) trafficWidgetHandler(w http.ResponseWriter, r *http.Request
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	snapshot := ws.daemon.Traffic()
-	data := trafficData{
-		Average: "—",
-		Speed:   "Idle",
-		Direct:  formatSI(snapshot.Last30Days.Direct, "B"),
-		Relay:   formatSI(snapshot.Last30Days.Relay, "B"),
+	s := ws.daemon.Traffic()
+	var direct, relay [traffic.GraphPoints]int64
+	peak := int64(1)
+	for i, rate := range s.Recent {
+		direct[i], relay[i] = rate.Direct, rate.Relay
+		peak = max(peak, rate.Direct, rate.Relay)
 	}
-	if snapshot.AverageBytesPerSecond > 0 {
-		data.Average = formatSI(snapshot.AverageBytesPerSecond*8, "bps")
-	}
-	if snapshot.BytesPerSecond > 0 {
-		data.Speed = formatSI(snapshot.BytesPerSecond*8, "bps")
+	data := []uploadCard{
+		newUploadCard("Direct", s.BytesPerSecond.Direct, s.AverageBytesPerSecond.Direct, s.Last30Days.Direct, peak, direct),
+		newUploadCard("Relay", s.BytesPerSecond.Relay, s.AverageBytesPerSecond.Relay, s.Last30Days.Relay, peak, relay),
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := trafficTemplate.ExecuteTemplate(w, "traffic", data); err != nil {

@@ -38,18 +38,45 @@ type Totals struct {
 	Relay  int64 `json:"relay"`
 }
 
+// GraphPoints covers the last minute at one-second intervals, including both endpoints.
+const GraphPoints = 61
+
 // Snapshot is the meter's state at one moment.
 type Snapshot struct {
-	BytesPerSecond        int64
-	AverageBytesPerSecond int64
+	BytesPerSecond        Totals
+	AverageBytesPerSecond Totals
+	Recent                [GraphPoints]Totals // One sample per second, from a minute ago through now.
 	Last30Days            Totals
 }
 
-// Keep timed bytes separate because older usage files only have route totals.
+// Older files have route totals but no per-route timing. Only average new bytes.
 type dailyUsage struct {
 	Totals
-	TimedBytes    int64 `json:"timed_bytes"`
+	DirectTiming timing `json:"direct_timing"`
+	RelayTiming  timing `json:"relay_timing"`
+}
+
+type timing struct {
+	Bytes         int64 `json:"bytes"`
 	ActiveSeconds int64 `json:"active_seconds"`
+}
+
+func (t *timing) record(bytes int64, active *bool) {
+	if bytes == 0 {
+		return
+	}
+	t.Bytes += bytes
+	if !*active {
+		t.ActiveSeconds++
+		*active = true
+	}
+}
+
+func (t timing) average() int64 {
+	if t.ActiveSeconds == 0 {
+		return 0
+	}
+	return t.Bytes / t.ActiveSeconds
 }
 
 type usageFile struct {
@@ -58,7 +85,7 @@ type usageFile struct {
 
 type sample struct {
 	at    time.Time
-	total int64
+	total Totals
 }
 
 // Meter tracks the current send rate and daily totals.
@@ -72,7 +99,8 @@ type Meter struct {
 	days           map[string]dailyUsage
 	folded         Totals   // part of sent already in days
 	samples        []sample // oldest first; the first is the rate baseline
-	activeThisTick bool
+	activeThisTick [routeCount]bool
+	recent         [GraphPoints]Totals
 	dirty          bool
 	lastSave       time.Time
 }
@@ -132,11 +160,13 @@ func (m *Meter) Tick() {
 	defer m.mu.Unlock()
 	now := m.now()
 	m.foldLocked(now)
-	m.activeThisTick = false
-	m.samples = append(m.samples, sample{at: now, total: m.folded.Direct + m.folded.Relay})
+	m.activeThisTick = [routeCount]bool{}
+	m.samples = append(m.samples, sample{at: now, total: m.folded})
 	for len(m.samples) > 1 && now.Sub(m.samples[1].at) >= rateWindow {
 		m.samples = m.samples[1:]
 	}
+	copy(m.recent[:], m.recent[1:])
+	m.recent[len(m.recent)-1] = m.rateLocked(now)
 	if m.dirty && now.Sub(m.lastSave) >= saveInterval {
 		m.lastSave = now // also spaces out retries after a failed save
 		if err := m.saveLocked(); err != nil {
@@ -152,23 +182,31 @@ func (m *Meter) Snapshot() Snapshot {
 	now := m.now()
 	m.foldLocked(now)
 
-	var snap Snapshot
-	var timedBytes, activeSeconds int64
+	snap := Snapshot{BytesPerSecond: m.rateLocked(now), Recent: m.recent}
+	snap.Recent[len(snap.Recent)-1] = snap.BytesPerSecond
+	var direct, relay timing
 	for _, day := range m.days {
 		snap.Last30Days.Direct += day.Direct
 		snap.Last30Days.Relay += day.Relay
-		timedBytes += day.TimedBytes
-		activeSeconds += day.ActiveSeconds
+		direct.Bytes += day.DirectTiming.Bytes
+		direct.ActiveSeconds += day.DirectTiming.ActiveSeconds
+		relay.Bytes += day.RelayTiming.Bytes
+		relay.ActiveSeconds += day.RelayTiming.ActiveSeconds
 	}
-	if activeSeconds > 0 {
-		snap.AverageBytesPerSecond = timedBytes / activeSeconds
-	}
-	oldest := m.samples[0]
-	if elapsed := now.Sub(oldest.at).Seconds(); elapsed > 0 {
-		sent := m.folded.Direct + m.folded.Relay - oldest.total
-		snap.BytesPerSecond = int64(float64(sent) / elapsed)
-	}
+	snap.AverageBytesPerSecond = Totals{Direct: direct.average(), Relay: relay.average()}
 	return snap
+}
+
+func (m *Meter) rateLocked(now time.Time) Totals {
+	oldest := m.samples[0]
+	elapsed := now.Sub(oldest.at).Seconds()
+	if elapsed <= 0 {
+		return Totals{}
+	}
+	return Totals{
+		Direct: int64(float64(m.folded.Direct-oldest.total.Direct) / elapsed),
+		Relay:  int64(float64(m.folded.Relay-oldest.total.Relay) / elapsed),
+	}
 }
 
 // Flush saves unsaved totals immediately.
@@ -187,7 +225,7 @@ func (m *Meter) Flush() error {
 func (m *Meter) foldLocked(now time.Time) {
 	if today := now.Format(dayFormat); today != m.today {
 		m.today = today
-		m.activeThisTick = false
+		m.activeThisTick = [routeCount]bool{}
 		oldest := now.AddDate(0, 0, 1-keepDays).Format(dayFormat)
 		for day := range m.days {
 			if day < oldest {
@@ -203,14 +241,11 @@ func (m *Meter) foldLocked(now time.Time) {
 	}
 	day := m.days[m.today]
 	// Snapshot and Flush can fold several times between one-second ticks.
-	// Concurrent uploads share the same second, regardless of route.
-	if !m.activeThisTick {
-		day.ActiveSeconds++
-		m.activeThisTick = true
-	}
-	day.TimedBytes += (sent.Direct - m.folded.Direct) + (sent.Relay - m.folded.Relay)
-	day.Direct += sent.Direct - m.folded.Direct
-	day.Relay += sent.Relay - m.folded.Relay
+	direct, relay := sent.Direct-m.folded.Direct, sent.Relay-m.folded.Relay
+	day.DirectTiming.record(direct, &m.activeThisTick[Direct])
+	day.RelayTiming.record(relay, &m.activeThisTick[Relay])
+	day.Direct += direct
+	day.Relay += relay
 	m.days[m.today] = day
 	m.folded = sent
 	m.dirty = true

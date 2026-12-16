@@ -1,9 +1,26 @@
 {{define "traffic"}}
-    <dl class="traffic-stats">
-        <div><dt>Live upload speed</dt><dd>{{.Speed}}</dd></div>
-        <div><dt>Average speed, last 30 days</dt><dd>{{.Average}}</dd></div>
-        <div><dt>Direct, last 30 days</dt><dd>{{.Direct}}</dd></div>
-        <div><dt>Relay, last 30 days</dt><dd>{{.Relay}}</dd></div>
+{{range .}}
+<article class="upload-card">
+    <h2>{{.Name}} uploads</h2>
+    <div class="upload-live">
+        <dl><dt>Live upload speed</dt><dd>{{.Speed}}{{if .Unit}} <span>{{.Unit}}</span>{{end}}</dd></dl>
+        <svg viewBox="0 0 180 48" preserveAspectRatio="none" role="img">
+            <title>{{.Name}} upload speed over the last 60 seconds. Both graphs use the same scale.</title>
+            <defs>
+                <linearGradient id="fill-{{.Name}}" x2="0" y2="1">
+                    <stop stop-color="currentColor" stop-opacity=".24"/>
+                    <stop offset="1" stop-color="currentColor" stop-opacity=".02"/>
+                </linearGradient>
+            </defs>
+            <polygon points="0,45 {{.Points}} 180,45" fill="url(#fill-{{.Name}})"/>
+            <polyline points="{{.Points}}" fill="none" stroke="currentColor" stroke-width="1.8" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>
+            <circle cx="180" cy="{{.TipY}}" r="2.6" fill="currentColor"/>
+        </svg>
+    </div>
+    <dl class="upload-summary">
+        <div title="Only seconds when this route sent data count toward the average."><dt>Average · 30 days</dt><dd>{{.Average}}</dd></div>
+        <div title="File data only. Relay quota also counts encryption overhead and incoming traffic."><dt>Sent · 30 days</dt><dd>{{.Sent}}</dd></div>
     </dl>
-    <p class="traffic-note">The average includes only seconds when the agent sent data. Totals count file data sent. The relay quota counts encrypted traffic in both directions, so it will not match.</p>
+</article>
+{{end}}
 {{end}}
