@@ -653,13 +653,14 @@ export function createGalleryController({
       if (!video) return
       video.className = 'lg-object lg-video'
       video.controls = true
+      // Set before the source is known: the first open mounts a placeholder and adds src later.
+      video.autoplay = true
       video.playsInline = true
       video.setAttribute('playsinline', '')
       Object.assign(video.style, { maxWidth: '100%', maxHeight: '80vh', margin: '0 auto', objectFit: 'contain' })
       if (url) {
         video._sharebridgeMediaUrl = url
         video.src = freshVideoPlaybackURL(url)
-        video.autoplay = true
       } else {
         const thumbUrl = getThumbUrl(id)
         if (thumbUrl) video.poster = thumbUrl

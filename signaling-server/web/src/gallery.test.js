@@ -1053,6 +1053,40 @@ test('gallery gives each rebuilt video element a fresh playback URL', () => {
   assert.notEqual(secondURL, firstURL)
 })
 
+test('a video opened before its stream is ready autoplays once the source arrives', () => {
+  const root = fakeRoot()
+  const wrapper = makeVideoWrapper()
+  let slideHandler = null
+  const grid = {
+    addEventListener(event, handler) {
+      if (event === 'lgAfterSlide') slideHandler = handler
+    },
+    removeEventListener() {},
+  }
+  root.querySelector = (selector) => selector === '.gallery-grid' ? grid : null
+  const controller = createGalleryController({
+    root,
+    lightGallery: () => ({ galleryItems: [{}], refresh() {}, destroy() {} }),
+    lightboxRoot: {
+      querySelector: (selector) => selector === '.lg-current .lg-img-wrap' ? wrapper : null,
+      createElement: (tagName) => ({ tagName: tagName.toUpperCase(), style: {}, setAttribute() {} }),
+    },
+  })
+  controller.handleThumbnailList({
+    albumName: 'Summer',
+    items: [{ id: 'video-1', name: 'clip.mp4', mimeType: 'video/mp4' }],
+  })
+
+  slideHandler({ detail: { index: 0 } })
+  const video = wrapper.children[0]
+  assert.equal(video.src, undefined)
+
+  controller.handlePreviewData('video-1', new Uint8Array(0), 'video/mp4')
+  assert.equal(wrapper.children[0], video)
+  assert.match(video.src, /^\/media\/video-1/)
+  assert.equal(video.autoplay, true)
+})
+
 test('closing a video invalidates its cached preview so reopening requests a fresh stream', () => {
   const previewed = []
   const closed = []
