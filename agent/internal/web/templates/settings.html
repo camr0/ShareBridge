@@ -92,8 +92,8 @@
         <form class="setting" method="post" autocomplete="off" novalidate data-setting>
             <div class="setting-head"><label for="default-mode">Connection mode</label> <small role="status"></small></div>
             <select id="default-mode" name="default_relay_only">
-                <option value="true"  {{if .Config.DefaultRelayOnly}}selected{{end}}>Relay (recommended)</option>
-                <option value="false" {{if not .Config.DefaultRelayOnly}}selected{{end}}>Direct</option>
+                <option value="false" {{if not .Config.DefaultRelayOnly}}selected{{end}}>Direct (recommended)</option>
+                <option value="true"  {{if .Config.DefaultRelayOnly}}selected{{end}}>Relay</option>
             </select>
         </form>
     </div>

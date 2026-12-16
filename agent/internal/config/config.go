@@ -49,7 +49,6 @@ type Config struct {
 type Manager struct {
 	filePath            string
 	config              *Config
-	configNeedsSave     bool
 	agentAPIKeyFromEnv  bool // if true, don't persist AgentAPIKey to disk
 	immichAPIKeyFromEnv bool // if true, don't persist ImmichAPIKey to disk
 }
@@ -75,7 +74,6 @@ func NewManager() (*Manager, error) {
 	}
 
 	m.config = cfg
-	needsSave := m.configNeedsSave
 
 	// Auto-generate AgentAPIKey if not set (first run or env override not provided)
 	if m.config.AgentAPIKey == "" {
@@ -84,9 +82,6 @@ func NewManager() (*Manager, error) {
 			return nil, fmt.Errorf("generate agent API key: %w", err)
 		}
 		m.config.AgentAPIKey = key
-		needsSave = true
-	}
-	if needsSave {
 		if err := m.save(*m.config); err != nil {
 			log.Printf("warning: could not persist updated agent config: %v", err)
 		}
@@ -129,7 +124,6 @@ func (m *Manager) load() (*Config, error) {
 		ConfigVersion:       currentConfigVersion,
 		DefaultExpiry:       24,
 		DefaultMaxDownloads: 10,
-		DefaultRelayOnly:    true,
 		// UIPort: leave as 0, use env fallback with default
 	}
 
@@ -146,21 +140,15 @@ func (m *Manager) load() (*Config, error) {
 		}
 
 		var metadata struct {
-			ConfigVersion int             `json:"config_version"`
 			SharePassword json.RawMessage `json:"share_password"`
 		}
 		if err := json.Unmarshal(data, &metadata); err != nil {
-			return nil, fmt.Errorf("read config version: %w", err)
+			return nil, fmt.Errorf("read share password: %w", err)
 		}
 		if metadata.SharePassword != nil {
 			if _, _, err := ParseSharePassword(cfg.SharePassword); err != nil {
 				return nil, err
 			}
-		}
-		if metadata.ConfigVersion < currentConfigVersion {
-			cfg.ConfigVersion = currentConfigVersion
-			cfg.DefaultRelayOnly = true
-			m.configNeedsSave = true
 		}
 	}
 
