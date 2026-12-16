@@ -197,7 +197,7 @@ func (m *Manager) pumpBulkWebTransport(ctx context.Context, _ uint64, stream io.
 		stop := context.AfterFunc(ctx, func() { _ = w.SetWriteDeadline(time.Now()) })
 		defer stop()
 	}
-	sent := wtSentWriter{Writer: stream, onSent: m.payloadSent}
+	sent := wtSentWriter{Writer: stream, onSent: m.bulkPayloadSent}
 	bw := bufio.NewWriterSize(sent, wtWriteBufferSize)
 	cw := &wtCountingWriter{raw: sent, bw: bw}
 
@@ -662,7 +662,7 @@ func (m *Manager) pumpBulkStriped(ctx context.Context, operationID uint64, produ
 	tr := &stripedTransfer{
 		operationID: operationID,
 		host:        m.stripeHost,
-		onSent:      m.payloadSent,
+		onSent:      m.bulkPayloadSent,
 		rtt:         rtt,
 		ctx:         tCtx,
 		cancel:      cancel,

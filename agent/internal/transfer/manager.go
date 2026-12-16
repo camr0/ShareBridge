@@ -93,10 +93,21 @@ type GalleryItem struct {
 	SHA1     string   `json:"sha1,omitempty"`
 }
 
+type Download struct {
+	ItemName, ItemType, Result string
+	Start, End                 time.Time
+	Bytes                      int64
+}
+
 // Manager handles file transfer state and backpressure.
 // Authentication is handled at the signaling layer (HMAC pre-challenge)
 // before the WebRTC peer is created — no auth needed here.
 type Manager struct {
+	OnDownloadEnded    func(Download)
+	download           Download
+	bulkBytes          atomic.Int64
+	recipientCancelled bool
+
 	channels     multilane.ChannelSet
 	control      multilane.Endpoint
 	media        multilane.Endpoint
@@ -273,6 +284,7 @@ func (m *Manager) HandleMessage(data []byte) {
 		if op, err := strconv.ParseUint(msg.OperationID, 10, 64); err == nil && op != 0 {
 			m.bulkMu.Lock()
 			if m.bulkOperation.Load() == op && m.bulkCancel != nil {
+				m.recipientCancelled = true
 				m.bulkCancel()
 			}
 			m.bulkMu.Unlock()
@@ -351,6 +363,7 @@ func (m *Manager) handleAlbumDownloadRequest(requestID string) {
 	if !ok {
 		return
 	}
+	m.download.ItemType = "album"
 	batch := &albumBatch{requestID: requestID, ack: make(chan albumArchiveAck, 1)}
 	m.albumMu.Lock()
 	m.albumBatch = batch
@@ -386,6 +399,7 @@ func (m *Manager) handleAlbumArchiveAck(batchID string, partIndex int, rawOperat
 }
 
 func (m *Manager) streamAlbumDownload(ctx context.Context, backend AlbumDownloadBackend, batch *albumBatch, operationID uint64, download AlbumDownload) {
+	m.download.ItemName = download.AlbumName
 	currentOp := operationID
 	defer func() { m.finishAlbumBatch(batch, currentOp) }()
 	if len(download.Archives) == 0 {
@@ -447,6 +461,7 @@ func (m *Manager) streamAlbumDownload(ctx context.Context, backend AlbumDownload
 		}
 	}
 
+	m.download.Result = "sent"
 	m.downloads.Add(1)
 	if m.OnDownloadComplete != nil {
 		m.OnDownloadComplete(totalBytes)
@@ -738,6 +753,7 @@ func (m *Manager) handleFileRequest(filePath, requestID string) {
 		return
 	}
 	dir, name := path.Dir(filePath), path.Base(filePath)
+	m.download.ItemName, m.download.ItemType = name, "file"
 	if dir == "." {
 		dir = ""
 	}
@@ -801,6 +817,9 @@ func (m *Manager) handleAssetRequest(id, quality, requestID string) {
 	if !ok {
 		return
 	}
+	if quality == "original" {
+		m.download.ItemType = "file"
+	}
 	if m.gallery == nil {
 		m.failBulk(operationID, requestID, "share unavailable: client not initialized")
 		return
@@ -812,6 +831,7 @@ func (m *Manager) handleAssetRequest(id, quality, requestID string) {
 		log.Printf("transfer: GetAssetInfo failed id=%s: %v", id, err)
 		return
 	}
+	m.download.ItemName = assetName
 	if err := m.sendFileHeader(assetName, assetSize, assetMimeType, "", requestID, operationID); err != nil {
 		log.Printf("transfer: file_header send failed: %v", err)
 		m.releaseBulk(operationID)
@@ -912,6 +932,7 @@ func (m *Manager) streamBulk(requestID string, operationID uint64, produce func(
 	if err := m.sendChunkEnd(requestID, operationID, totalBytes, totalChunks); err != nil {
 		return
 	}
+	m.download.Result = "sent"
 	m.downloads.Add(1)
 	if m.OnDownloadComplete != nil {
 		m.OnDownloadComplete(totalBytes)
@@ -1092,6 +1113,9 @@ func (m *Manager) acquireBulk(requestID string) (uint64, bool) {
 		return 0, false
 	}
 	operation := m.nextOperationID()
+	m.download = Download{Start: time.Now(), Result: "failed"}
+	m.bulkBytes.Store(0)
+	m.recipientCancelled = false
 	m.bulkCtx, m.bulkCancel = context.WithCancel(context.Background())
 	m.bulkOperation.Store(operation)
 	m.bulkTransfer.Store(true)
@@ -1107,17 +1131,33 @@ func (m *Manager) bulkContext() context.Context {
 	return m.bulkCtx
 }
 
+func (m *Manager) bulkPayloadSent(n int) {
+	m.bulkBytes.Add(int64(n))
+	m.payloadSent(n)
+}
+
 func (m *Manager) releaseBulk(operation uint64) {
+	var report Download
 	m.bulkMu.Lock()
 	if m.bulkOperation.Load() == operation {
 		if m.bulkCancel != nil {
 			m.bulkCancel()
+		}
+		report = m.download
+		report.End = time.Now()
+		report.Bytes = m.bulkBytes.Load()
+		if m.recipientCancelled {
+			report.Result = "cancelled"
 		}
 		m.bulkCancel, m.bulkCtx = nil, nil
 		m.bulkOperation.Store(0)
 		m.bulkTransfer.Store(false)
 	}
 	m.bulkMu.Unlock()
+	// Persistence must never keep the next request waiting for the bulk slot.
+	if report.ItemType != "" && m.OnDownloadEnded != nil {
+		m.OnDownloadEnded(report)
+	}
 }
 
 func (m *Manager) advanceBulkOperation(current uint64) (uint64, bool) {

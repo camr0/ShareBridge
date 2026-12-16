@@ -115,6 +115,9 @@ func (m *Manager) pumpBulk(ctx context.Context, operationID uint64, produce func
 	}
 	pipe := newChunkPipe(operationID)
 	defer pipe.Close()
+	// A stalled backend must not hide a disconnect.
+	stop := context.AfterFunc(ctx, func() { pipe.CloseWithError(ctx.Err()) })
+	defer stop()
 	go func() { pipe.CloseWithError(produce(pipe)) }()
 	for {
 		frame, readErr := pipe.Next()
@@ -128,6 +131,6 @@ func (m *Manager) pumpBulk(ctx context.Context, operationID uint64, produce func
 		if sendErr := m.sendWithBackpressure(ctx, m.bulk, multilane.ClassBulk, frame); sendErr != nil {
 			return total, -1, true, sendErr
 		}
-		m.payloadSent(len(frame) - chunkEnvelopeSize)
+		m.bulkPayloadSent(len(frame) - chunkEnvelopeSize)
 	}
 }
