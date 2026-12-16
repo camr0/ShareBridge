@@ -613,8 +613,10 @@ test('gallery Download All label and fill track part progress', () => {
     get textContent() { return announcements.at(-1) },
     set textContent(text) { announcements.push(text) },
   }
+  const summary = { textContent: '' }
   const root = fakeRoot()
   root.querySelector = (selector) => ({
+    '.gallery-summary > span': summary,
     '.gallery-download-all': button,
     '.gallery-download-all-status': liveStatus,
   })[selector] ?? null
@@ -637,6 +639,11 @@ test('gallery Download All label and fill track part progress', () => {
   button.textContent = 'Download all'
   controller.handleThumbnailList({ items: [{ id: 'asset-1', name: 'photo.jpg', mimeType: 'image/jpeg' }] })
   assert.equal(button.textContent, 'Downloading 1/3 · 45%', 'progress survives a gallery re-render')
+
+  controller.setAlbumDownloadState({ phase: 'downloading', progress: 0.5, detail: '1 GB of ~2 GB · 9.0 MB/s' })
+  assert.equal(summary.textContent, '1 GB of ~2 GB · 9.0 MB/s')
+  controller.setAlbumDownloadState({ phase: 'complete' })
+  assert.equal(summary.textContent, '1 item', 'the item count returns after the download')
 })
 
 test('gallery renders thumbnail shells from thumbnail_list', () => {

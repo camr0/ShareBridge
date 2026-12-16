@@ -1328,9 +1328,10 @@ test('album download reports part progress from estimated_size, capped until the
     pipelineOptions.onStateChange({ phase: 'downloading', receivedBytes: 210, receivedChunkCount: 1 })
     pipelineOptions.onTerminalState({ ok: true, code: 'complete', statusClass: 'done', statusText: '✓ saved' })
 
-    assert.deepEqual(states, [0.45, 0.99, 1].map((progress) => (
+    assert.deepEqual(states.map(({ detail, ...state }) => state), [0.45, 0.99, 1].map((progress) => (
       { phase: 'downloading', partIndex: 1, partCount: 1, progress }
     )))
+    assert.match(states[0].detail, /^90 B of ~200 B( · .+\/s)?$/)
 
     __test.setDownloadTestDependencies()
     __test.setGalleryController(null)

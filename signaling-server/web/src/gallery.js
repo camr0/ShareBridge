@@ -330,7 +330,7 @@ export function createGalleryController({
     return true
   }
 
-  function setAlbumDownloadState({ phase = 'idle', partIndex, partCount, progress } = {}) {
+  function setAlbumDownloadState({ phase = 'idle', partIndex, partCount, progress, detail } = {}) {
     state.albumDownloadPhase = phase
     state.albumDownloadPartIndex = partIndex
     state.albumDownloadPartCount = partCount
@@ -360,6 +360,8 @@ export function createGalleryController({
       button.setAttribute?.('aria-busy', String(busy))
       button.style?.setProperty?.('--progress', percent || '0%')
     }
+    const summary = root.querySelector?.('.gallery-summary > span')
+    if (summary) summary.textContent = detail || itemCountLabel(state.items.length)
     const liveStatus = root.querySelector?.('.gallery-download-all-status')
     // Rewriting identical text makes some screen readers announce it again.
     if (liveStatus && liveStatus.textContent !== announcement) liveStatus.textContent = announcement
@@ -716,6 +718,10 @@ export function createGalleryController({
   }
 }
 
+function itemCountLabel(count) {
+  return `${count} item${count === 1 ? '' : 's'}`
+}
+
 export function renderGalleryShell(albumName, albumDescription, items, { totalCount = items.length, progressive = false } = {}) {
   return `
     <section class="gallery-header">
@@ -723,7 +729,7 @@ export function renderGalleryShell(albumName, albumDescription, items, { totalCo
       <div class="gallery-title-row">
         <h2>${escapeHTML(albumName)}</h2>
         <div class="gallery-summary">
-          <span>${totalCount} item${totalCount === 1 ? '' : 's'}</span>
+          <span>${itemCountLabel(totalCount)}</span>
           <button class="gallery-download-all" type="button" aria-describedby="gallery-download-all-status" aria-busy="false"${totalCount === 0 ? ' disabled' : ''}>Download all</button>
           <span id="gallery-download-all-status" class="gallery-download-all-status" role="status" aria-live="polite">Ready to download album</span>
         </div>
