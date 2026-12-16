@@ -13,6 +13,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +29,7 @@ import (
 	"sharebridge/agent/internal/shareauth"
 	"sharebridge/agent/internal/signaling"
 	"sharebridge/agent/internal/store"
+	"sharebridge/agent/internal/traffic"
 	"sharebridge/agent/internal/transfer"
 )
 
@@ -254,6 +256,7 @@ type Daemon struct {
 
 	webServer          WebServer
 	wtServer           *directwt.Server
+	meter              *traffic.Meter
 	startTime          time.Time
 	signalingConnected bool
 	hasTURN            bool
@@ -275,7 +278,14 @@ type Daemon struct {
 func New(cfgMgr ConfigManagerInterface, st StoreInterface) (*Daemon, error) {
 	cfg := cfgMgr.Get()
 	sig := signaling.New(cfg.SignalingURL, cfg.APIKey, st.GetAgentID())
-	return NewWithSignaling(cfgMgr, st, sig)
+	d, err := NewWithSignaling(cfgMgr, st, sig)
+	if err != nil {
+		return nil, err
+	}
+	if dir, ok := st.(interface{ DataDir() string }); ok {
+		d.meter = traffic.Open(filepath.Join(dir.DataDir(), "usage.json"))
+	}
+	return d, nil
 }
 
 // NewWithSignaling creates a new Daemon with a custom signaling client.
@@ -288,6 +298,7 @@ func NewWithSignaling(cfgMgr ConfigManagerInterface, st StoreInterface, sig Sign
 		sessions:  make(map[string]*Session),
 		shareLock: make(chan struct{}, 1),
 		nonces:    make(map[string]nonceEntry),
+		meter:     traffic.Open(""),
 		startTime: time.Now(),
 	}, nil
 }
@@ -342,6 +353,7 @@ func (d *Daemon) Start(ctx context.Context) <-chan error {
 	}
 	go runEvery(ctx, time.Minute, d.pruneExpiredSessions)
 	go runEvery(ctx, 15*time.Second, func() { d.settleModes(ctx) })
+	go runEvery(ctx, traffic.TickInterval, d.meter.Tick)
 
 	if d.webServer != nil {
 		runBg("web server", d.webServer.Start)
@@ -354,6 +366,9 @@ func (d *Daemon) Start(ctx context.Context) <-chan error {
 func (d *Daemon) Stop() error {
 	for _, session := range d.ListSessions() {
 		d.closeSessionResources(session)
+	}
+	if err := d.meter.Flush(); err != nil {
+		log.Printf("warning: could not save traffic totals: %v", err)
 	}
 
 	d.mu.Lock()
@@ -846,12 +861,12 @@ func (d *Daemon) wireDirectTransferSession(session *Session, peerID string, chan
 				return
 			}
 			log.Printf("DataChannel lanes ready for peer %s (session %s)", peerID, session.Code)
-			d.activateTransferSession(session, peerID, channels)
+			d.activateTransferSession(session, peerID, traffic.Direct, channels)
 		})
 	})
 }
 
-func (d *Daemon) activateTransferSession(session *Session, peerID string, channels multilane.ChannelSet) {
+func (d *Daemon) activateTransferSession(session *Session, peerID string, route traffic.Route, channels multilane.ChannelSet) {
 	var tm *transfer.Manager
 	if session.ShareType == "immich" {
 		galleryBackend, ok := session.immichClient.(transfer.GalleryBackend)
@@ -870,6 +885,7 @@ func (d *Daemon) activateTransferSession(session *Session, peerID string, channe
 	session.mu.Unlock()
 	tm.SetDownloadCount(downloads)
 
+	tm.OnPayloadSent = func(n int) { d.meter.Add(route, n) }
 	tm.OnSessionExpired = func() {
 		msg := map[string]any{"type": "session_expired", "session_id": session.Code}
 		if peerID != "" {
@@ -1037,7 +1053,7 @@ func (d *Daemon) handleRelayPrepare(msg signaling.Message) {
 	multilane.InstallHandshakeResponder(channel, func() {
 		activateOnce.Do(func() {
 			if isCurrent() {
-				d.activateTransferSession(session, "", channel)
+				d.activateTransferSession(session, "", traffic.Relay, channel)
 			}
 		})
 	})
@@ -1469,6 +1485,9 @@ func (d *Daemon) GetConfig() *config.Config {
 
 // GetUptime returns the duration since the daemon started.
 func (d *Daemon) GetUptime() time.Duration { return time.Since(d.startTime) }
+
+// Traffic returns the current send rate and 30-day totals.
+func (d *Daemon) Traffic() traffic.Snapshot { return d.meter.Snapshot() }
 
 // GetConfigPath returns the path to the config file on disk.
 func (d *Daemon) GetConfigPath() string {
