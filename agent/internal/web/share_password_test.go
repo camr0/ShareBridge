@@ -10,28 +10,62 @@ import (
 	"sharebridge/agent/internal/config"
 )
 
-func TestRecipientPasswordSettings(t *testing.T) {
-	d := newMockDaemonV1(&config.Config{UIPassword: "dashboard only", SignalingURL: "wss://example.org", DefaultRelayOnly: true})
+func newSettingsTest(t *testing.T, cfg *config.Config) (*mockDaemonV1, *http.ServeMux) {
+	t.Helper()
+	d := newMockDaemonV1(cfg)
 	ws, err := NewWebServer(d, "", 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
 	ws.registerRoutes(mux)
+	return d, mux
+}
+
+func putSettings(mux *http.ServeMux, form url.Values, origin string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("HX-Request", "true")
+	req.Header.Set("Origin", origin)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestRequireAccountSetting(t *testing.T) {
+	d, mux := newSettingsTest(t, &config.Config{})
+	for _, step := range []struct {
+		name string
+		form url.Values
+		want bool
+	}{
+		{"turn on", url.Values{"settings_scope": {"access"}, "clear_share_password": {"true"}, "require_account": {"true"}}, true},
+		{"save unrelated settings", url.Values{"signaling_url": {"wss://example.org"}}, true},
+		{"turn off", url.Values{"settings_scope": {"access"}}, false},
+	} {
+		rec := putSettings(mux, step.form, "")
+		if rec.Code != http.StatusOK || d.cfg.RequireAccount != step.want {
+			t.Fatalf("%s: status %d, require account %v, want %v", step.name, rec.Code, d.cfg.RequireAccount, step.want)
+		}
+		if rec.Header().Get("HX-Refresh") != "" {
+			t.Fatalf("%s: refreshing would hide the save confirmation", step.name)
+		}
+	}
+}
+
+func TestRecipientPasswordSettings(t *testing.T) {
+	d, mux := newSettingsTest(t, &config.Config{UIPassword: "dashboard only", SignalingURL: "wss://example.org", DefaultRelayOnly: true})
 	save := func(password string, clear, foreign bool, status int) {
 		t.Helper()
 		form := url.Values{"share_password": {password}, "settings_scope": {"access"}}
 		if clear {
 			form.Set("clear_share_password", "true")
 		}
-		req := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(form.Encode()))
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.Header.Set("HX-Request", "true")
+		origin := ""
 		if foreign {
-			req.Header.Set("Origin", "https://other.example")
+			origin = "https://other.example"
 		}
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, req)
+		rec := putSettings(mux, form, origin)
 		if rec.Code != status {
 			t.Fatalf("save status %d, want %d", rec.Code, status)
 		}

@@ -9,25 +9,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func createRecipientToken(t *testing.T, app core.App, email string, verified bool) string {
+	t.Helper()
+	user, err := createTestAccountWithQuota(app, email, 10, 0)
+	require.NoError(t, err)
+	user.SetVerified(verified)
+	require.NoError(t, app.Save(user))
+	token, err := user.NewAuthToken()
+	require.NoError(t, err)
+	return token
+}
+
 func TestBrowserWSTellsAgentWhetherAccountIsVerified(t *testing.T) {
 	testApp, serverURL, cleanup := setupBrowserWSTest(t)
 	defer cleanup()
-	owner, err := createTestAccountWithQuota(testApp, "owner@example.com", 10, 0)
-	require.NoError(t, err)
-	apiKey, err := createTestAPIKeyForUser(testApp, owner.Id, "secret")
-	require.NoError(t, err)
-	_, err = createTestSessionWithAPIKey(testApp, apiKey.Id, "agent", "ACCOUNT01")
-	require.NoError(t, err)
-
-	token := func(email string, verified bool) string {
-		user, err := createTestAccountWithQuota(testApp, email, 10, 0)
-		require.NoError(t, err)
-		user.SetVerified(verified)
-		require.NoError(t, testApp.Save(user))
-		value, err := user.NewAuthToken()
-		require.NoError(t, err)
-		return value
-	}
 	superusers, err := testApp.FindCollectionByNameOrId(core.CollectionNameSuperusers)
 	require.NoError(t, err)
 	admin := core.NewRecord(superusers)
@@ -37,7 +32,7 @@ func TestBrowserWSTellsAgentWhetherAccountIsVerified(t *testing.T) {
 	adminToken, err := admin.NewAuthToken()
 	require.NoError(t, err)
 
-	agentConn := dialAgentAndHello(t, serverURL, apiKey.Id+".secret", "agent")
+	agentConn := dialAgentAndHello(t, serverURL, createTestAgentAPIKey(t, testApp), "agent")
 	defer agentConn.CloseNow()
 	register := map[string]any{"type": "register_share", "share_url": "ocs://example", "code": "ACCOUNT01"}
 	writeOwnershipMessage(t, context.Background(), agentConn, register)
@@ -47,8 +42,8 @@ func TestBrowserWSTellsAgentWhetherAccountIsVerified(t *testing.T) {
 		name, token, reply, reason string
 		verified                   bool
 	}{
-		{name: "verified", token: token("yes@example.com", true), reply: "account_ok", verified: true},
-		{name: "unverified", token: token("no@example.com", false), reply: "account_rejected", reason: "unverified"},
+		{name: "verified", token: createRecipientToken(t, testApp, "yes@example.com", true), reply: "account_ok", verified: true},
+		{name: "unverified", token: createRecipientToken(t, testApp, "no@example.com", false), reply: "account_rejected", reason: "unverified"},
 		{name: "invalid token", token: "nope", reply: "account_rejected", reason: "sign_in"},
 		{name: "other collection", token: adminToken, reply: "account_rejected", reason: "sign_in"},
 		{name: "browser claims it is verified"},

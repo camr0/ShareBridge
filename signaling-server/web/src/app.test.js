@@ -14,7 +14,6 @@ import { createDownloadPipeline } from './downloadPipeline.js'
 import { createBlobSink } from './downloadSinks.js'
 import {
   installSessionMessageHandler,
-  publishGlobalActions,
   applyConnectionBadge,
   initializeIceConfigTransport,
   cancelDirectTransport,
@@ -37,19 +36,6 @@ function deferred() {
   const promise = new Promise((res, rej) => { resolve = res; reject = rej })
   return { promise, resolve, reject }
 }
-
-test('publishGlobalActions preserves inline button handlers after the move to an ES module', () => {
-  const globals = {}
-  const join = () => {}
-  const submitPassword = () => {}
-  const navigateTo = () => {}
-
-  publishGlobalActions(globals, { join, submitPassword, navigateTo })
-
-  assert.equal(globals.join, join)
-  assert.equal(globals.submitPassword, submitPassword)
-  assert.equal(globals.navigateTo, navigateTo)
-})
 
 test('detectPathMode returns gallery mode for /i links and file mode for /s links', () => {
   assert.deepEqual(__test.detectPathMode('/i/ffSw63qn'), { mode: 'gallery', code: 'ffSw63qn' })
@@ -597,7 +583,7 @@ test('an account requirement is settled before passwords and survives the sign-i
   t.after(() => Object.assign(globalThis, previous))
   const visits = []
   const saved = new Map()
-  globalThis.location = { pathname: '/s/file-code', replace: path => visits.push(path) }
+  globalThis.location = { pathname: '/s/file-code', search: '?share=1', replace: path => visits.push(path) }
   globalThis.sessionStorage = {
     getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value), removeItem: key => saved.delete(key),
   }
@@ -609,7 +595,7 @@ test('an account requirement is settled before passwords and survives the sign-i
 
   connect()
   await __test.handleAccessMessage(nonce)
-  assert.deepEqual(visits, ['/login'])
+  assert.deepEqual(visits, ['/login?share=1'])
   assert.deepEqual(sent, [])
   assert.equal(takeSignInDestination(), '/s/file-code')
   assert.equal(takeSignInDestination(), '/account', 'the return link is used once')
@@ -623,9 +609,12 @@ test('an account requirement is settled before passwords and survives the sign-i
   assert.equal(field('password-input').required, true)
 
   connect()
+  const hidden = []
+  field('password-section').classList.add = name => hidden.push(name)
   await __test.handleAccessMessage(nonce)
   await __test.handleAccessMessage({ type: 'account_rejected', reason: 'unverified', email: 'lee@example.com' })
   assert.equal(field('verify-email').textContent, 'lee@example.com')
+  assert.deepEqual(hidden, ['hidden'], 'the full-screen password form must not cover the verify card')
   assert.equal(store.get('pb_token'), 'token')
 
   connect()

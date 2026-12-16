@@ -2290,21 +2290,15 @@ func TestRequiredAccountGatesEveryShareType(t *testing.T) {
 			cfg.RequireAccount = true
 			require.NoError(t, d.SaveConfig(&cfg))
 
-			lastType := func() any {
-				msgs := sig.messagesSnapshot()
-				if len(msgs) == 0 {
-					return nil
-				}
-				return msgs[len(msgs)-1]["type"]
-			}
 			d.handleKnock("client", session.Code)
 			require.Equal(t, true, sig.messagesSnapshot()[0]["account_required"])
 			msg := signaling.Message{Type: tc.submit, ConnID: "client", Code: session.Code, Password: "album pass"}
 			d.handleSignalingMessage(msg)
-			require.Equal(t, tc.rejected, lastType())
+			require.True(t, sig.hasSentMessage(tc.rejected, nil))
+			require.False(t, sig.hasSentMessage("auth_ok", nil))
 			msg.AccountVerified = true
 			d.handleSignalingMessage(msg)
-			require.Eventually(t, func() bool { return lastType() == "auth_ok" }, time.Second, time.Millisecond)
+			require.Eventually(t, func() bool { return sig.hasSentMessage("auth_ok", nil) }, time.Second, time.Millisecond)
 		})
 	}
 }

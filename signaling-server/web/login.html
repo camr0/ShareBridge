@@ -148,6 +148,7 @@
     if (pendingShare()) {
       $('title').textContent = 'Sign in to open this share';
       $('subtitle').textContent = 'The sender only lets in people with a verified account.';
+      document.querySelector('.auth-switch a').search = '?share=1';
     }
     if (localStorage.getItem('pb_token')) window.location.href = takeSignInDestination();
 

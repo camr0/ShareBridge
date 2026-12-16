@@ -12,7 +12,9 @@ export function rememberShare(code, password = '', pathname = location.pathname)
   }
 }
 
+// Only a sign-in started from a share carries ?share, so an abandoned one can't redirect a later login.
 export function pendingShare() {
+  if (!new URLSearchParams(location.search).has('share')) return ''
   try {
     const path = sessionStorage.getItem(RETURN_KEY) || ''
     return SHARE_PATH.test(path) ? path : ''

@@ -252,10 +252,6 @@ export function handleBrowserSignalingClose({ event, transferChannel, pc, resetU
   return true
 }
 
-export function publishGlobalActions(globals, actions) {
-  Object.assign(globals, actions)
-}
-
 export function applyConnectionBadge({ statusContainer, badge, mode }) {
   const isDirect = mode === 'direct'
   statusContainer.classList.remove('hidden')
@@ -712,12 +708,13 @@ function disconnectForAccount() {
   }
   cancelDirectTransport(pc, 'account required')
   challenge = null
+  hideSection('password-section')
 }
 
 function requestSignIn() {
   disconnectForAccount()
   rememberShare(sessionCode, sessionPassword)
-  location.replace('/login')
+  location.replace('/login?share=1')
 }
 
 function showVerifyEmail(email) {
@@ -2541,7 +2538,7 @@ function initFromURL() {
 }
 
 if (typeof window !== 'undefined') {
-  publishGlobalActions(window, { join, submitPassword, navigateTo, recheckAccount, resendVerification, useAnotherAccount })
+  Object.assign(window, { join, submitPassword, navigateTo, recheckAccount, resendVerification, useAnotherAccount })
   document.addEventListener('DOMContentLoaded', () => {
     for (const button of document.querySelectorAll('.access-field button')) {
       const input = $(button.getAttribute('aria-controls'))
