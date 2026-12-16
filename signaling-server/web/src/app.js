@@ -1626,7 +1626,7 @@ function finishAlbumPart(operation, ok) {
   batch.partIndex = header.part_index
   batch.partCount = header.part_count
   batch.acknowledgedOperationId = operation.operationId
-  galleryController?.setAlbumDownloadState?.({ phase: 'downloading', partIndex: batch.partIndex, partCount: batch.partCount })
+  galleryController?.setAlbumDownloadState?.({ phase: 'downloading', partIndex: batch.partIndex, partCount: batch.partCount, progress: 1 })
 }
 
 function sendAlbumArchiveAck(operation, ok) {
@@ -1728,6 +1728,16 @@ function updateDownloadUI(file, state) {
   if (state.phase === 'downloading' && state.receivedBytes !== file.size &&
     state.receivedChunkCount > 1 && now - lastProgressPaintAt < PROGRESS_PAINT_INTERVAL_MS) return
   lastProgressPaintAt = now
+
+  if (file.batch_id && state.phase === 'downloading' && isAlbumDownloadActive()) {
+    galleryController?.setAlbumDownloadState?.({
+      phase: 'downloading',
+      partIndex: file.part_index,
+      partCount: file.part_count,
+      // file.size is an estimate for album zips, so only a saved part may show 100%.
+      progress: file.size > 0 ? Math.min(state.receivedBytes / file.size, 0.99) : undefined,
+    })
+  }
 
   const fileItem = getFileItem(file.name)
   if (!fileItem) return

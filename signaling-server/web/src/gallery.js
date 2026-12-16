@@ -37,6 +37,7 @@ export function createGalleryController({
     albumDownloadPhase: 'idle',
     albumDownloadPartIndex: undefined,
     albumDownloadPartCount: undefined,
+    albumDownloadProgress: undefined,
     thumbnailMode: '',
     renderedCount: 0,
     requestedThumbs: 0,
@@ -210,6 +211,7 @@ export function createGalleryController({
       phase: state.albumDownloadPhase,
       partIndex: state.albumDownloadPartIndex,
       partCount: state.albumDownloadPartCount,
+      progress: state.albumDownloadProgress,
     })
     updateThumbnailProgress()
     initLightbox()
@@ -328,15 +330,20 @@ export function createGalleryController({
     return true
   }
 
-  function setAlbumDownloadState({ phase = 'idle', partIndex, partCount } = {}) {
+  function setAlbumDownloadState({ phase = 'idle', partIndex, partCount, progress } = {}) {
     state.albumDownloadPhase = phase
     state.albumDownloadPartIndex = partIndex
     state.albumDownloadPartCount = partCount
-    const hasParts = Boolean(partIndex && partCount)
+    state.albumDownloadProgress = progress
+    const hasParts = Boolean(partIndex && partCount > 1)
+    const percent = phase === 'downloading' && progress !== undefined ? `${Math.floor(progress * 100)}%` : ''
+    const downloadingLabel = hasParts
+      ? `Downloading ${partIndex}/${partCount}${percent && ` · ${percent}`}`
+      : `Downloading${percent ? ` ${percent}` : '…'}`
     const phases = {
       starting: ['Starting…', 'Starting album download', true, true],
       downloading: [
-        hasParts ? `Downloading ${partIndex}/${partCount}` : 'Downloading…',
+        downloadingLabel,
         hasParts ? `Downloading album part ${partIndex} of ${partCount}` : 'Downloading album',
         true,
         true,
@@ -351,9 +358,11 @@ export function createGalleryController({
       button.textContent = label
       button.disabled = disabled
       button.setAttribute?.('aria-busy', String(busy))
+      button.style?.setProperty?.('--progress', percent || '0%')
     }
     const liveStatus = root.querySelector?.('.gallery-download-all-status')
-    if (liveStatus) liveStatus.textContent = announcement
+    // Rewriting identical text makes some screen readers announce it again.
+    if (liveStatus && liveStatus.textContent !== announcement) liveStatus.textContent = announcement
   }
 
   function handlePreviewData(id, payload, mimeType = 'image/jpeg') {

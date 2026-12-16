@@ -1301,6 +1301,43 @@ test('album parts use exact chunk_end sizes and acknowledge only terminal sink s
   })
 })
 
+test('album download reports part progress from estimated_size, capped until the part is saved', async () => {
+  await withMinimalDocument(async () => {
+    const channels = fakeLaneSet()
+    const states = []
+    let pipelineOptions
+    __test.setTransferSession({ channels, mode: 'relay' })
+    __test.setGalleryController({ setAlbumDownloadState: (state) => states.push(state) })
+    __test.setDownloadTestDependencies({
+      getSupport: async () => ({ mode: 'blob', warning: null }),
+      createPipeline: async (options) => {
+        pipelineOptions = options
+        return { append: async () => {}, complete: async () => {} }
+      },
+    })
+
+    __test.requestAlbumDownload()
+    const request = JSON.parse(channels.control.sent[0])
+    await __test.handleControlMessage({ data: JSON.stringify({
+      type: 'file_header', name: 'Summer.zip', size: 0, estimated_size: 200,
+      operation_id: '58', request_id: request.request_id, batch_id: request.request_id,
+      part_index: 1, part_count: 1,
+    }) })
+    states.length = 0
+    pipelineOptions.onStateChange({ phase: 'downloading', receivedBytes: 90, receivedChunkCount: 1 })
+    pipelineOptions.onStateChange({ phase: 'downloading', receivedBytes: 210, receivedChunkCount: 1 })
+    pipelineOptions.onTerminalState({ ok: true, code: 'complete', statusClass: 'done', statusText: '✓ saved' })
+
+    assert.deepEqual(states, [0.45, 0.99, 1].map((progress) => (
+      { phase: 'downloading', partIndex: 1, partCount: 1, progress }
+    )))
+
+    __test.setDownloadTestDependencies()
+    __test.setGalleryController(null)
+    __test.setTransferSession({ channels: null, mode: null })
+  })
+})
+
 test('failed album sink sends one negative acknowledgement and rejects later parts', async () => {
   await withMinimalDocument(async () => {
     const channels = fakeLaneSet()
