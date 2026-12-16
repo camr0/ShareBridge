@@ -1,11 +1,13 @@
 package history
 
 import (
-	"github.com/stretchr/testify/require"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestRecoveryAndClear(t *testing.T) {
@@ -20,7 +22,7 @@ func TestRecoveryAndClear(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, f.Close())
 	}
-	appendLine("bad\n")
+	appendLine("bad\n" + strings.Repeat("x", 2<<20) + "\n")
 	other := Entry{Kind: "download", ShareCode: "b", End: e.End.Add(time.Second)}
 	s.Record(other)
 	appendLine("{")
@@ -46,4 +48,18 @@ func TestRetention(t *testing.T) {
 	require.Len(t, got, limit)
 	require.EqualValues(t, limit, got[0].Bytes)
 	require.EqualValues(t, 1, got[limit-1].Bytes)
+}
+
+func TestRetryAfterWriteFailure(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "missing")
+	path := filepath.Join(dir, "history.jsonl")
+	s := Open(path)
+	now := time.Now().UTC()
+	latest := Entry{Kind: "view", End: now}
+	earlier := Entry{Kind: "view", End: now.Add(-time.Second)}
+	s.Record(latest)
+	require.Equal(t, []Entry{latest}, s.Recent("", "", 0))
+	require.NoError(t, os.Mkdir(dir, 0700))
+	s.Record(earlier)
+	require.Equal(t, []Entry{latest, earlier}, Open(path).Recent("", "", 0))
 }

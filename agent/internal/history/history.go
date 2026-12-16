@@ -46,23 +46,41 @@ func Open(path string) *Store {
 	if path == "" {
 		return s
 	}
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return s
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		log.Print("history unavailable: expected a regular file")
+		s.path = ""
+		return s
+	}
 	f, err := os.Open(path)
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			log.Printf("read history: %v", err)
-		}
+		log.Printf("read history: %v", err)
 		return s
 	}
 	if err := f.Chmod(0600); err != nil {
 		log.Printf("protect history: %v", err)
 	}
-	r := bufio.NewReader(f)
+	// Skip oversized corrupt records without losing the following lines.
+	r := bufio.NewReaderSize(f, 1<<20)
 	for {
-		line, err := r.ReadBytes('\n')
+		line, err := r.ReadSlice('\n')
+		if err == bufio.ErrBufferFull {
+			s.dirty = true
+			for err == bufio.ErrBufferFull {
+				_, err = r.ReadSlice('\n')
+			}
+			if err == nil {
+				continue
+			}
+			line = nil
+		}
 		if len(line) > 0 {
 			var e Entry
 			if json.Unmarshal(line, &e) == nil && (e.Kind == "download" || e.Kind == "view") && !e.End.IsZero() {
-				s.entries = append(s.entries, e)
+				s.add(e)
 			} else {
 				s.dirty = true
 			}
@@ -84,13 +102,23 @@ func Open(path string) *Store {
 	return s
 }
 
+func (s *Store) add(e Entry) {
+	// Concurrent transfers can finish in a different order from their callbacks.
+	i := len(s.entries)
+	for i > 0 && e.End.Before(s.entries[i-1].End) {
+		i--
+	}
+	s.entries = slices.Insert(s.entries, i, e)
+	if len(s.entries) > limit {
+		s.entries = slices.Delete(s.entries, 0, 1)
+		s.dirty = true
+	}
+}
+
 func (s *Store) trim() {
 	cutoff := time.Now().Add(-retention)
 	n := len(s.entries)
 	s.entries = slices.DeleteFunc(s.entries, func(e Entry) bool { return e.End.Before(cutoff) })
-	if len(s.entries) > limit {
-		s.entries = slices.Delete(s.entries, 0, len(s.entries)-limit)
-	}
 	s.dirty = s.dirty || n != len(s.entries)
 }
 
@@ -106,7 +134,7 @@ func (s *Store) Prune() {
 func (s *Store) Record(e Entry) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.entries = append(s.entries, e)
+	s.add(e)
 	s.trim()
 	s.save(&e)
 }
