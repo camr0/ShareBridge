@@ -65,6 +65,8 @@ func TestBrowserWSTellsAgentWhetherAccountIsVerified(t *testing.T) {
 				require.Equal(t, tc.reply, reply["type"])
 				if tc.reason != "" {
 					require.Equal(t, tc.reason, reply["reason"])
+				} else {
+					require.Equal(t, tc.email, reply["email"])
 				}
 			}
 			writeOwnershipMessage(t, ctx, browserConn, map[string]any{"type": "join", "account_verified": true, "account_email": "forged@example.com"})

@@ -605,8 +605,12 @@ test('an account requirement is settled before passwords and survives the sign-i
   await __test.handleAccessMessage(nonce)
   assert.deepEqual(sent.pop(), { type: 'account', token: 'token' })
   assert.equal(field('password-input').required, undefined, 'no password prompt before the account passes')
-  await __test.handleAccessMessage({ type: 'account_ok' })
+  const shown = []
+  for (const id of ['account-notice', 'password-account-notice']) field(id).classList.remove = () => shown.push(id)
+  await __test.handleAccessMessage({ type: 'account_ok', email: 'lee@example.com' })
   assert.equal(field('password-input').required, true)
+  assert.deepEqual(shown, ['account-notice', 'password-account-notice'])
+  assert.equal(field('password-account-notice').textContent, 'The sender will see your email: lee@example.com')
 
   connect()
   const hidden = []

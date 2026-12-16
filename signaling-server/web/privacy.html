@@ -77,7 +77,7 @@
     <article class="policy">
       <div class="eyebrow">Legal</div>
       <h1>Privacy Policy</h1>
-      <p class="updated">Last updated: December 15, 2026</p>
+      <p class="updated">Last updated: December 16, 2026</p>
 
       <p class="intro">ShareBridge is an open-source file sharing bridge. This policy explains how the public service at <a href="https://sharebridge.app">sharebridge.app</a> (the "Service") handles your information. Self-hosted ShareBridge deployments are operated by their own administrators and are not covered by this policy. Questions can be sent to <a href="mailto:support@sharebridge.app">support@sharebridge.app</a>.</p>
 
@@ -88,7 +88,7 @@
         <li><strong>API keys.</strong> We store the key label, a hash of the key, creation and last-used timestamps, and whether the key is active or revoked. The full key is shown once when created and is not stored in readable form.</li>
         <li><strong>Share and usage metadata.</strong> We store relay usage counters for account quotas and share session records such as share codes, session identifiers, expiry times, share type, whether a share is password protected, and relay encryption public keys. We do not store copies of transferred files. Relay traffic is end-to-end encrypted and not readable by the server.</li>
         <li><strong>Technical logs.</strong> Like most online services, we may collect standard server log data such as IP address, browser user agent, timestamps, requested paths, and error details for security, abuse prevention, and troubleshooting. We keep logs only as long as needed for those purposes.</li>
-        <li><strong>Opening shares.</strong> If a sender only allows verified accounts, we check your sign-in and email verification state when you open the share. We tell the sender's agent only whether the check passed, not who you are.</li>
+        <li><strong>Opening shares.</strong> If a sender only allows verified accounts, we check your sign-in and email verification state when you open the share. If the check passes, we send your email address to the sender's agent, so the sender can see who opened the share. The page tells you before you sign in and again when the share opens. We do not send your email address when the share does not need an account.</li>
         <li><strong>Browser storage.</strong> The web app stores your sign-in token and theme preference in your browser's local storage. ShareBridge does not use advertising cookies, analytics trackers, or third-party tracking scripts.</li>
       </ul>
 
@@ -96,11 +96,12 @@
       <p>We use the information described above to provide and secure the Service, authenticate you, manage your account and API keys, operate linked sign-in methods, track relay quota, prevent abuse, troubleshoot problems, respond to support requests, and meet legal obligations. We do not sell your personal information, and we do not use it for advertising.</p>
 
       <h2>Google user data</h2>
-      <p>When you choose to sign in with Google, we receive your Google account identifier and basic profile information such as your email address. We use this information only to authenticate you and to create or link your ShareBridge account. ShareBridge's use and transfer to any other app of information received from Google APIs will adhere to the Google API Services User Data Policy, including the Limited Use requirements.</p>
+      <p>When you choose to sign in with Google, we receive your Google account identifier and basic profile information such as your email address. We use this information only to authenticate you, to create or link your ShareBridge account, and to show your email address to the sender when you open a share that needs a verified account. ShareBridge's use and transfer to any other app of information received from Google APIs will adhere to the Google API Services User Data Policy, including the Limited Use requirements.</p>
 
       <h2>How we share information</h2>
       <p>We do not sell or rent your information. We share it only:</p>
       <ul>
+        <li>with the sender of a share that needs a verified account, who receives your email address when you open it;</li>
         <li>with Google or GitHub when you choose to use that sign-in method, under their own privacy policies;</li>
         <li>with infrastructure providers that host, serve, or protect the Service, such as our hosting and content delivery providers, only as needed to run the Service;</li>
         <li>when required by law, or when necessary to protect the rights, safety, and security of ShareBridge, our users, or the public.</li>

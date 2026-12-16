@@ -122,7 +122,7 @@
     <div class="access-card">
       <div class="access-icon"><svg class="ic" aria-hidden="true"><use href="#icon-user"/></svg></div>
       <h1>Create account</h1>
-      <p class="subtitle">Join ShareBridge to manage your shares</p>
+      <p id="subtitle" class="subtitle">Join ShareBridge to manage your shares</p>
 
       <div id="notice" class="notice"></div>
 
@@ -170,7 +170,10 @@
     const $ = (id) => document.getElementById(id);
     const form = $('register-form');
     const fromShare = Boolean(pendingShare());
-    if (fromShare) document.querySelector('.auth-switch a').search = '?share=1';
+    if (fromShare) {
+      $('subtitle').textContent = 'This share needs a verified account. The sender will see your email.';
+      document.querySelector('.auth-switch a').search = '?share=1';
+    }
     const emailInput = $('email');
     const passwordInput = $('password');
     const confirmInput = $('confirm-password');

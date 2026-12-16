@@ -186,7 +186,7 @@ func checkAccount(app core.App, token string) (string, map[string]string) {
 	if user.Email() == "" || !user.Verified() {
 		return "", map[string]string{"type": "account_rejected", "reason": "unverified", "email": user.Email()}
 	}
-	return user.Email(), map[string]string{"type": "account_ok"}
+	return user.Email(), map[string]string{"type": "account_ok", "email": user.Email()}
 }
 
 func lookupAccountForAPIKey(app core.App, apiKeyID string) (*core.Record, error) {

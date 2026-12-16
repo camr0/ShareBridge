@@ -56,6 +56,7 @@
       background: none; color: var(--text); text-align: left; text-decoration: none;
     }
     .account-panel a:hover, .account-panel button:hover { background: var(--accent-soft); }
+    #account-notice { margin-bottom: 8px; font-size: 12.5px; color: var(--muted); text-align: right; }
     .access-theme { position: absolute; top: 16px; right: 20px; }
     .connection-badge {
       display: inline-flex; align-items: center; gap: 7px;
@@ -125,6 +126,7 @@
       margin: 9px auto 22px; font-size: 14px; line-height: 1.45;
       max-width: 265px; color: var(--muted);
     }
+    .access-card #password-account-notice { margin: 16px auto 0; font-size: 13px; overflow-wrap: anywhere; }
     .access-field { text-align: left; margin-top: 14px; position: relative; }
     .access-field label { display: block; font-weight: 600; font-size: 13px; }
     .access-field input { margin-top: 7px; height: 46px; border-radius: 11px; background: var(--surface); border-color: var(--line-strong); }
@@ -355,6 +357,7 @@
   </header>
 
   <main class="shell">
+    <p id="account-notice" class="hidden">The sender will see your email.</p>
     <form id="join-section" onsubmit="event.preventDefault(); join()">
       <div class="access-card">
         <div class="access-icon"><svg aria-hidden="true" width="25" height="25" viewBox="0 0 24 24"><path d="M10.5 13.5a4 4 0 0 0 5.7 0l2.3-2.3a4 4 0 0 0-5.7-5.7l-1.3 1.3"/><path d="M13.5 10.5a4 4 0 0 0-5.7 0l-2.3 2.3a4 4 0 0 0 5.7 5.7l1.3-1.3"/></svg></div>
@@ -407,6 +410,7 @@
           <input id="password-input" type="password" autocomplete="off" placeholder="Enter password" />
           <button type="button" aria-label="Show share password" aria-controls="password-input" aria-pressed="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M2 12Q12-3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3.3"/></svg></button>
         </div>
+        <p id="password-account-notice" class="hidden"></p>
         <button id="unlock" type="submit">Open share <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button>
         <div id="password-error" role="alert"></div>
       </div>

@@ -147,7 +147,7 @@
     const $ = (id) => document.getElementById(id);
     if (pendingShare()) {
       $('title').textContent = 'Sign in to open this share';
-      $('subtitle').textContent = 'The sender only lets in people with a verified account.';
+      $('subtitle').textContent = 'This share needs a verified account. The sender will see your email.';
       document.querySelector('.auth-switch a').search = '?share=1';
     }
     if (localStorage.getItem('pb_token')) window.location.href = takeSignInDestination();
