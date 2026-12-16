@@ -87,7 +87,10 @@ func (ws *WebServer) shareDetailsHandler(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "Share not found", http.StatusNotFound)
 		return
 	}
-	renderFragment(w, "share-details", newShareData(ws.daemon.GetConfig().SignalingURL, session.Snapshot()))
+	data := newShareData(ws.daemon.GetConfig().SignalingURL, session.Snapshot())
+	w.Header().Set("Cache-Control", "no-store")
+	data.Activity = ws.activity(session.Code, "", 5)
+	renderFragment(w, "share-details", data)
 }
 
 func (ws *WebServer) setShareModeHandler(w http.ResponseWriter, r *http.Request) {

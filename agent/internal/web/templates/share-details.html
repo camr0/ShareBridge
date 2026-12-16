@@ -6,9 +6,14 @@
             <tbody>
                 <tr><th>Link</th><td><a href="{{.PublicURL}}" target="_blank" rel="noopener">{{.PublicURL}}</a></td></tr>
                 <tr><th>Expires</th><td>{{.ExpiresAtFormatted}}</td></tr>
+                <tr><th>Views</th><td>{{.Views}}</td></tr>
                 <tr><th>Downloads</th><td>{{.Downloads}}{{if .MaxDownloads}} of {{.MaxDownloads}}{{end}}</td></tr>
             </tbody>
         </table>
+        <div class="share-activity">
+            <h4>Recent activity</h4>
+            {{template "activity" .Activity}}
+        </div>
         {{/* hx-disinherit: otherwise the quota request inside the form would disable Save. */}}
         <form hx-disinherit="*" hx-put="/api/shares/{{.Code}}/mode" hx-target="#mode-result" hx-disabled-elt="#mode-save"
             hx-on::before-request="if (event.target === this) document.getElementById('mode-result').textContent = ''"

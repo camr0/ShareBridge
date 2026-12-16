@@ -15,13 +15,14 @@ import (
 
 	"sharebridge/agent/internal/config"
 	"sharebridge/agent/internal/daemon"
+	"sharebridge/agent/internal/history"
 	"sharebridge/agent/internal/traffic"
 )
 
 //go:embed static/* templates/*
 var embeddedFS embed.FS
 
-var fragmentTemplates = template.Must(template.ParseFS(embeddedFS, "templates/share-row.html", "templates/share-details.html"))
+var fragmentTemplates = template.Must(template.ParseFS(embeddedFS, "templates/share-row.html", "templates/share-details.html", "templates/activity.html"))
 
 // daemonProvider is the set of Daemon methods used by web handlers.
 type daemonProvider interface {
@@ -37,6 +38,7 @@ type daemonProvider interface {
 	GetConfigPath() string
 	SaveConfig(cfg *config.Config) error
 	Traffic() traffic.Snapshot
+	History() *history.Store
 }
 
 // WebServer provides the HTTP server for the agent admin UI.
@@ -53,7 +55,7 @@ type WebServer struct {
 
 // NewWebServer creates a new web server instance.
 func NewWebServer(d daemonProvider, addr string, port int, password string) (*WebServer, error) {
-	layoutTmpl, err := template.ParseFS(embeddedFS, "templates/layout.html")
+	layoutTmpl, err := template.ParseFS(embeddedFS, "templates/layout.html", "templates/activity.html")
 	if err != nil {
 		return nil, fmt.Errorf("parse layout template: %w", err)
 	}
@@ -128,7 +130,9 @@ func (ws *WebServer) registerRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET /", ws.pageHandler("Dashboard", "dashboard", "dashboard.html"))
 	mux.HandleFunc("GET /settings", ws.settingsHandler)
-	mux.HandleFunc("GET /history", ws.pageHandler("History", "history", "history.html"))
+	mux.HandleFunc("GET /history", ws.historyHandler)
+	mux.HandleFunc("GET /api/recent-downloads", ws.recentDownloadsHandler)
+	mux.Handle("DELETE /api/history", http.NewCrossOriginProtection().Handler(ws.csrfMiddleware(ws.clearHistoryHandler)))
 
 	mux.HandleFunc("GET /api/shares", ws.listSharesHandler)
 	mux.HandleFunc("GET /api/shares/{code}/details", ws.shareDetailsHandler)

@@ -4,6 +4,7 @@
         <strong class="share-name">{{.DisplayName}}</strong>
         <a class="share-public-url" href="{{.PublicURL}}" target="_blank" rel="noopener">{{.PublicURL}}</a>
         <div class="share-stats">
+            <span>Views: <strong>{{.Views}}</strong></span>
             <span>Downloads: <strong>{{.Downloads}}{{if .MaxDownloads}}/{{.MaxDownloads}}{{end}}</strong></span>
             <span>Expires: <strong>{{.ExpiresAtFormatted}}</strong></span>
         </div>

@@ -12,13 +12,15 @@ import (
 )
 
 type pageData struct {
-	Title      string
-	ActivePage string
-	Version    string
-	Uptime     string
-	GoVersion  string
-	ConfigPath string
-	Config     config.Config
+	Activity    []activityRow
+	Unprotected bool
+	Title       string
+	ActivePage  string
+	Version     string
+	Uptime      string
+	GoVersion   string
+	ConfigPath  string
+	Config      config.Config
 
 	ServerURL, APIKey, OpenCloudHost, NextcloudHost textSetting
 }
@@ -33,6 +35,7 @@ type textSetting struct {
 func (s textSetting) EnvVar() string { return settingLockedBy(s.Key) }
 
 type shareData struct {
+	Activity []activityRow
 	store.SessionEntry
 	DisplayName        string
 	PublicURL          string

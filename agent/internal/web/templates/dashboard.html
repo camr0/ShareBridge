@@ -4,6 +4,11 @@
 </div>
 
 <article>
+    <header class="activity-heading"><h2>Recent downloads</h2><a href="/history">View history</a></header>
+    <div hx-get="/api/recent-downloads" hx-trigger="load, every 10s [!document.hidden]"></div>
+</article>
+
+<article>
     <header><h2>Relay quota</h2></header>
     <div hx-get="/api/quota-inline" hx-trigger="load, every 30s">
         <div class="quota-unavailable">Loading...</div>
@@ -11,8 +16,6 @@
 </article>
 
 <div id="traffic-widget" hx-get="/api/traffic-widget" hx-trigger="load, every 2s [!document.hidden]"></div>
-
-{{/* The recent downloads card goes first on this page. */}}
 
 <article>
     <header>
