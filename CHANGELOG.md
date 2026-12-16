@@ -10,6 +10,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ### Added
 
 - Verified accounts: an agent setting that requires recipients to sign in with a verified Google, GitHub, or ShareBridge account before any share opens.
+- Share pages show which account you are signed in with, with links to account settings and sign out.
 - The album "Download all" button fills as the download progresses and shows the amount received, the estimated total size and the speed.
 
 ## [0.9.0] - 2026-12-15

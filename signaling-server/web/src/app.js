@@ -24,6 +24,7 @@ import { createDirectStripeManager } from './directStripeManager.js'
 import { createGalleryController } from './gallery.js'
 import { createVideoBufferWarningMonitor } from './videoBufferWarning.js'
 import { rememberShare } from './shareReturn.js'
+import { initAccountMenu } from './accountMenu.js'
 
 // Module state
 let pc, ws, dc
@@ -2550,6 +2551,7 @@ if (typeof window !== 'undefined') {
         button.setAttribute('aria-pressed', String(show))
       })
     }
+    void initAccountMenu()
     initFromURL()
     if ($('code').value) join()
   })
