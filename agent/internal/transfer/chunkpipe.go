@@ -128,5 +128,6 @@ func (m *Manager) pumpBulk(ctx context.Context, operationID uint64, produce func
 		if sendErr := m.sendWithBackpressure(ctx, m.bulk, multilane.ClassBulk, frame); sendErr != nil {
 			return total, -1, true, sendErr
 		}
+		m.payloadSent(len(frame) - chunkEnvelopeSize)
 	}
 }
