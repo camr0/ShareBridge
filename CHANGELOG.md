@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- The album "Download all" button fills as the download progresses and shows the amount received, the estimated total size and the speed.
+
 ## [0.9.0] - 2026-12-15
 
 ### Upgrade notes
