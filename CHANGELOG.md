@@ -7,9 +7,45 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-15
+
+### Upgrade notes
+
+- Deploy the signaling server and its web client before updating agents. Recipients using an older web client cannot open a share that has the new shared password enabled.
+- Back up the signaling server's data directory before upgrading. This release adds a `password_set` field to user accounts and has no automatic down migration.
+- Google and GitHub sign-in are off until their client ID and secret are set. Register `https://<host>/oauth2/callback` as the callback URL with each provider. See the [signaling server README](signaling-server/README.md) for the variables.
+- The agent container now sets `GOGC=400` and `GOMEMLIMIT=256MiB` by default. Override them if your host needs different garbage-collection limits.
+
+### Added
+
+- Sign in or register with Google or GitHub. Self-hosters choose which methods to offer, and can turn off email and password sign-in.
+- Account settings for connecting and disconnecting providers and for setting, changing or removing a password. An account always keeps at least one sign-in method.
+- An optional shared password in the agent settings that recipients must enter for every share, including Immich quick shares. It is separate from the dashboard password and from any password set in Immich. See [Recipient access rules](docs/recipient-access.md).
+- Browsers remember an accepted shared password as a derived key, so returning recipients are not asked again until it changes.
+- Light, dark and system themes across the website, share pages and agent dashboard.
+- A privacy policy page.
+
+### Changed
+
+- Direct downloads can spread one file across several WebRTC connections, with paced sending and retries for stalled chunks. Browsers that can reach the agent over WebTransport use that path instead, and other sessions stay on WebRTC.
+- `SB_PACER_HIGH_RTT_MBPS` optionally caps the direct sending rate on long-distance connections with a known uplink speed.
+- The homepage, share pages, account pages and agent dashboard have a new design.
+- The share code field is locked when the link already contains a code.
+- The Docker Compose signaling server restarts automatically after a host reboot.
+
+### Fixed
+
+- Immich video controls stay on screen in iOS Safari, and bounded range requests return the correct length for Safari playback.
+- The image viewer no longer closes on a stray tap, shows its close button on phones, and stops the page behind it from scrolling.
+- Immich album links follow the expiry date set in Immich, so an expired link no longer asks recipients for a password.
+- Agents stop sending a direct download when the browser cancels it or stops acknowledging data, and newer browsers still work with agents that predate multi-connection downloads.
+- The agent dashboard's navigation and access switch line up correctly on phones.
+
 ### Security
 
 - Scope agent-to-browser signaling and relay policy to the owning API key, share, and current agent connection; reject cross-account messages and mismatched browser/share authentication results while preserving agent reconnects.
+- Rate-limit share password attempts across all connections to an agent.
+- Ask search engines not to index any page except the homepage.
 
 ## [0.8.1] - 2026-10-14
 
@@ -47,6 +83,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Relay payloads are end-to-end encrypted between the browser and agent; the signaling server does not receive plaintext file or media contents.
 - Protected Immich passwords are validated by the agent and are not persisted by ShareBridge.
 
-[Unreleased]: https://github.com/camr0/ShareBridge/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/camr0/ShareBridge/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/camr0/ShareBridge/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/camr0/ShareBridge/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/camr0/ShareBridge/releases/tag/v0.8.0
