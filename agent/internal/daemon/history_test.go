@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"sharebridge/agent/internal/history"
 	"sharebridge/agent/internal/immich"
+	"sharebridge/agent/internal/signaling"
 	"sharebridge/agent/internal/traffic"
 	"sharebridge/agent/internal/transfer"
 )
@@ -17,7 +18,7 @@ func TestViewAndRecipientFollowFallback(t *testing.T) {
 	s := d.GetSession(code)
 	d.config.RequireAccount = true
 	d.nonces["one"] = nonceEntry{nonce: "abc", code: code, expiresAt: time.Now().Add(time.Minute)}
-	d.handleJoin("one", code, "", "", "a@example.test")
+	d.authorize(signaling.Message{Type: "join", ConnID: "one", Code: code, AccountVerified: true, AccountEmail: "a@example.test"})
 	d.openShare(s, "one", traffic.Direct)
 	report := d.openShare(s, "one", traffic.Relay)
 	now := time.Now()
@@ -47,8 +48,9 @@ func TestPasswordRecipient(t *testing.T) {
 	} {
 		d, _ := newTestDaemon(t)
 		d.config.RequireAccount = tc.verified
-		d.sessions["album"] = &Session{Code: "album", ShareType: "immich", immichClient: &fakeImmichAuth{ok: tc.accepted}}
-		d.handlePasswordSubmit("conn", "album", "password", "", "a@example.test")
+		d.sessions["album"] = &Session{Code: "album", ShareType: "immich", IsPasswordProtected: true, immichClient: &fakeImmichAuth{ok: tc.accepted}}
+		d.nonces["conn"] = nonceEntry{nonce: "abc", code: "album", expiresAt: time.Now().Add(time.Minute)}
+		d.authorize(signaling.Message{Type: "password_submit", ConnID: "conn", Code: "album", Password: "password", AccountVerified: true, AccountEmail: "a@example.test"})
 		require.Equal(t, tc.want, d.visitors.lookup("album", "conn").email)
 	}
 }

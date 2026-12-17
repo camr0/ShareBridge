@@ -1377,7 +1377,7 @@ func TestHandleJoin_SendsAuthOKAfterHMACVerification(t *testing.T) {
 	mac.Write([]byte("abc123"))
 	joinedHMAC := hex.EncodeToString(mac.Sum(nil))
 
-	d.handleJoin("conn-1", "SHARE123", joinedHMAC, "", "")
+	d.authorize(signaling.Message{Type: "join", ConnID: "conn-1", Code: "SHARE123", HMAC: joinedHMAC})
 
 	// Check that auth_ok was sent with correct fields
 	if !sig.hasSentMessage("auth_ok", map[string]any{
@@ -1418,7 +1418,7 @@ func TestHandleJoin_RelayOnlySkipsDirectPeerCreation(t *testing.T) {
 	mac.Write([]byte("abc123"))
 	joinedHMAC := hex.EncodeToString(mac.Sum(nil))
 
-	d.handleJoin("conn-1", "SHARE123", joinedHMAC, "", "")
+	d.authorize(signaling.Message{Type: "join", ConnID: "conn-1", Code: "SHARE123", HMAC: joinedHMAC})
 	time.Sleep(100 * time.Millisecond)
 
 	if !sig.hasSentMessage("auth_ok", map[string]any{
@@ -1443,7 +1443,7 @@ func TestHandleJoin_ImmichUnprotectedRequiresNonceButSkipsHMAC(t *testing.T) {
 	}
 	d.nonces["conn1"] = nonceEntry{code: "IMMICHOPEN1", nonce: "abc123", expiresAt: time.Now().Add(time.Minute)}
 
-	d.handleJoin("conn1", "IMMICHOPEN1", "", "", "")
+	d.authorize(signaling.Message{Type: "join", ConnID: "conn1", Code: "IMMICHOPEN1"})
 
 	require.True(t, sig.sentContains(`"type":"auth_ok"`))
 	require.True(t, sig.sentContains(`"code":"IMMICHOPEN1"`))
@@ -1457,7 +1457,7 @@ func TestHandleJoin_ImmichProtectedRejectsNonceJoin(t *testing.T) {
 	}
 	d.nonces["conn1"] = nonceEntry{code: "IMMICHPROTECTED1", nonce: "abc123", expiresAt: time.Now().Add(time.Minute)}
 
-	d.handleJoin("conn1", "IMMICHPROTECTED1", "", "", "")
+	d.authorize(signaling.Message{Type: "join", ConnID: "conn1", Code: "IMMICHPROTECTED1"})
 
 	require.True(t, sig.sentContains(`"type":"auth_failed"`))
 	require.False(t, sig.sentContains(`"type":"auth_ok"`))
@@ -1467,12 +1467,13 @@ func TestHandlePasswordSubmit_ImmichValidatesWithClientBeforeAuthOK(t *testing.T
 	d, sig := newTestDaemon(t)
 	fake := &fakeImmichAuth{ok: true}
 	d.sessions["IMMICHPASS1"] = &Session{
-		Code: "IMMICHPASS1", ShareType: "immich", RelayOnly: true,
+		Code: "IMMICHPASS1", ShareType: "immich", IsPasswordProtected: true, RelayOnly: true,
 		immichClient: fake,
 		peers:        map[string]*peer.Peer{}, relayChannels: map[string]relayTransferChannel{},
 	}
+	d.nonces["conn1"] = nonceEntry{code: "IMMICHPASS1", nonce: "abc123", expiresAt: time.Now().Add(time.Minute)}
 
-	d.handlePasswordSubmit("conn1", "IMMICHPASS1", "secret", "", "")
+	d.authorize(signaling.Message{Type: "password_submit", ConnID: "conn1", Code: "IMMICHPASS1", Password: "secret"})
 
 	require.Equal(t, "secret", fake.gotPassword)
 	require.True(t, sig.sentContains(`"type":"auth_ok"`))
@@ -1481,12 +1482,13 @@ func TestHandlePasswordSubmit_ImmichValidatesWithClientBeforeAuthOK(t *testing.T
 func TestHandlePasswordSubmit_ImmichInvalidPasswordSendsAuthFail(t *testing.T) {
 	d, sig := newTestDaemon(t)
 	d.sessions["IMMICHPASS1"] = &Session{
-		Code: "IMMICHPASS1", ShareType: "immich", RelayOnly: true,
+		Code: "IMMICHPASS1", ShareType: "immich", IsPasswordProtected: true, RelayOnly: true,
 		immichClient: &fakeImmichAuth{ok: false},
 		peers:        map[string]*peer.Peer{}, relayChannels: map[string]relayTransferChannel{},
 	}
+	d.nonces["conn1"] = nonceEntry{code: "IMMICHPASS1", nonce: "abc123", expiresAt: time.Now().Add(time.Minute)}
 
-	d.handlePasswordSubmit("conn1", "IMMICHPASS1", "wrong", "", "")
+	d.authorize(signaling.Message{Type: "password_submit", ConnID: "conn1", Code: "IMMICHPASS1", Password: "wrong"})
 
 	require.True(t, sig.sentContains(`"type":"auth_fail"`))
 	require.False(t, sig.sentContains(`"type":"auth_ok"`))
@@ -1495,11 +1497,12 @@ func TestHandlePasswordSubmit_ImmichInvalidPasswordSendsAuthFail(t *testing.T) {
 func TestHandlePasswordSubmit_NonImmichSendsAuthFail(t *testing.T) {
 	d, sig := newTestDaemon(t)
 	d.sessions["WEBDAVPASS1"] = &Session{
-		Code: "WEBDAVPASS1", ShareType: "opencloud", RelayOnly: true,
+		Code: "WEBDAVPASS1", ShareType: "opencloud", Password: "secret", RelayOnly: true,
 		peers: map[string]*peer.Peer{}, relayChannels: map[string]relayTransferChannel{},
 	}
+	d.nonces["conn1"] = nonceEntry{code: "WEBDAVPASS1", nonce: "abc123", expiresAt: time.Now().Add(time.Minute)}
 
-	d.handlePasswordSubmit("conn1", "WEBDAVPASS1", "secret", "", "")
+	d.authorize(signaling.Message{Type: "password_submit", ConnID: "conn1", Code: "WEBDAVPASS1", Password: "secret"})
 
 	require.True(t, sig.sentContains(`"type":"auth_fail"`))
 	require.False(t, sig.sentContains(`"type":"auth_ok"`))
@@ -2265,9 +2268,9 @@ func TestSharedPasswordRequiredOnEveryJoin(t *testing.T) {
 			}
 			submit := func(p string) string {
 				if session.IsPasswordProtected {
-					d.handlePasswordSubmit("client", session.Code, "album pass", p, "")
+					d.authorize(signaling.Message{Type: "password_submit", ConnID: "client", Code: session.Code, Password: "album pass", AgentProof: p})
 				} else {
-					d.handleJoin("client", session.Code, fileProof, p, "")
+					d.authorize(signaling.Message{Type: "join", ConnID: "client", Code: session.Code, HMAC: fileProof, AgentProof: p})
 				}
 				msgs := sig.messagesSnapshot()
 				return msgs[len(msgs)-1]["type"].(string)
@@ -2278,7 +2281,7 @@ func TestSharedPasswordRequiredOnEveryJoin(t *testing.T) {
 			require.Empty(t, fake.gotPassword)
 			issue()
 			if session.Password != "" {
-				d.handleJoin("client", session.Code, "", proof, "")
+				d.authorize(signaling.Message{Type: "join", ConnID: "client", Code: session.Code, AgentProof: proof})
 				require.False(t, sig.sentContains(`"type":"auth_ok"`))
 				issue()
 			}
@@ -2322,12 +2325,13 @@ func TestRequiredAccountGatesEveryShareType(t *testing.T) {
 			d.handleKnock("client", session.Code)
 			require.Equal(t, true, sig.messagesSnapshot()[0]["account_required"])
 			msg := signaling.Message{Type: tc.submit, ConnID: "client", Code: session.Code, Password: "album pass"}
-			d.handleSignalingMessage(msg)
+			d.authorize(msg)
 			require.True(t, sig.hasSentMessage(tc.rejected, nil))
 			require.False(t, sig.hasSentMessage("auth_ok", nil))
+			d.handleKnock("client", session.Code)
 			msg.AccountVerified = true
-			d.handleSignalingMessage(msg)
-			require.Eventually(t, func() bool { return sig.hasSentMessage("auth_ok", nil) }, time.Second, time.Millisecond)
+			d.authorize(msg)
+			require.True(t, sig.hasSentMessage("auth_ok", nil))
 		})
 	}
 }

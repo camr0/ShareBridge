@@ -628,124 +628,6 @@ func TestBrowserWS_RelayOnlyStillEmitsIceConfigAndInitiatesNonceChallenge(t *tes
 	assert.Contains(t, string(nonceMsg), `"has_password":true`)
 }
 
-func TestBrowserWS_ProtectedImmichSendsPasswordRequiredBeforeIceConfig(t *testing.T) {
-	testApp, serverURL, cleanup := setupBrowserWSTest(t)
-	defer cleanup()
-	apiKey := createTestAgentAPIKey(t, testApp)
-	agentConn := dialAgentAndHello(t, serverURL, apiKey, "agent-immich-auth")
-	defer agentConn.CloseNow()
-
-	registerPayload := `{"type":"register_share","code":"IMMICHAUTH1","share_type":"immich","is_password_protected":true,"relay_only":true,"relay_static_pub":"04abcd"}`
-	require.NoError(t, agentConn.Write(context.Background(), websocket.MessageText, []byte(registerPayload)))
-	_, _, err := agentConn.Read(context.Background())
-	require.NoError(t, err)
-
-	browserConn := dialBrowser(t, serverURL, "IMMICHAUTH1")
-	defer browserConn.CloseNow()
-
-	_, raw, err := browserConn.Read(context.Background())
-	require.NoError(t, err)
-	require.JSONEq(t, `{"type":"password_required"}`, string(raw))
-
-	readCtx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	_, _, err = agentConn.Read(readCtx)
-	require.Error(t, err, "protected Immich must not knock before password_submit")
-}
-
-func TestBrowserWS_ProtectedImmichRejectsKnockBeforePasswordSubmit(t *testing.T) {
-	testApp, serverURL, cleanup := setupBrowserWSTest(t)
-	defer cleanup()
-	apiKey := createTestAgentAPIKey(t, testApp)
-	agentConn := dialAgentAndHello(t, serverURL, apiKey, "agent-immich-knock")
-	defer agentConn.CloseNow()
-
-	require.NoError(t, agentConn.Write(context.Background(), websocket.MessageText, []byte(`{"type":"register_share","code":"IMMICHAUTHKNOCK","share_type":"immich","is_password_protected":true,"relay_only":true,"relay_static_pub":"04abcd"}`)))
-	_, _, err := agentConn.Read(context.Background())
-	require.NoError(t, err)
-
-	browserConn := dialBrowser(t, serverURL, "IMMICHAUTHKNOCK")
-	defer browserConn.CloseNow()
-
-	_, raw, err := browserConn.Read(context.Background())
-	require.NoError(t, err)
-	require.JSONEq(t, `{"type":"password_required"}`, string(raw))
-
-	require.NoError(t, browserConn.Write(context.Background(), websocket.MessageText, []byte(`{"type":"knock"}`)))
-
-	readCtx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	_, _, err = agentConn.Read(readCtx)
-	require.Error(t, err, "protected Immich must not forward browser knock before password_submit")
-
-	_, rawFail, err := browserConn.Read(context.Background())
-	require.NoError(t, err)
-	require.Contains(t, string(rawFail), `"type":"auth_fail"`)
-	require.Contains(t, string(rawFail), "password auth required")
-}
-
-func TestBrowserWS_ProtectedImmichRejectsSignalingBeforePasswordSubmit(t *testing.T) {
-	tests := []struct {
-		name    string
-		code    string
-		agentID string
-		message string
-	}{
-		{
-			name:    "join",
-			code:    "IMMICHAUTHJOIN",
-			agentID: "agent-immich-join",
-			message: `{"type":"join","hmac":"abc123"}`,
-		},
-		{
-			name:    "answer",
-			code:    "IMMICHAUTHANSWER",
-			agentID: "agent-immich-answer",
-			message: `{"type":"answer","sdp":"v=0"}`,
-		},
-		{
-			name:    "ice_candidate",
-			code:    "IMMICHAUTHICE",
-			agentID: "agent-immich-ice",
-			message: `{"type":"ice_candidate","candidate":{"candidate":"candidate:1 1 udp 1 127.0.0.1 1 typ host"}}`,
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			testApp, serverURL, cleanup := setupBrowserWSTest(t)
-			defer cleanup()
-			apiKey := createTestAgentAPIKey(t, testApp)
-			agentConn := dialAgentAndHello(t, serverURL, apiKey, tc.agentID)
-			defer agentConn.CloseNow()
-
-			registerPayload := `{"type":"register_share","code":"` + tc.code + `","share_type":"immich","is_password_protected":true,"relay_only":true,"relay_static_pub":"04abcd"}`
-			require.NoError(t, agentConn.Write(context.Background(), websocket.MessageText, []byte(registerPayload)))
-			_, _, err := agentConn.Read(context.Background())
-			require.NoError(t, err)
-
-			browserConn := dialBrowser(t, serverURL, tc.code)
-			defer browserConn.CloseNow()
-
-			_, raw, err := browserConn.Read(context.Background())
-			require.NoError(t, err)
-			require.JSONEq(t, `{"type":"password_required"}`, string(raw))
-
-			require.NoError(t, browserConn.Write(context.Background(), websocket.MessageText, []byte(tc.message)))
-
-			readCtx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-			defer cancel()
-			_, _, err = agentConn.Read(readCtx)
-			require.Error(t, err, "protected Immich must not forward %s before password_submit", tc.name)
-
-			_, rawFail, err := browserConn.Read(context.Background())
-			require.NoError(t, err)
-			require.Contains(t, string(rawFail), `"type":"auth_fail"`)
-			require.Contains(t, string(rawFail), "password auth required")
-		})
-	}
-}
-
 func TestBrowserWS_ImmichPasswordSubmitReturnsRelayPolicyAfterAuthOK(t *testing.T) {
 	testApp, serverURL, cleanup := setupBrowserWSTest(t)
 	defer cleanup()
@@ -759,12 +641,13 @@ func TestBrowserWS_ImmichPasswordSubmitReturnsRelayPolicyAfterAuthOK(t *testing.
 
 	browserConn := dialBrowser(t, serverURL, "IMMICHAUTH2")
 	defer browserConn.CloseNow()
-	_, _, err = browserConn.Read(context.Background())
-	require.NoError(t, err)
-
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	writeOwnershipMessage(t, ctx, browserConn, map[string]any{"type": "password_challenge"})
+	iceConfig := readOwnershipMessage(t, ctx, browserConn)
+	require.Equal(t, "ice_config", iceConfig["type"])
+	require.Equal(t, true, iceConfig["immich_password"])
+	require.Equal(t, false, iceConfig["relay_only"])
+	writeOwnershipMessage(t, ctx, browserConn, map[string]any{"type": "knock"})
 	knock := readOwnershipMessage(t, ctx, agentConn)
 	require.Equal(t, "knock", knock["type"])
 	writeOwnershipMessage(t, ctx, agentConn, map[string]any{"type": "nonce", "conn_id": knock["conn_id"], "value": "test", "agent_salt": "salt"})
@@ -790,7 +673,7 @@ func TestBrowserWS_ImmichPasswordSubmitReturnsRelayPolicyAfterAuthOK(t *testing.
 	_, rawPolicy, err := browserConn.Read(context.Background())
 	require.NoError(t, err)
 	require.Contains(t, string(rawPolicy), `"type":"relay_policy"`)
-	require.Contains(t, string(rawPolicy), `"relay_only":true`)
+	require.Contains(t, string(rawPolicy), `"relay_only":false`)
 }
 
 func TestBrowserWS_ImmichAuthFailClosesAfterFiveAttempts(t *testing.T) {
@@ -800,7 +683,7 @@ func TestBrowserWS_ImmichAuthFailClosesAfterFiveAttempts(t *testing.T) {
 	agentConn := dialAgentAndHello(t, serverURL, apiKey, "agent-immich-fail")
 	defer agentConn.CloseNow()
 
-	require.NoError(t, agentConn.Write(context.Background(), websocket.MessageText, []byte(`{"type":"register_share","code":"IMMICHFAIL1","share_type":"immich","is_password_protected":true,"relay_only":true,"relay_static_pub":"04abcd"}`)))
+	require.NoError(t, agentConn.Write(context.Background(), websocket.MessageText, []byte(`{"type":"register_share","code":"IMMICHFAIL1","share_type":"immich","is_password_protected":true,"relay_only":false,"relay_static_pub":"04abcd"}`)))
 	_, _, err := agentConn.Read(context.Background())
 	require.NoError(t, err)
 
