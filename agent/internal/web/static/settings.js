@@ -73,7 +73,7 @@
       say(testBox, 'Save your changes before testing.', 'error');
       return;
     }
-    const fields = document.querySelectorAll('#immich .setting input');
+    const fields = document.querySelectorAll('#immich .setting input:not([disabled])');
     fields.forEach(field => { field.disabled = true; });
     test.disabled = true;
     say(testBox, 'Testing…');

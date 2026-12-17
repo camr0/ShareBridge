@@ -190,7 +190,7 @@ func New(cfg Config) (*Client, error) {
 		password: cfg.Password,
 		httpClient: &http.Client{
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if len(via) >= 10 || req.URL.Scheme != baseURL.Scheme || !hostAllowed(req.URL.Host, cfg.AllowedHost) {
+				if len(via) >= 10 || (baseURL.Scheme == "https" && req.URL.Scheme != "https") || !hostAllowed(req.URL.Host, cfg.AllowedHost) {
 					return fmt.Errorf("redirect host %q not allowed", req.URL.Host)
 				}
 				return nil

@@ -39,7 +39,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ### Fixed
 
 - Cancelling a browser download over Relay now tells the agent to stop sending the file or album.
-- The Nextcloud extension works when only the Nextcloud host is set.
+- The Nextcloud extension works when only the Nextcloud host is set. If you entered your Nextcloud host as the OpenCloud host, move it to the Nextcloud field or its links stay offline.
 - Agent settings that come from environment variables show as real values instead of looking like placeholder text.
 - Gallery videos start playing when opened instead of waiting for a second click on play.
 - The relay quota shows the correct reset day.

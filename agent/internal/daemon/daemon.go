@@ -1323,6 +1323,18 @@ func (d *Daemon) syncImmichShares(ctx context.Context) error {
 			d.OnSessionRemoved(session.Code)
 		}
 	}
+	// Links deleted while the agent was down or paused are stored but not loaded.
+	for _, entry := range d.store.ListSessions(false) {
+		if _, ok := active[entry.Code]; ok || entry.ShareType != "immich" {
+			continue
+		}
+		if err := d.unregisterShare(ctx, entry.Code); err != nil {
+			return err
+		}
+		if err := d.store.DeleteSession(entry.Code); err != nil {
+			return err
+		}
+	}
 	var syncErr error
 	for code, link := range active {
 		if ctx.Err() != nil {

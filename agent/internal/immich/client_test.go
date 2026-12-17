@@ -127,6 +127,15 @@ func TestPollSharesRejectsRedirectToHostOutsideAllowList(t *testing.T) {
 	require.ErrorContains(t, err, `not allowed`)
 }
 
+func TestRedirectAllowsUpgradeToHTTPSOnly(t *testing.T) {
+	for base, target := range map[string]string{"http": "https", "https": "http"} {
+		client, err := New(Config{BaseURL: base + "://photos.example.com"})
+		require.NoError(t, err)
+		err = client.httpClient.CheckRedirect(httptest.NewRequest("GET", target+"://photos.example.com", nil), nil)
+		require.Equal(t, base == "https", err != nil)
+	}
+}
+
 func TestValidatePasswordUsesPasswordAsQueryParam(t *testing.T) {
 	var gotPassword string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -1516,11 +1516,14 @@ func TestSyncImmichSharesRegistersNewAndUnregistersRemoved(t *testing.T) {
 		}}, nil
 	}
 	d.sessions["IMMICHOLD1"] = &Session{Code: "IMMICHOLD1", ShareType: "immich", RelayOnly: true}
+	require.NoError(t, d.store.SaveSession(store.SessionEntry{Code: "IMMICHSTORED1", ShareType: "immich"}))
 
 	require.NoError(t, d.syncImmichShares(context.Background()))
 
 	require.True(t, sig.registeredCode("IMMICHNEW1"))
 	require.True(t, sig.unregisteredCode("IMMICHOLD1"))
+	require.True(t, sig.unregisteredCode("IMMICHSTORED1"))
+	require.Nil(t, d.store.GetSession("IMMICHSTORED1"))
 }
 
 func TestSyncImmichSharesIgnoresIndividualSharedLinks(t *testing.T) {
