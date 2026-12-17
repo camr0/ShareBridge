@@ -75,6 +75,15 @@ func NewManager() (*Manager, error) {
 
 	m.config = cfg
 
+	_, statErr := os.Stat(filePath)
+	needsSave := os.IsNotExist(statErr)
+	if needsSave {
+		// Relay was the default before, so an existing agent with no saved settings keeps it.
+		dataDir := getEnv("SHAREBRIDGE_DATA_DIR", configDir)
+		_, statErr = os.Stat(filepath.Join(dataDir, "sessions.json"))
+		cfg.DefaultRelayOnly = statErr == nil
+	}
+
 	// Auto-generate AgentAPIKey if not set (first run or env override not provided)
 	if m.config.AgentAPIKey == "" {
 		key, err := generateAgentAPIKey()
@@ -82,6 +91,9 @@ func NewManager() (*Manager, error) {
 			return nil, fmt.Errorf("generate agent API key: %w", err)
 		}
 		m.config.AgentAPIKey = key
+		needsSave = true
+	}
+	if needsSave {
 		if err := m.save(*m.config); err != nil {
 			log.Printf("warning: could not persist updated agent config: %v", err)
 		}

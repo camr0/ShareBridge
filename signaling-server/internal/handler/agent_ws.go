@@ -174,7 +174,9 @@ func handleAuthOK(ctx context.Context, conn *websocket.Conn, h *hub.Hub, app cor
 		return
 	}
 
-	relayOnly := session.GetBool("relay_only")
+	// Protected Immich shares get no ICE config, so a direct attempt could only time out.
+	relayOnly := session.GetBool("relay_only") ||
+		(session.GetString("share_type") == "immich" && session.GetBool("is_password_protected"))
 	expectedStaticPub := session.GetString("relay_static_pub")
 
 	var relayAllowed bool

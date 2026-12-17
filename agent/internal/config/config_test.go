@@ -310,6 +310,33 @@ func TestNewManager_KeepsSavedConnectionMode(t *testing.T) {
 	}
 }
 
+func TestNewManager_ExistingAgentWithoutConfigKeepsRelay(t *testing.T) {
+	for _, existing := range []bool{true, false} {
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("SHAREBRIDGE_DATA_DIR", t.TempDir())
+		t.Setenv("SHAREBRIDGE_AGENT_API_KEY", "from-env")
+		sessions := filepath.Join(os.Getenv("SHAREBRIDGE_DATA_DIR"), "sessions.json")
+		if existing {
+			if err := os.WriteFile(sessions, []byte("{}"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// The second start must keep the first one's answer.
+		for range 2 {
+			mgr, err := NewManager()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := mgr.Get().DefaultRelayOnly; got != existing {
+				t.Fatalf("existing=%v: DefaultRelayOnly = %v", existing, got)
+			}
+			if err := os.WriteFile(sessions, []byte("{}"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 func TestSave(t *testing.T) {
 	tmpDir := t.TempDir()
 	homeDir := filepath.Join(tmpDir, "home")
