@@ -12,10 +12,8 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -157,28 +155,26 @@ func runShare(cmd *cobra.Command, args []string) error {
 }
 
 func runShareClient(shareURL string) error {
-	formData := url.Values{
-		"share_url":     {shareURL},
-		"share_type":    {shareType},
-		"expiry_hours":  {strconv.Itoa(expiryHours)},
-		"max_downloads": {strconv.Itoa(maxDownloads)},
+	cfgMgr, err := config.NewManager()
+	if err != nil {
+		return err
 	}
-	if password != "" {
-		formData.Set("password", password)
+	payload, err := json.Marshal(map[string]any{
+		"share_url":     shareURL,
+		"share_type":    shareType,
+		"password":      password,
+		"expiry_hours":  expiryHours,
+		"max_downloads": maxDownloads,
+		"relay_only":    relayOnly,
+	})
+	if err != nil {
+		return err
 	}
-	if relayOnly {
-		formData.Set("relay_only", "true")
-	}
-
-	req, err := http.NewRequest("POST", "http://127.0.0.1:7878/api/shares", bytes.NewBufferString(formData.Encode()))
+	req, err := http.NewRequest("POST", "http://127.0.0.1:7878/api/v1/shares", bytes.NewReader(payload))
 	if err != nil {
 		return fmt.Errorf("create request: %w", err)
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("X-Requested-With", "XMLHttpRequest")
-	if uiPassword := os.Getenv("UI_PASSWORD"); uiPassword != "" {
-		req.SetBasicAuth("", uiPassword)
-	}
+	req.Header.Set("X-API-Key", cfgMgr.Get().AgentAPIKey)
 
 	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
 	if err != nil {
@@ -190,33 +186,19 @@ func runShareClient(shareURL string) error {
 	if err != nil {
 		return fmt.Errorf("read response: %w", err)
 	}
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusCreated {
 		return fmt.Errorf("daemon error (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
-	if code := extractCodeFromHTML(string(body)); code == "" {
-		fmt.Printf("Share created — check daemon web UI at http://127.0.0.1:7878\n")
-	} else {
-		fmt.Printf("Session ready — code: %s\n", code)
-		fmt.Printf("Open http://localhost:8080 and enter code: %s\n", code)
+	var created struct {
+		Code      string `json:"code"`
+		PublicURL string `json:"public_url"`
 	}
+	if err := json.Unmarshal(body, &created); err != nil {
+		return fmt.Errorf("read response: %w", err)
+	}
+	fmt.Printf("Session ready — code: %s\nOpen %s\n", created.Code, created.PublicURL)
 	return nil
-}
-
-func extractCodeFromHTML(html string) string {
-	_, afterH3, ok := strings.Cut(html, "<h3")
-	if !ok {
-		return ""
-	}
-	_, content, ok := strings.Cut(afterH3, ">")
-	if !ok {
-		return ""
-	}
-	code, _, ok := strings.Cut(content, "</h3>")
-	if !ok {
-		return ""
-	}
-	return strings.TrimSpace(code)
 }
 
 func runShareSingle(shareURL string) error {

@@ -1300,6 +1300,9 @@ func (d *Daemon) register(ctx context.Context, entry store.SessionEntry, relaySt
 	if entry.Code != "" && code != entry.Code {
 		return "", false, fmt.Errorf("signaling server answered for share %s instead of %s", code, entry.Code)
 	}
+	if entry.Code == "" && d.store.GetSession(code) != nil {
+		return "", false, fmt.Errorf("signaling server answered for existing share %s", code)
+	}
 	return code, reconnected, nil
 }
 

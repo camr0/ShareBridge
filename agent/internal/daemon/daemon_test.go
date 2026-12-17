@@ -2506,3 +2506,13 @@ func TestSetRelayOnlyTakesTurnsWithOtherShareChanges(t *testing.T) {
 		})
 	}
 }
+
+func TestRegisterRejectsExistingShareCodeForNewShare(t *testing.T) {
+	d, sig := newTestDaemon(t)
+	require.NoError(t, d.store.SaveSession(store.SessionEntry{Code: "existing"}))
+	sig.registerShare = func(context.Context, string, string, bool, string) (string, bool, error) {
+		return "existing", true, nil
+	}
+	_, _, err := d.register(t.Context(), store.SessionEntry{ShareType: "opencloud"}, "")
+	require.ErrorContains(t, err, "existing share")
+}
