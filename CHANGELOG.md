@@ -39,6 +39,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ### Fixed
 
 - Password-protected Immich albums can connect directly. They always used Relay before.
+- Adding or removing an Immich password on a shared album takes effect at the next sync instead of after a restart.
 - A direct connection goes only to the recipient who passed the access checks. Before, someone who opened the same link moments later could receive it instead, including your IP address.
 - Cancelling a browser download over Relay now tells the agent to stop sending the file or album.
 - The Nextcloud extension works when only the Nextcloud host is set. If you entered your Nextcloud host as the OpenCloud host, move it to the Nextcloud field or its links stay offline.

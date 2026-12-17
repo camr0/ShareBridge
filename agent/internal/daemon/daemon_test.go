@@ -2325,13 +2325,13 @@ func TestRequiredAccountGatesEveryShareType(t *testing.T) {
 			d.handleKnock("client", session.Code)
 			require.Equal(t, true, sig.messagesSnapshot()[0]["account_required"])
 			msg := signaling.Message{Type: tc.submit, ConnID: "client", Code: session.Code, Password: "album pass"}
-			d.authorize(msg)
-			require.True(t, sig.hasSentMessage(tc.rejected, nil))
+			d.handleSignalingMessage(msg)
+			require.Eventually(t, func() bool { return sig.hasSentMessage(tc.rejected, nil) }, time.Second, time.Millisecond)
 			require.False(t, sig.hasSentMessage("auth_ok", nil))
 			d.handleKnock("client", session.Code)
 			msg.AccountVerified = true
-			d.authorize(msg)
-			require.True(t, sig.hasSentMessage("auth_ok", nil))
+			d.handleSignalingMessage(msg)
+			require.Eventually(t, func() bool { return sig.hasSentMessage("auth_ok", nil) }, time.Second, time.Millisecond)
 		})
 	}
 }
@@ -2530,4 +2530,15 @@ func TestRegisterRejectsExistingShareCodeForNewShare(t *testing.T) {
 	}
 	_, _, err := d.register(t.Context(), store.SessionEntry{ShareType: "opencloud"}, "")
 	require.ErrorContains(t, err, "existing share")
+}
+
+func TestPasswordAddedInImmichApplies(t *testing.T) {
+	const code = "IMMICHLOCK1"
+	d, _, poller := newImmichSyncTest(t, immich.SharedLink{Key: code, Type: "ALBUM"})
+	require.NoError(t, d.store.UpdateSession(code, func(entry *store.SessionEntry) { entry.Downloads = 7 }))
+	poller.shares[0].Password = "********"
+	require.NoError(t, d.syncImmichShares(t.Context()))
+	got := d.GetSession(code).Snapshot()
+	require.True(t, got.IsPasswordProtected)
+	require.Equal(t, 7, got.Downloads)
 }

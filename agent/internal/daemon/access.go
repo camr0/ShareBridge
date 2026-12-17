@@ -11,7 +11,7 @@ import (
 	"sharebridge/agent/internal/signaling"
 )
 
-// authorize is the only way for a recipient to open a share. Share types differ
+// authorize is the only way for a recipient to open one of the daemon's shares. Share types differ
 // in how they check a password, never in which connections they allow.
 func (d *Daemon) authorize(msg signaling.Message) {
 	session := d.GetSession(msg.Code)

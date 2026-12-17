@@ -1221,7 +1221,7 @@ func (d *Daemon) syncImmichShares(ctx context.Context) error {
 	d.mu.RLock()
 	for code, session := range d.sessions {
 		if session.ShareType == "immich" {
-			if link, ok := active[code]; !ok || !link.ExpiresAt.Equal(session.ExpiresAt) {
+			if link, ok := active[code]; !ok || !link.ExpiresAt.Equal(session.ExpiresAt) || link.IsPasswordProtected() != session.IsPasswordProtected {
 				removed = append(removed, session)
 			}
 		}
@@ -1233,7 +1233,7 @@ func (d *Daemon) syncImmichShares(ctx context.Context) error {
 		if err := d.unregisterShare(ctx, session.Code); err != nil {
 			return err
 		}
-		// A share with a new expiry is registered again below from its stored entry.
+		// A share with a new expiry or password is registered again below from its stored entry.
 		if _, replaced := active[session.Code]; !replaced {
 			if err := d.store.DeleteSession(session.Code); err != nil {
 				return err
