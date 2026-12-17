@@ -168,9 +168,9 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 			case "join":
 				sessionHub.SendToAgent(ctx, apiKeyID, map[string]any{"type": "join", "conn_id": connID, "code": sessionCode, "hmac": msg.HMAC, "agent_proof": msg.AgentProof, "account_verified": accountEmail != "", "account_email": accountEmail})
 			case "answer":
-				sessionHub.ForwardToAgent(ctx, sessionCode, map[string]any{"type": "answer", "session_id": sessionCode, "peer_id": connID, "sdp": msg.SDP})
+				sessionHub.SendToAgent(ctx, apiKeyID, map[string]any{"type": "answer", "session_id": sessionCode, "peer_id": connID, "sdp": msg.SDP})
 			case "ice_candidate":
-				sessionHub.ForwardToAgent(ctx, sessionCode, map[string]any{"type": "ice_candidate", "session_id": sessionCode, "peer_id": connID, "candidate": msg.Candidate})
+				sessionHub.SendToAgent(ctx, apiKeyID, map[string]any{"type": "ice_candidate", "session_id": sessionCode, "peer_id": connID, "candidate": msg.Candidate})
 			}
 		}
 	}
