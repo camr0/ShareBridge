@@ -61,6 +61,10 @@ func (d *Daemon) SaveConfig(cfg *config.Config) error {
 // A disconnected agent can still pause locally. Retry only while the code is inactive.
 func (d *Daemon) retryRemovals(ctx context.Context) {
 	for code := range d.pendingRemoval {
+		// Writing with an expired context would drop the signaling connection.
+		if ctx.Err() != nil {
+			return
+		}
 		if d.GetSession(code) == nil && d.unregisterShare(ctx, code) != nil {
 			continue
 		}

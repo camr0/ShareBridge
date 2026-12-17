@@ -36,6 +36,7 @@ import (
 
 const (
 	registerTimeout = 10 * time.Second
+	notifyTimeout   = 2 * time.Second
 	// Shorter than the dashboard's 10 s write timeout, so the dialog gets an answer.
 	modeChangeTimeout = 8 * time.Second
 )
@@ -1547,6 +1548,12 @@ func (d *Daemon) closeSessionResourcesWithError(session *Session, message string
 		if err != nil {
 			log.Printf("marshal session close error: %v", err)
 		} else {
+			// A stalled recipient must not hold the share lock.
+			stalled := time.AfterFunc(notifyTimeout, func() {
+				for _, channel := range relays {
+					go channel.Close()
+				}
+			})
 			for sid, channel := range relays {
 				control := channel.Endpoint(multilane.LaneControl)
 				if control == nil {
@@ -1557,6 +1564,7 @@ func (d *Daemon) closeSessionResourcesWithError(session *Session, message string
 					log.Printf("notify relay channel %s before close: %v", sid, err)
 				}
 			}
+			stalled.Stop()
 		}
 	}
 	for peerID, peerConn := range peers {

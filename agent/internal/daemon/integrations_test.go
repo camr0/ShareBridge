@@ -5,11 +5,13 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"sharebridge/agent/internal/immich"
+	"sharebridge/agent/internal/multilane"
 	"sharebridge/agent/internal/store"
 )
 
@@ -152,4 +154,25 @@ func TestPauseWaitsForInFlightRegistration(t *testing.T) {
 	require.NoError(t, d.syncImmichShares(t.Context()))
 	require.Nil(t, d.GetSession("album"))
 	require.NotNil(t, d.store.GetSession("album"))
+}
+
+func TestStalledRecipientDoesNotBlockClosing(t *testing.T) {
+	d, _ := newTestDaemon(t)
+	closed := make(chan struct{})
+	stalled := &mockRelayChannel{
+		endpointHits: make(map[multilane.Lane]int),
+		endpoints: map[multilane.Lane]*mockRelayEndpoint{multilane.LaneControl: {sendTextFn: func(string) error {
+			<-closed
+			return errors.New("closed")
+		}}},
+		closeFn: sync.OnceValue(func() error { close(closed); return nil }),
+	}
+	session := &Session{relayChannels: map[string]relayTransferChannel{"stalled": stalled}}
+	done := make(chan struct{})
+	go func() { d.closeSessionResourcesWithError(session, "Sharing is paused"); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * notifyTimeout):
+		t.Fatal("closing waited for a stalled recipient")
+	}
 }
