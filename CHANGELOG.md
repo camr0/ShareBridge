@@ -40,6 +40,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Changing a link's expiry in Immich keeps its connection mode and download count.
 - Expired and revoked shares are removed from the signaling server.
 
+### Security
+
+- The signaling server now uses PocketBase 0.40.6 and Go 1.27. This fixes a remote crash (CVE-2026-82410) and an account takeover through linked sign-in providers (CVE-2026-44166).
+
 ## [0.9.0] - 2026-12-15
 
 ### Upgrade notes

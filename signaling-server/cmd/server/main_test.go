@@ -106,6 +106,7 @@ func setupRouterForTest(t *testing.T) (core.App, http.Handler) {
 	pbRouter, err := apis.NewRouter(app)
 	require.NoError(t, err)
 	pbRouter.BindFunc(noIndexExceptHomepage)
+	pbRouter.BindFunc(allowOAuthPopup)
 	account := pbRouter.Group("/api/account")
 	account.Bind(apis.RequireAuth())
 	handler.BindSignInMethods(account)
@@ -341,6 +342,21 @@ func TestOnlyHomepageIsIndexable(t *testing.T) {
 			require.Equal(t, tc.status, rec.Code)
 			require.Equal(t, tc.robots, rec.Result().Header.Get("X-Robots-Tag"))
 		})
+	}
+}
+
+func TestOAuthPopupKeepsItsOpener(t *testing.T) {
+	_, router := setupRouterForTest(t)
+	for path, policy := range map[string]string{
+		"/login":           "same-origin-allow-popups",
+		"/register":        "same-origin-allow-popups",
+		"/account":         "same-origin-allow-popups",
+		"/oauth2/callback": "unsafe-none",
+		"/join":            "same-origin",
+	} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		require.Equal(t, policy, rec.Header().Get("Cross-Origin-Opener-Policy"), path)
 	}
 }
 
