@@ -801,7 +801,7 @@ func removeSessionResource[T comparable](session *Session, m *map[string]T, key 
 }
 
 // withActiveSession runs fn under d.mu.RLock() and session.mu.Lock() only if
-// session is still the current entry for its code and is not closing.
+// session is still the current entry for its code, is not closing and has not expired.
 func (d *Daemon) withActiveSession(session *Session, fn func() bool) bool {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
@@ -810,7 +810,7 @@ func (d *Daemon) withActiveSession(session *Session, fn func() bool) bool {
 	}
 	session.mu.Lock()
 	defer session.mu.Unlock()
-	if session.closing {
+	if session.closing || session.expired() {
 		return false
 	}
 	return fn()

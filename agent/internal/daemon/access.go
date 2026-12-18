@@ -46,9 +46,9 @@ func (d *Daemon) admits(session *Session, msg signaling.Message) bool {
 		!session.acceptsPassword(nonce, msg) {
 		return false
 	}
-	// The owner may change access settings while Immich checks the password.
+	// Settings change or the share expires while Immich checks the password.
 	current := d.GetConfig()
-	return current.RequireAccount == cfg.RequireAccount && current.SharePassword == cfg.SharePassword
+	return !session.expired() && current.RequireAccount == cfg.RequireAccount && current.SharePassword == cfg.SharePassword
 }
 
 // Direct and its relay fallback share one auth_ok.

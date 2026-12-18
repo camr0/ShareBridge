@@ -113,3 +113,14 @@ func TestExpiredShareGrantsNoAccess(t *testing.T) {
 	session.relayAdmissions = map[string]time.Time{"guest": time.Now().Add(time.Minute)}
 	require.False(t, session.takeRelayAdmission("guest"))
 }
+
+func TestShareExpiringDuringImmichCheckIsRefused(t *testing.T) {
+	d, _ := newTestDaemon(t)
+	session := &Session{Code: "share", ShareType: "immich", IsPasswordProtected: true, ExpiresAt: time.Now().Add(time.Hour)}
+	session.immichClient = &fakeImmichAuth{ok: true, onValidate: func() { session.ExpiresAt = time.Now().Add(-time.Second) }}
+	d.sessions[session.Code] = session
+	d.nonces["guest"] = nonceEntry{code: session.Code, nonce: "abc", expiresAt: time.Now().Add(time.Minute)}
+
+	require.False(t, d.admits(session, signaling.Message{Code: session.Code, ConnID: "guest", Password: "secret"}))
+	require.False(t, d.withActiveSession(session, func() bool { return true }))
+}
