@@ -578,3 +578,22 @@ func TestNewManager_EnvAgentAPIKeyNotPersisted(t *testing.T) {
 		t.Errorf("config file contains agent_api_key field, should be omitted when from env")
 	}
 }
+
+func TestNewManager_ZeroHistoryLimitsUseDefaults(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	configDir := filepath.Join(homeDir, ".sharebridge")
+	if err := os.MkdirAll(configDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "config.json"), []byte(`{"history_entries": 0, "history_days": 0}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := NewManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg := m.Get(); cfg.HistoryEntries != 1000 || cfg.HistoryDays != 30 {
+		t.Fatalf("limits = %d entries, %d days, want 1000 and 30", cfg.HistoryEntries, cfg.HistoryDays)
+	}
+}

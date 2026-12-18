@@ -1292,6 +1292,8 @@ func TestAlbumDownloadStreamsOrderedPartsAfterBrowserAcknowledgementAndCountsOnc
 		},
 	}
 	manager := NewGalleryManager(channels, client, 0)
+	reports := make(chan Download, 2)
+	manager.OnDownloadEnded = func(d Download) { reports <- d }
 	var completed []int64
 	manager.OnDownloadComplete = func(bytes int64) { completed = append(completed, bytes) }
 
@@ -1342,6 +1344,12 @@ func TestAlbumDownloadStreamsOrderedPartsAfterBrowserAcknowledgementAndCountsOnc
 
 	require.Eventually(t, func() bool { return channels.control.hasTextType("album_download_complete") }, time.Second, time.Millisecond)
 	require.Equal(t, int32(1), manager.downloads.Load())
+	report := <-reports
+	require.Equal(t, "album", report.ItemType)
+	require.Equal(t, "Summer", report.ItemName)
+	require.Equal(t, "sent", report.Result)
+	require.EqualValues(t, 7, report.Bytes)
+	require.Empty(t, reports)
 	require.Equal(t, []int64{7}, completed)
 	require.False(t, manager.bulkTransfer.Load())
 }
@@ -2581,4 +2589,49 @@ func lastBytesSentForType(t *testing.T, endpoint *mockDC, messageType string) st
 	}
 	t.Fatalf("missing %s bytes_sent", messageType)
 	return ""
+}
+
+type stalledGallery struct{ *mockGalleryClient }
+
+func (g stalledGallery) GetAsset(ctx context.Context, id, quality string, w io.Writer) (int64, error) {
+	_, _ = w.Write([]byte("part"))
+	<-ctx.Done()
+	return 4, ctx.Err()
+}
+
+func TestDownloadInterrupted(t *testing.T) {
+	for _, tc := range []struct{ name, result string }{{"cancel", "cancelled"}, {"disconnect", "failed"}, {"missing", "failed"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			channels := newMockChannelSet()
+			gallery := stalledGallery{&mockGalleryClient{gallery: Gallery{Items: []GalleryItem{{ID: "a", Name: "a.jpg"}}}}}
+			m := NewGalleryManager(channels, gallery, 0)
+			sent := make(chan struct{})
+			m.OnPayloadSent = func(int) { close(sent) }
+			done := make(chan Download, 1)
+			m.OnDownloadEnded = func(d Download) { done <- d }
+			if tc.name == "missing" {
+				m.handleAssetRequest("missing", "original", "r")
+			} else {
+				m.handleAssetRequest("a", "original", "r")
+				<-sent
+				if tc.name == "cancel" {
+					m.HandleMessage([]byte(`{"type":"bulk_cancel","operation_id":"` + operationIDString(m.bulkOperation.Load()) + `"}`))
+				} else {
+					channels.triggerClose()
+				}
+			}
+			select {
+			case d := <-done:
+				require.Equal(t, tc.result, d.Result)
+				require.False(t, m.bulkTransfer.Load())
+				require.False(t, d.End.Before(d.Start))
+				if tc.name != "missing" {
+					require.EqualValues(t, 4, d.Bytes)
+					require.Equal(t, "a.jpg", d.ItemName)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("no download report")
+			}
+		})
+	}
 }

@@ -1377,7 +1377,7 @@ func TestHandleJoin_SendsAuthOKAfterHMACVerification(t *testing.T) {
 	mac.Write([]byte("abc123"))
 	joinedHMAC := hex.EncodeToString(mac.Sum(nil))
 
-	d.handleJoin("conn-1", "SHARE123", joinedHMAC, "")
+	d.handleJoin("conn-1", "SHARE123", joinedHMAC, "", "")
 
 	// Check that auth_ok was sent with correct fields
 	if !sig.hasSentMessage("auth_ok", map[string]any{
@@ -1418,7 +1418,7 @@ func TestHandleJoin_RelayOnlySkipsDirectPeerCreation(t *testing.T) {
 	mac.Write([]byte("abc123"))
 	joinedHMAC := hex.EncodeToString(mac.Sum(nil))
 
-	d.handleJoin("conn-1", "SHARE123", joinedHMAC, "")
+	d.handleJoin("conn-1", "SHARE123", joinedHMAC, "", "")
 	time.Sleep(100 * time.Millisecond)
 
 	if !sig.hasSentMessage("auth_ok", map[string]any{
@@ -1443,7 +1443,7 @@ func TestHandleJoin_ImmichUnprotectedRequiresNonceButSkipsHMAC(t *testing.T) {
 	}
 	d.nonces["conn1"] = nonceEntry{code: "IMMICHOPEN1", nonce: "abc123", expiresAt: time.Now().Add(time.Minute)}
 
-	d.handleJoin("conn1", "IMMICHOPEN1", "", "")
+	d.handleJoin("conn1", "IMMICHOPEN1", "", "", "")
 
 	require.True(t, sig.sentContains(`"type":"auth_ok"`))
 	require.True(t, sig.sentContains(`"code":"IMMICHOPEN1"`))
@@ -1457,7 +1457,7 @@ func TestHandleJoin_ImmichProtectedRejectsNonceJoin(t *testing.T) {
 	}
 	d.nonces["conn1"] = nonceEntry{code: "IMMICHPROTECTED1", nonce: "abc123", expiresAt: time.Now().Add(time.Minute)}
 
-	d.handleJoin("conn1", "IMMICHPROTECTED1", "", "")
+	d.handleJoin("conn1", "IMMICHPROTECTED1", "", "", "")
 
 	require.True(t, sig.sentContains(`"type":"auth_failed"`))
 	require.False(t, sig.sentContains(`"type":"auth_ok"`))
@@ -1472,7 +1472,7 @@ func TestHandlePasswordSubmit_ImmichValidatesWithClientBeforeAuthOK(t *testing.T
 		peers:        map[string]*peer.Peer{}, relayChannels: map[string]relayTransferChannel{},
 	}
 
-	d.handlePasswordSubmit("conn1", "IMMICHPASS1", "secret", "")
+	d.handlePasswordSubmit("conn1", "IMMICHPASS1", "secret", "", "")
 
 	require.Equal(t, "secret", fake.gotPassword)
 	require.True(t, sig.sentContains(`"type":"auth_ok"`))
@@ -1486,7 +1486,7 @@ func TestHandlePasswordSubmit_ImmichInvalidPasswordSendsAuthFail(t *testing.T) {
 		peers:        map[string]*peer.Peer{}, relayChannels: map[string]relayTransferChannel{},
 	}
 
-	d.handlePasswordSubmit("conn1", "IMMICHPASS1", "wrong", "")
+	d.handlePasswordSubmit("conn1", "IMMICHPASS1", "wrong", "", "")
 
 	require.True(t, sig.sentContains(`"type":"auth_fail"`))
 	require.False(t, sig.sentContains(`"type":"auth_ok"`))
@@ -1499,7 +1499,7 @@ func TestHandlePasswordSubmit_NonImmichSendsAuthFail(t *testing.T) {
 		peers: map[string]*peer.Peer{}, relayChannels: map[string]relayTransferChannel{},
 	}
 
-	d.handlePasswordSubmit("conn1", "WEBDAVPASS1", "secret", "")
+	d.handlePasswordSubmit("conn1", "WEBDAVPASS1", "secret", "", "")
 
 	require.True(t, sig.sentContains(`"type":"auth_fail"`))
 	require.False(t, sig.sentContains(`"type":"auth_ok"`))
@@ -2257,9 +2257,9 @@ func TestSharedPasswordRequiredOnEveryJoin(t *testing.T) {
 			}
 			submit := func(p string) string {
 				if session.IsPasswordProtected {
-					d.handlePasswordSubmit("client", session.Code, "album pass", p)
+					d.handlePasswordSubmit("client", session.Code, "album pass", p, "")
 				} else {
-					d.handleJoin("client", session.Code, fileProof, p)
+					d.handleJoin("client", session.Code, fileProof, p, "")
 				}
 				msgs := sig.messagesSnapshot()
 				return msgs[len(msgs)-1]["type"].(string)
@@ -2270,7 +2270,7 @@ func TestSharedPasswordRequiredOnEveryJoin(t *testing.T) {
 			require.Empty(t, fake.gotPassword)
 			issue()
 			if session.Password != "" {
-				d.handleJoin("client", session.Code, "", proof)
+				d.handleJoin("client", session.Code, "", proof, "")
 				require.False(t, sig.sentContains(`"type":"auth_ok"`))
 				issue()
 			}
@@ -2380,7 +2380,7 @@ func TestImmichExpiryChangeKeepsShareState(t *testing.T) {
 	d, sig, poller := newImmichSyncTest(t, immich.SharedLink{Key: code, Type: "ALBUM"})
 	created := time.Now().Add(-48 * time.Hour).UTC()
 	require.NoError(t, d.store.UpdateSession(code, func(entry *store.SessionEntry) {
-		entry.RelayOnly, entry.Downloads, entry.CreatedAt = false, 7, created
+		entry.RelayOnly, entry.Downloads, entry.Views, entry.CreatedAt = false, 7, 12, created
 	}))
 
 	// The first attempt fails, so the state must survive until the next poll.
@@ -2396,6 +2396,7 @@ func TestImmichExpiryChangeKeepsShareState(t *testing.T) {
 	require.Equal(t, poller.shares[0].ExpiresAt, got.ExpiresAt)
 	require.False(t, got.RelayOnly)
 	require.Equal(t, 7, got.Downloads)
+	require.Equal(t, 12, got.Views)
 	require.Equal(t, created, got.CreatedAt)
 	require.Equal(t, got, *d.store.GetSession(code))
 }

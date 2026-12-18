@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+
+	"sharebridge/agent/internal/history"
 )
 
 const currentConfigVersion = 1
@@ -29,6 +31,8 @@ type Config struct {
 	DefaultExpiry       int    `json:"default_expiry"`        // hours, default: 24
 	DefaultMaxDownloads int    `json:"default_max_downloads"` // 0 = unlimited, default: 10
 	DefaultRelayOnly    bool   `json:"default_relay_only"`
+	HistoryEntries      int    `json:"history_entries"`
+	HistoryDays         int    `json:"history_days"`
 	UIPort              int    `json:"ui_port"`           // default: 7878
 	UIAddr              string `json:"ui_addr,omitempty"` // default: 0.0.0.0
 	SharePassword       string `json:"share_password,omitempty"`
@@ -209,6 +213,13 @@ func (m *Manager) load() (*Config, error) {
 	}
 	if cfg.ImmichPollInterval == 0 {
 		cfg.ImmichPollInterval = 30
+	}
+	// Zero would delete all history, so treat it as unset.
+	if cfg.HistoryEntries <= 0 {
+		cfg.HistoryEntries = history.DefaultLimits.Entries
+	}
+	if cfg.HistoryDays <= 0 {
+		cfg.HistoryDays = history.DefaultLimits.Days
 	}
 	if cfg.UIAddr == "" {
 		cfg.UIAddr = "0.0.0.0"

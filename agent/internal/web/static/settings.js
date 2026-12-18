@@ -101,6 +101,12 @@
         if (!await confirmed(control)) return;
         control.checked = false;
       }
+      if (control.dataset.confirmLower !== undefined && Number(control.value) < Number(saved)) {
+        const lower = control.value;
+        write(saved);
+        if (!await confirmed(control)) return;
+        write(lower);
+      }
       commit();
     });
     form.addEventListener('submit', commit);

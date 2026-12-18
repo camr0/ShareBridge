@@ -1,18 +1,19 @@
 {{define "content"}}
-<div class="page-header">
-    <h2>Download history</h2>
-</div>
-<div class="history-placeholder">
-    <div class="history-icon">
-        <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="16" rx="2"/><path d="M9 9h6M9 13h6M9 17h4"/></svg>
-    </div>
-    <p>Download history coming soon</p>
-    <small>Future features will include:</small>
-    <ul class="history-list">
-        <li>Track files downloaded and when</li>
-        <li>Filter by session and date range</li>
-        <li>Export to CSV</li>
-        <li>Retention: last 30 days or 1000 entries</li>
-    </ul>
-</div>
+<div class="page-header"><h2>History</h2></div>
+<article>
+    <header>
+        <div class="activity-heading">
+            <h2>Downloads and views</h2>
+            {{if .Activity}}
+            <button type="button" class="secondary" hx-delete="/api/history" hx-disabled-elt="this"
+                hx-confirm="Clear all download and view history? Share counters will stay the same."
+                hx-on::response-error="document.getElementById('clear-error').textContent = event.detail.xhr.responseText">Clear history</button>
+            {{end}}
+        </div>
+        <small>The agent keeps the latest {{.HistoryLimits}}. <a href="/settings#history-entries">Change limits</a>. Sent means the agent finished sending the data.</small>
+        {{if .Unprotected}}<div class="mode-option-warning amber">This dashboard has no password. Anyone who can reach it can see file names and recipient emails.</div>{{end}}
+        <div id="clear-error" role="alert"></div>
+    </header>
+    {{template "activity" .Activity}}
+</article>
 {{end}}

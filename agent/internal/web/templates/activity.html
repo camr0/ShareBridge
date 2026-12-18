@@ -1,0 +1,22 @@
+{{define "recent-downloads"}}
+    {{if .}}{{template "activity" .}}{{else}}<p class="activity-empty">No downloads yet. File and album transfers appear here when they finish.</p>{{end}}
+{{end}}
+
+{{define "activity"}}
+{{range .}}
+<div class="activity-row">
+    <div>
+        <span class="activity-result activity-{{.Result}}">{{.Label}}</span>
+        <strong>{{if eq .Kind "view"}}{{.ShareName}}{{else if .ItemName}}{{.ItemName}}{{else if eq .ItemType "album"}}Album{{else}}File{{end}}</strong>
+        <div class="activity-meta">
+            {{if .Recipient}}{{.Recipient}}{{else}}Anyone with the link{{end}}
+            · {{if eq .Route "relay"}}Relay{{else}}Direct{{end}}
+            {{if .Size}} · {{.Size}} · {{if eq .ItemType "album"}}Album ZIP{{else}}{{.ShareName}}{{end}}{{end}}
+        </div>
+    </div>
+    <time {{if .Size}}title="Started {{.Start.Local.Format "Jan 2, 15:04:05 MST"}}"{{end}} datetime="{{.End.Format "2006-01-02T15:04:05Z07:00"}}">{{.When}}</time>
+</div>
+{{else}}
+<p class="activity-empty">No activity yet. Views and downloads will appear here when someone opens a share.</p>
+{{end}}
+{{end}}
