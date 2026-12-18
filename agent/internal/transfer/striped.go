@@ -132,6 +132,19 @@ func (m *Manager) handleDirectCaps(stripedBulk bool, maxStripes int, ts float64)
 	_ = m.sendControl(ack)
 }
 
+// wtSentWriter reports bytes as the stream accepts them, below the buffering
+// that would otherwise count data that never left.
+type wtSentWriter struct {
+	io.Writer
+	onSent func(int)
+}
+
+func (w wtSentWriter) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	w.onSent(n)
+	return n, err
+}
+
 type wtCountingWriter struct {
 	raw      io.Writer
 	bw       *bufio.Writer
@@ -184,8 +197,9 @@ func (m *Manager) pumpBulkWebTransport(ctx context.Context, _ uint64, stream io.
 		stop := context.AfterFunc(ctx, func() { _ = w.SetWriteDeadline(time.Now()) })
 		defer stop()
 	}
-	bw := bufio.NewWriterSize(stream, wtWriteBufferSize)
-	cw := &wtCountingWriter{raw: stream, bw: bw}
+	sent := wtSentWriter{Writer: stream, onSent: m.payloadSent}
+	bw := bufio.NewWriterSize(sent, wtWriteBufferSize)
+	cw := &wtCountingWriter{raw: sent, bw: bw}
 
 	failTransport := func(err error) (int64, int64, bool, error) {
 		_ = stream.Close()
@@ -278,9 +292,16 @@ type hedgeItem struct {
 	avoidStripe int
 }
 
+type inflightChunk struct {
+	frame []byte
+	owner int         // stripe that last took the chunk, -1 before the first
+	sent  atomic.Bool // set by the first successful send so hedges are not counted
+}
+
 type stripedTransfer struct {
 	operationID uint64
 	host        multilane.DirectStripeHost
+	onSent      func(payloadBytes int)
 	rtt         time.Duration
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -306,8 +327,7 @@ type stripedTransfer struct {
 	rateLastByte int64
 
 	inflightMu sync.Mutex
-	inflight   map[int64][]byte
-	chunkOwner map[int64]int
+	inflight   map[int64]*inflightChunk
 
 	workerMu sync.Mutex
 	started  map[int]bool
@@ -336,7 +356,6 @@ func (t *stripedTransfer) onAck(nextIdx, uniqueBytes int64, now time.Time) {
 		for k := range t.inflight {
 			if k < nextIdx {
 				delete(t.inflight, k)
-				delete(t.chunkOwner, k)
 			}
 		}
 		t.inflightMu.Unlock()
@@ -534,14 +553,17 @@ func (t *stripedTransfer) runStripeWorker(stripe multilane.BulkStripe) {
 		}
 
 		t.inflightMu.Lock()
-		frame := t.inflight[idx]
-		if frame != nil {
-			t.chunkOwner[idx] = stripeID
+		chunk := t.inflight[idx]
+		if chunk != nil {
+			chunk.owner = stripeID
 		}
 		t.inflightMu.Unlock()
-		if frame != nil {
-			if err := stripe.SendBinary(frame); err != nil {
+		if chunk != nil {
+			if err := stripe.SendBinary(chunk.frame); err != nil {
 				return
+			}
+			if chunk.sent.CompareAndSwap(false, true) {
+				t.onSent(len(chunk.frame) - indexedChunkEnvelopeSize)
 			}
 		}
 	}
@@ -599,15 +621,14 @@ func (t *stripedTransfer) runHedger(ackTimeout time.Duration) {
 					continue
 				}
 				t.inflightMu.Lock()
-				_, exists := t.inflight[cIdx]
-				owner, hasOwner := t.chunkOwner[cIdx]
-				t.inflightMu.Unlock()
-				if !exists {
-					continue
-				}
 				avoid := -1
-				if hasOwner {
-					avoid = owner
+				chunk := t.inflight[cIdx]
+				if chunk != nil {
+					avoid = chunk.owner
+				}
+				t.inflightMu.Unlock()
+				if chunk == nil {
+					continue
 				}
 				select {
 				case t.hedgeCh <- hedgeItem{idx: cIdx, avoidStripe: avoid}:
@@ -641,6 +662,7 @@ func (m *Manager) pumpBulkStriped(ctx context.Context, operationID uint64, produ
 	tr := &stripedTransfer{
 		operationID: operationID,
 		host:        m.stripeHost,
+		onSent:      m.payloadSent,
 		rtt:         rtt,
 		ctx:         tCtx,
 		cancel:      cancel,
@@ -649,8 +671,7 @@ func (m *Manager) pumpBulkStriped(ctx context.Context, operationID uint64, produ
 		ackWakeCh:   make(chan struct{}, 1),
 		auxWakeCh:   make(chan struct{}, 1),
 		doneCh:      make(chan struct{}),
-		inflight:    make(map[int64][]byte),
-		chunkOwner:  make(map[int64]int),
+		inflight:    make(map[int64]*inflightChunk),
 		started:     make(map[int]bool),
 	}
 	tr.totalChunks.Store(-1)
@@ -722,7 +743,7 @@ func (m *Manager) pumpBulkStriped(ctx context.Context, operationID uint64, produ
 
 		idx := nextIdx
 		tr.inflightMu.Lock()
-		tr.inflight[idx] = encodeIndexedChunkFrame(operationID, 0, uint64(idx), payload)
+		tr.inflight[idx] = &inflightChunk{frame: encodeIndexedChunkFrame(operationID, 0, uint64(idx), payload), owner: -1}
 		tr.inflightMu.Unlock()
 		tr.issuedIdx.Store(idx + 1)
 		nextIdx++

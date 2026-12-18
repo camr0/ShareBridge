@@ -15,6 +15,7 @@ import (
 
 	"sharebridge/agent/internal/config"
 	"sharebridge/agent/internal/daemon"
+	"sharebridge/agent/internal/traffic"
 )
 
 //go:embed static/* templates/*
@@ -35,6 +36,7 @@ type daemonProvider interface {
 	GetUptime() time.Duration
 	GetConfigPath() string
 	SaveConfig(cfg *config.Config) error
+	Traffic() traffic.Snapshot
 }
 
 // WebServer provides the HTTP server for the agent admin UI.
@@ -136,6 +138,7 @@ func (ws *WebServer) registerRoutes(mux *http.ServeMux) {
 	mux.Handle("PUT /api/settings", http.NewCrossOriginProtection().Handler(ws.csrfMiddleware(ws.saveSettingsHandler)))
 	mux.HandleFunc("GET /api/relay-quota", ws.relayQuotaHandler)
 	mux.HandleFunc("GET /api/quota-inline", ws.quotaInlineHandler)
+	mux.HandleFunc("GET /api/traffic-widget", ws.trafficWidgetHandler)
 
 	v1 := func(h http.HandlerFunc) http.HandlerFunc {
 		return ws.corsMiddleware(ws.apiKeyMiddleware(h))

@@ -237,7 +237,7 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .placeholder { text-align: center; padding: 32px 16px; color: var(--muted-2); font-size: 12.5px; }
 
 /* Settings */
-main > article {
+main > article, .upload-card {
   margin: 0 0 16px;
   padding: 21px 23px;
   background: var(--surface);
@@ -251,7 +251,7 @@ main > article > header {
   background: transparent;
   border: 0;
 }
-main > article h2, .about h2 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -.025em; }
+main > article h2, .upload-card h2, .about h2 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -.025em; }
 main > article h2 { display: flex; align-items: center; gap: 9px; }
 main > article > header p { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
 main > article form, main > article p { margin: 0; }
@@ -487,4 +487,33 @@ dialog form small { display: block; color: var(--muted-2); font-size: 11px; line
   .theme-switch { gap: 0; padding: 2px; }
   .theme-switch button { width: 24px; height: 24px; }
   .theme-switch svg { width: 14px; height: 14px; }
+}
+
+/* Uploads */
+#traffic-widget {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+  min-height: 184px;
+}
+.upload-card {
+  --graph: var(--accent-text);
+  margin: 0;
+  padding: 16px 20px;
+  font-variant-numeric: tabular-nums;
+}
+.upload-card + .upload-card { --graph: #098577; }
+:root[data-theme="dark"] .upload-card + .upload-card { --graph: #49d9c4; }
+.upload-card dl { margin: 0; }
+.upload-card dt { color: var(--muted); font-size: 11.5px; font-weight: 400; }
+.upload-card dd { margin: 2px 0 0; color: var(--text); font-size: 16px; font-weight: 620; letter-spacing: -.3px; }
+.upload-live { display: grid; grid-template-columns: minmax(max-content, 43%) 1fr; align-items: center; gap: 12px; margin: 12px 0; }
+.upload-live dd { font-size: 24px; line-height: 1.2; white-space: nowrap; letter-spacing: -.7px; }
+.upload-live span { font-size: 14px; font-weight: 520; letter-spacing: 0; }
+.upload-live svg { width: 100%; min-width: 0; height: 48px; overflow: visible; color: var(--graph); }
+.upload-summary { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
+@media (max-width: 680px) {
+  #traffic-widget { grid-template-columns: 1fr; min-height: 380px; }
+  .upload-card { padding: 16px; }
 }

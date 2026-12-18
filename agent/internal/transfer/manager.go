@@ -138,6 +138,9 @@ type Manager struct {
 
 	OnSessionExpired   func()
 	OnDownloadComplete func(bytesTransferred int64)
+	// OnPayloadSent reports payload bytes the transport accepted, once per
+	// chunk. It runs on the send path, so it must not block.
+	OnPayloadSent func(n int)
 }
 
 type albumBatch struct {
@@ -219,6 +222,12 @@ func (m *Manager) handleClose() {
 	m.thumbnailBatchActive = false
 	m.thumbnailBatchRequestID = ""
 	m.galleryMu.Unlock()
+}
+
+func (m *Manager) payloadSent(n int) {
+	if m.OnPayloadSent != nil {
+		m.OnPayloadSent(n)
+	}
 }
 
 // HandleOpen sends the hello message when DataChannel opens.
@@ -667,6 +676,7 @@ func (m *Manager) sendGalleryThumbnails(ctx context.Context, generation uint64, 
 			cancelWork()
 			continue
 		}
+		m.payloadSent(len(res.data))
 		sentThumbs++
 	}
 	if ctx.Err() == nil {
@@ -999,6 +1009,7 @@ func (m *Manager) streamAssetPreviewFromReader(ctx context.Context, id string, r
 				log.Printf("transfer: preview send failed generation=%d bytes=%d chunks=%d: %v", generation, totalBytes, chunksSent, sendErr)
 				return
 			}
+			m.payloadSent(n)
 		}
 		if err != nil {
 			if err != io.EOF {

@@ -10,7 +10,9 @@
     </div>
 </article>
 
-{{/* The traffic card and the recent downloads card go here. */}}
+<div id="traffic-widget" hx-get="/api/traffic-widget" hx-trigger="load, every 2s [!document.hidden]"></div>
+
+{{/* The recent downloads card goes first on this page. */}}
 
 <article>
     <header>
