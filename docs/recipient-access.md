@@ -4,13 +4,13 @@
 
 In the agent dashboard, open **Settings** and turn on **Global access password** under **Share access**. Enter at least 8 characters and choose **Set password**. Links do not ask for the password until you set it. A unique passphrase of several words is safer, for the reason given under [How password verification works](#how-password-verification-works). Send the password separately from the link. Use a trusted connection to the agent dashboard and restrict who can change its settings.
 
-New connections to existing and future links require the password, including Immich quick shares. Recipients see it as the **ShareBridge password**. It is separate from a password set on an individual share, for example in Immich. If a share has its own password, recipients need both. Rotating the password affects the next connection. It does not end open transfers. Standalone CLI shares read the setting at startup.
+New connections to existing and future links require the password, including Immich quick shares. Recipients see it as the **ShareBridge password**. It is separate from a password set on an individual share, for example in Immich. If a share has its own password, recipients need both. Rotating the password affects the next connection. It does not end open transfers.
 
 Choose **Change password** to replace it. Turn off the switch and confirm to remove it from all links. Passwords on individual shares still apply. The agent dashboard password is separate.
 
 ## Require a verified account
 
-In the agent dashboard, open **Settings** and turn on **Verified accounts** under **Share access**. The switch saves immediately. Recipients then sign in with Google, GitHub, or a ShareBridge account with a verified email before any share opens. The setting applies to new connections on existing and future links and does not end open transfers. It can be combined with the global access password. Turning it off asks for confirmation. Standalone CLI shares read the setting at startup.
+In the agent dashboard, open **Settings** and turn on **Verified accounts** under **Share access**. The switch saves immediately. Recipients then sign in with Google, GitHub, or a ShareBridge account with a verified email before any share opens. The setting applies to new connections on existing and future links and does not end open transfers. It can be combined with the global access password. Turning it off asks for confirmation.
 
 The signaling server checks the account and tells the agent whether it passed and the recipient's verified email address. The agent refuses connections without that confirmation. The email is as trustworthy as the signaling server: a compromised server could let someone in or name the wrong person. Use the global access password when a share must stay closed even if that server is compromised.
 
