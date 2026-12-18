@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"log"
+	"maps"
+	"time"
 
 	"sharebridge/agent/internal/shareauth"
 	"sharebridge/agent/internal/signaling"
@@ -25,6 +27,7 @@ func (d *Daemon) authorize(msg signaling.Message) {
 		return
 	}
 
+	session.allowRelay(msg.ConnID)
 	d.rememberRecipient(msg.Code, msg.ConnID, msg.AccountEmail)
 	d.sendSignal(map[string]any{"type": "auth_ok", "conn_id": msg.ConnID, "code": msg.Code})
 	if session.Snapshot().RelayOnly {
@@ -38,12 +41,34 @@ func (d *Daemon) authorize(msg signaling.Message) {
 func (d *Daemon) admits(session *Session, msg signaling.Message) bool {
 	cfg := d.GetConfig()
 	nonce, valid := d.takeChallenge(msg.ConnID, msg.Code)
-	return valid &&
-		(!cfg.RequireAccount || msg.AccountVerified) &&
-		shareauth.Verify(cfg.SharePassword, nonce, msg.AgentProof) &&
-		session.acceptsPassword(nonce, msg) &&
-		// Asking Immich takes time, and the owner may have changed the password meanwhile.
-		d.GetConfig().SharePassword == cfg.SharePassword
+	if !valid || (cfg.RequireAccount && !msg.AccountVerified) ||
+		!shareauth.Verify(cfg.SharePassword, nonce, msg.AgentProof) ||
+		!session.acceptsPassword(nonce, msg) {
+		return false
+	}
+	// The owner may change access settings while Immich checks the password.
+	current := d.GetConfig()
+	return current.RequireAccount == cfg.RequireAccount && current.SharePassword == cfg.SharePassword
+}
+
+// Direct and its relay fallback share one auth_ok.
+func (s *Session) allowRelay(connID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.relayAdmissions == nil {
+		s.relayAdmissions = make(map[string]time.Time)
+	}
+	now := time.Now()
+	maps.DeleteFunc(s.relayAdmissions, func(_ string, expiry time.Time) bool { return !now.Before(expiry) })
+	s.relayAdmissions[connID] = now.Add(time.Minute)
+}
+
+func (s *Session) takeRelayAdmission(connID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	expiry := s.relayAdmissions[connID]
+	delete(s.relayAdmissions, connID)
+	return time.Now().Before(expiry)
 }
 
 func (s *Session) acceptsPassword(nonce string, msg signaling.Message) bool {

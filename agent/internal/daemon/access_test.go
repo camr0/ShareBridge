@@ -56,3 +56,46 @@ func TestEveryShareTypeOffersDirectOnlyAfterAccess(t *testing.T) {
 		})
 	}
 }
+
+func TestRelayRequiresFreshAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		expiry         time.Time
+		attempts, want int
+	}{
+		{"missing", time.Time{}, 1, 0},
+		{"expired", time.Now().Add(-time.Minute), 1, 0},
+		{"replayed", time.Now().Add(time.Minute), 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, _ := newTestDaemon(t)
+			session := &Session{Code: "share"}
+			d.sessions[session.Code] = session
+			if !tc.expiry.IsZero() {
+				session.relayAdmissions = map[string]time.Time{"guest": tc.expiry}
+			}
+			calls := 0
+			d.newRelayChannel = func(relayChannelConfig) (relayTransferChannel, error) {
+				calls++
+				return &mockRelayChannel{}, nil
+			}
+			for range tc.attempts {
+				d.handleRelayPrepare(signaling.Message{Code: session.Code, ConnID: "guest", SID: "sid"})
+			}
+			require.Equal(t, tc.want, calls)
+		})
+	}
+}
+
+func TestRequireAccountEnabledDuringImmichCheck(t *testing.T) {
+	d, _ := newTestDaemon(t)
+	auth := &fakeImmichAuth{ok: true, onValidate: func() {
+		cfg := *d.GetConfig()
+		cfg.RequireAccount = true
+		require.NoError(t, d.SaveConfig(&cfg))
+	}}
+	session := &Session{Code: "share", ShareType: "immich", IsPasswordProtected: true, immichClient: auth}
+	d.nonces["guest"] = nonceEntry{code: session.Code, nonce: "abc", expiresAt: time.Now().Add(time.Minute)}
+	require.False(t, d.admits(session, signaling.Message{Code: session.Code, ConnID: "guest", Password: "secret"}))
+	require.Equal(t, "secret", auth.gotPassword)
+}

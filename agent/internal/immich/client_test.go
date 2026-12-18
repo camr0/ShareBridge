@@ -727,3 +727,19 @@ func TestPollSharesReadsImmichExpiry(t *testing.T) {
 	require.Equal(t, "2026-12-15T07:17:27.149Z", links[0].ExpiresAt.Format(time.RFC3339Nano))
 	require.True(t, links[1].ExpiresAt.IsZero())
 }
+
+func TestValidatePasswordDuringTransfer(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer ts.Close()
+	client, err := New(Config{BaseURL: ts.URL, AllowedHost: mustHost(t, ts.URL), ShareKey: "sharekey"})
+	require.NoError(t, err)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		client.addSharedLinkParams(&url.URL{})
+	}()
+	ok, err := client.ValidatePassword(t.Context(), "secret")
+	<-done
+	require.NoError(t, err)
+	require.True(t, ok)
+}

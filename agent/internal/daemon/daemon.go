@@ -217,6 +217,8 @@ type Session struct {
 	CreatedAt           time.Time
 	IsPasswordProtected bool
 
+	relayAdmissions map[string]time.Time // connID -> expiry
+
 	immichClient  immichAuthenticator
 	webdavClient  *cloudwebdav.Client
 	peers         map[string]*peer.Peer           // peerID -> Peer
@@ -979,8 +981,8 @@ func (d *Daemon) handleRelayPrepare(msg signaling.Message) {
 	log.Printf("relay_prepare received for session %s sid=%s", msg.Code, msg.SID)
 
 	session := d.GetSession(msg.Code)
-	if session == nil {
-		log.Printf("relay_prepare for unknown session %s", msg.Code)
+	if session == nil || !session.takeRelayAdmission(msg.ConnID) {
+		log.Printf("relay_prepare denied for session %s conn %s", msg.Code, msg.ConnID)
 		return
 	}
 

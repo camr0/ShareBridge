@@ -369,12 +369,16 @@ func newTestDaemon(t *testing.T) (*Daemon, *mockSignalingClient) {
 }
 
 type fakeImmichAuth struct {
+	onValidate  func()
 	gotPassword string
 	ok          bool
 	err         error
 }
 
 func (f *fakeImmichAuth) ValidatePassword(ctx context.Context, password string) (bool, error) {
+	if f.onValidate != nil {
+		f.onValidate()
+	}
 	f.gotPassword = password
 	return f.ok, f.err
 }
@@ -1756,6 +1760,11 @@ func TestLoadSessionsFromStoreWiresPersistedImmichSession(t *testing.T) {
 	require.True(t, sig.registeredCode("IMMICHPERSIST1"))
 }
 
+func admittedRelay(session *Session) signaling.Message {
+	session.allowRelay("guest")
+	return signaling.Message{Type: "relay_prepare", SID: "sid-123", Code: session.Code, ConnID: "guest", RelayJWT: "relay.jwt.token"}
+}
+
 // TestHandleRelayPrepare_StartsRelayTransferChannel tests that relay_prepare
 // starts a relay channel and adds it to the session.
 func TestHandleRelayPrepare_StartsRelayTransferChannel(t *testing.T) {
@@ -1777,6 +1786,7 @@ func TestHandleRelayPrepare_StartsRelayTransferChannel(t *testing.T) {
 	}
 	d.sessions["SHARE123"] = session
 
+	t.Cleanup(func() { d.closeSessionResources(session) })
 	started := make(chan struct{}, 1)
 	d.newRelayChannel = func(cfg relayChannelConfig) (relayTransferChannel, error) {
 		return &mockRelayChannel{
@@ -1787,7 +1797,11 @@ func TestHandleRelayPrepare_StartsRelayTransferChannel(t *testing.T) {
 		}, nil
 	}
 
+	d.nonces["guest"] = nonceEntry{code: session.Code, nonce: "abc", expiresAt: time.Now().Add(time.Minute)}
+	d.authorize(signaling.Message{Type: "join", Code: session.Code, ConnID: "guest"})
+	require.True(t, sig.sentContains(`"type":"auth_ok"`))
 	d.handleSignalingMessage(signaling.Message{
+		ConnID:   "guest",
 		Type:     "relay_prepare",
 		SID:      "sid-123",
 		Code:     "SHARE123",
@@ -1826,9 +1840,7 @@ func TestHandleRelayPrepare_RelayLaneManagerWaitsForTransportV2Handshake(t *test
 		return channel, nil
 	}
 
-	d.handleRelayPrepare(signaling.Message{
-		Type: "relay_prepare", SID: "sid-123", Code: session.Code, RelayJWT: "relay.jwt.token",
-	})
+	d.handleRelayPrepare(admittedRelay(session))
 
 	// The responder may claim the control lane, but application construction must
 	// not touch media or bulk until transport_hello version 2 succeeds.
@@ -1961,9 +1973,7 @@ func TestRelayPrepareAbandonsChannelWhenSessionRemovedDuringCreation(t *testing.
 	}
 	done := make(chan struct{})
 	go func() {
-		d.handleRelayPrepare(signaling.Message{
-			Type: "relay_prepare", SID: "sid-123", Code: session.Code, RelayJWT: "relay.jwt.token",
-		})
+		d.handleRelayPrepare(admittedRelay(session))
 		close(done)
 	}()
 	<-creationStarted
@@ -1997,9 +2007,7 @@ func TestNewTransportsAreRejectedAfterSessionResourcesBeginClosing(t *testing.T)
 			name: "relay",
 			run: func(d *Daemon, session *Session, channel *mockRelayChannel) {
 				d.newRelayChannel = func(relayChannelConfig) (relayTransferChannel, error) { return channel, nil }
-				d.handleRelayPrepare(signaling.Message{
-					Type: "relay_prepare", SID: "sid-123", Code: session.Code, RelayJWT: "relay.jwt.token",
-				})
+				d.handleRelayPrepare(admittedRelay(session))
 			},
 		},
 	} {
@@ -2038,9 +2046,7 @@ func TestRelayRequiredLaneCloseTearsSessionDownOnce(t *testing.T) {
 	d.sessions[session.Code] = session
 	channel := &mockRelayChannel{}
 	d.newRelayChannel = func(relayChannelConfig) (relayTransferChannel, error) { return channel, nil }
-	d.handleRelayPrepare(signaling.Message{
-		Type: "relay_prepare", SID: "sid-123", Code: session.Code, RelayJWT: "relay.jwt.token",
-	})
+	d.handleRelayPrepare(admittedRelay(session))
 
 	require.NotNil(t, channel.onClose)
 	channel.onClose()
@@ -2074,9 +2080,9 @@ func TestRelayStaleCloseDoesNotDeleteReplacementWithSameSID(t *testing.T) {
 		channels = channels[1:]
 		return channel, nil
 	}
-	message := signaling.Message{Type: "relay_prepare", SID: "sid-123", Code: session.Code, RelayJWT: "relay.jwt.token"}
-	d.handleRelayPrepare(message)
-	d.handleRelayPrepare(message)
+
+	d.handleRelayPrepare(admittedRelay(session))
+	d.handleRelayPrepare(admittedRelay(session))
 
 	oldChannel.onClose()
 
@@ -2110,14 +2116,14 @@ func TestRelayStaleFailedStartDoesNotDeleteReplacementWithSameSID(t *testing.T) 
 		channels = channels[1:]
 		return channel, nil
 	}
-	message := signaling.Message{Type: "relay_prepare", SID: "sid-123", Code: session.Code, RelayJWT: "relay.jwt.token"}
+
 	done := make(chan struct{})
 	go func() {
-		d.handleRelayPrepare(message)
+		d.handleRelayPrepare(admittedRelay(session))
 		close(done)
 	}()
 	<-startEntered
-	d.handleRelayPrepare(message)
+	d.handleRelayPrepare(admittedRelay(session))
 	close(releaseStart)
 	<-done
 
@@ -2158,9 +2164,7 @@ func TestRelayStaleHandshakeDoesNotActivateReplacementOrRemovedSession(t *testin
 			d.sessions[session.Code] = session
 			channel := &mockRelayChannel{}
 			d.newRelayChannel = func(relayChannelConfig) (relayTransferChannel, error) { return channel, nil }
-			d.handleRelayPrepare(signaling.Message{
-				Type: "relay_prepare", SID: "sid-123", Code: session.Code, RelayJWT: "relay.jwt.token",
-			})
+			d.handleRelayPrepare(admittedRelay(session))
 			test.stale(d, session, channel)
 
 			channel.endpoint(multilane.LaneControl).deliver(`{"type":"transport_hello","version":2}`)
@@ -2206,8 +2210,9 @@ func TestHandleRelayPrepare_RelayOnlySessionDoesNotCreateDirectPeer(t *testing.T
 		}, nil
 	}
 
-	// Send relay_prepare for relay-only session
+	session.allowRelay("guest")
 	d.handleSignalingMessage(signaling.Message{
+		ConnID:   "guest",
 		Type:     "relay_prepare",
 		SID:      "sid-relayonly",
 		Code:     "RELAYONLY123",
