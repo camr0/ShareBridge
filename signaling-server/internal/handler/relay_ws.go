@@ -16,8 +16,8 @@ import (
 
 var helloTimeout = 10 * time.Second
 
-// relayWebSocketReadLimit exceeds the 8 MiB encrypted relay frame cap plus overhead.
-const relayWebSocketReadLimit = 10 * 1024 * 1024
+// Each binary message carries one opaque Noise record and its five-byte header.
+const relayWebSocketReadLimit = 5 + 65535
 
 func SetHelloTimeout(d time.Duration) { helloTimeout = d }
 func HelloTimeout() time.Duration     { return helloTimeout }
