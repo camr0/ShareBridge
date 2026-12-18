@@ -1913,7 +1913,7 @@ func TestCreatePeerAbandonsNewPeerWhenSessionRemovedDuringCreation(t *testing.T)
 	}
 	done := make(chan struct{})
 	go func() {
-		d.createPeer("peer-123", session.Code)
+		d.createPeer("peer-123", session)
 		close(done)
 	}()
 	<-creationStarted
@@ -1929,6 +1929,19 @@ func TestCreatePeerAbandonsNewPeerWhenSessionRemovedDuringCreation(t *testing.T)
 	require.False(t, sig.sentContains(`"type":"offer"`))
 }
 
+func TestCreatePeerSkipsReplacedSession(t *testing.T) {
+	d, sig := newTestDaemon(t)
+	authorized := &Session{Code: "SHARE123", CreatedAt: time.Now()}
+	replacement := &Session{Code: "SHARE123", CreatedAt: time.Now(), IsPasswordProtected: true}
+	d.sessions[replacement.Code] = replacement
+
+	d.createPeer("peer-123", authorized)
+
+	require.Empty(t, authorized.peers)
+	require.Empty(t, replacement.peers)
+	require.False(t, sig.sentContains(`"type":"offer"`))
+}
+
 func TestCreatePeerDuplicateCloseCannotDeleteReplacement(t *testing.T) {
 	d, _ := newTestDaemon(t)
 	session := &Session{
@@ -1937,12 +1950,12 @@ func TestCreatePeerDuplicateCloseCannotDeleteReplacement(t *testing.T) {
 	}
 	d.sessions[session.Code] = session
 
-	d.createPeer("peer-123", session.Code)
+	d.createPeer("peer-123", session)
 	session.mu.Lock()
 	first := session.peers["peer-123"]
 	session.mu.Unlock()
 	require.NotNil(t, first)
-	d.createPeer("peer-123", session.Code)
+	d.createPeer("peer-123", session)
 	session.mu.Lock()
 	replacement := session.peers["peer-123"]
 	session.mu.Unlock()
@@ -2000,7 +2013,7 @@ func TestNewTransportsAreRejectedAfterSessionResourcesBeginClosing(t *testing.T)
 			name: "direct",
 			run: func(d *Daemon, session *Session, _ *mockRelayChannel) {
 				d.newPeer = peer.New
-				d.createPeer("peer-123", session.Code)
+				d.createPeer("peer-123", session)
 			},
 		},
 		{

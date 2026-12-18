@@ -875,12 +875,9 @@ func (d *Daemon) activateTransferSession(session *Session, peerID string, route 
 	tm.HandleOpen()
 }
 
-func (d *Daemon) createPeer(connID, sessionCode string) {
-	session := d.GetSession(sessionCode)
-	if session == nil {
-		log.Printf("join for unknown session %s", sessionCode)
-		return
-	}
+// createPeer takes the authorized session, so a share replaced meanwhile gets no offer.
+func (d *Daemon) createPeer(connID string, session *Session) {
+	sessionCode := session.Code
 	log.Printf("browser joined session %s (conn %s) - starting WebRTC handshake", sessionCode, connID)
 
 	iceServers := d.signaling.GetICEServers()

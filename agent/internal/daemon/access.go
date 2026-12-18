@@ -35,7 +35,7 @@ func (d *Daemon) authorize(msg signaling.Message) {
 		return
 	}
 	// The offer reveals this host's IP address, so it must come after the checks.
-	d.createPeer(msg.ConnID, msg.Code)
+	d.createPeer(msg.ConnID, session)
 }
 
 func (d *Daemon) admits(session *Session, msg signaling.Message) bool {
