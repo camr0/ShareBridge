@@ -74,9 +74,10 @@ async function openChannel() {
   const [{ payload: helloCiphertext }] = [...decoder.push(socket.sent[2])]
   const helloEnvelope = decodeLaneEnvelope(recv.decrypt(helloCiphertext))
   assert.deepEqual(JSON.parse(new TextDecoder().decode(helloEnvelope.payload)), { type: 'transport_hello', version: 2 })
-  socket.pushMessage(writeFrame(FRAME_TEXT, send.encrypt(encodeLaneEnvelope(LANE_CONTROL, READY))))
+  const readyFrame = writeFrame(FRAME_TEXT, send.encrypt(encodeLaneEnvelope(LANE_CONTROL, READY)))
+  socket.pushMessage(readyFrame)
   await started
-  return { socket, channel, decoder, rSend: send, rRecv: recv }
+  return { socket, channel, decoder, readyFrame, rSend: send, rRecv: recv }
 }
 
 // Groups encrypted records back into logical messages.
@@ -283,10 +284,8 @@ test('SecureRelayChannel encrypts lane ids and dispatches decrypted media', asyn
   const validAfterInvalid = rSend.encrypt(encodeLaneEnvelope(LANE_MEDIA, new Uint8Array([99])))
   const invalidFrame = writeFrame(FRAME_BINARY, invalid)
   const validFrame = writeFrame(FRAME_BINARY, validAfterInvalid)
-  const combined = new Uint8Array(invalidFrame.length + validFrame.length)
-  combined.set(invalidFrame)
-  combined.set(validFrame, invalidFrame.length)
-  socket.pushMessage(combined)
+  socket.pushMessage(invalidFrame)
+  socket.pushMessage(validFrame)
   await closed
   const later = rSend.encrypt(encodeLaneEnvelope(LANE_MEDIA, new Uint8Array([100])))
   socket.pushMessage(writeFrame(FRAME_BINARY, later))
@@ -323,7 +322,14 @@ test('large messages are split into Noise records that fit 65535 bytes and reass
 })
 
 test('FragmentAssembler rejects fragments that change lane or kind and oversized messages', () => {
-  const start = (assembler) => assembler.add(FRAME_BINARY, new Uint8Array([LANE_BULK | 0x80, 1]))
+  const record = new Uint8Array(MAX_RECORD_PAYLOAD_BYTES + 1)
+  record[0] = LANE_BULK | 0x80
+  const start = (assembler) => assembler.add(FRAME_BINARY, record)
+  assert.throws(() => new FragmentAssembler().add(FRAME_BINARY, record.subarray(0, 2)), /non-final/)
+  assert.throws(() => {
+    const assembler = new FragmentAssembler()
+    for (let i = 0; i < 129; i++) start(assembler)
+  }, /too many/)
   assert.throws(() => { const assembler = new FragmentAssembler(); start(assembler); assembler.add(FRAME_BINARY, new Uint8Array([LANE_MEDIA, 1])) }, /changed/)
   assert.throws(() => { const assembler = new FragmentAssembler(); start(assembler); assembler.add(FRAME_TEXT, new Uint8Array([LANE_BULK, 1])) }, /changed/)
   assert.throws(() => {
@@ -334,32 +340,80 @@ test('FragmentAssembler rejects fragments that change lane or kind and oversized
   }, /exceeds/)
 })
 
-test('queued and later websocket events cannot decrypt or deliver after terminal close', async () => {
-  const socket = createMockRelaySocket()
-  const channel = new SecureRelayChannel({
-    relayURL: 'ws://relay.test', relayToken: 'token', expectedStaticPub: new Uint8Array(32), websocketFactory: () => socket,
+for (const [size, sent] of [[47, 1], [47, 2], [49, 2]]) {
+  test(`rejects ${size}-byte handshake after ${sent} socket writes`, { timeout: 2000 }, async () => {
+    const socket = createMockRelaySocket()
+    socket.readyState = 1
+    const channel = new SecureRelayChannel({
+      relayURL: 'ws://relay.test', relayToken: 'token', expectedStaticPub: new TestNKResponder().publicKey, websocketFactory: () => socket,
+    })
+    const started = channel.start()
+    await socket.waitForSentCount(sent)
+    socket.pushMessage(writeFrame(FRAME_HANDSHAKE, new Uint8Array(size)))
+    await assert.rejects(started, /48-byte Noise handshake/)
+    assert.equal(socket.sent.length, sent)
+    assert.equal(channel.readyState, 'closed')
   })
-  channel._socket = socket
-  socket.addEventListener('message', channel._handleMessage)
-  let decryptCalls = 0
-  channel._recvCipher = {
-    async decrypt(ciphertext) {
-      decryptCalls++
-      return ciphertext[0] === 0
-        ? new Uint8Array([0x03, 1])
-        : encodeLaneEnvelope(LANE_MEDIA, new Uint8Array([ciphertext[0]]))
-    },
+}
+
+for (const attack of ['modified', 'replayed', 'reordered']) {
+  test(`rejects ${attack} transport ciphertext before delivery`, async () => {
+    const { socket, channel, rSend, readyFrame } = await openChannel()
+    const frame = () => writeFrame(FRAME_TEXT, rSend.encrypt(encodeLaneEnvelope(LANE_CONTROL, READY)))
+    const first = frame()
+    if (attack === 'modified') first[5] ^= 1
+    const invalid = { modified: first, replayed: readyFrame, reordered: frame() }[attack]
+    let failure
+    channel.onclose = (error) => { failure = error }
+    let deliveries = 0
+    channel.control.onmessage = () => { deliveries++ }
+    socket.pushMessage(invalid)
+    socket.pushMessage(first)
+    await channel._receiveChain
+    assert.match(failure.message, /AEAD authentication failed/)
+    assert.equal(channel.readyState, 'closed')
+    assert.equal(deliveries, 0)
+  })
+}
+
+for (const size of [16, 17, 65535, 65536]) {
+  test(`checks ${size}-byte transport record before decryption`, async () => {
+    const { socket, channel, rSend } = await openChannel()
+    const ciphertext = size === 16 ? new Uint8Array(size) : rSend.encrypt(new Uint8Array(size - 16))
+    let calls = 0
+    const recv = channel._recvCipher
+    channel._recvCipher = { decrypt(bytes) { calls++; return recv.decrypt(bytes) } }
+    socket.pushMessage(writeFrame(FRAME_BINARY, ciphertext))
+    await channel._receiveChain
+    const valid = size === 17 || size === 65535
+    assert.equal(calls, Number(valid))
+    assert.equal(channel.readyState, valid ? 'open' : 'closed')
+  })
+}
+
+for (const shape of ['split', 'combined', 'text', 'reserved bits']) {
+  test(`rejects invalid WebSocket input with ${shape}`, async () => {
+    const { socket, channel, rSend } = await openChannel()
+    const frame = writeFrame(FRAME_BINARY, rSend.encrypt(Uint8Array.of(shape === 'reserved bits' ? 0x40 : 0)))
+    let deliveries = 0
+    channel.control.onmessage = () => { deliveries++ }
+    if (shape === 'text') channel._handleMessage({ data: 'text' })
+    else if (shape === 'split') socket.pushMessage(frame.slice(0, -1))
+    else if (shape === 'combined') socket.pushMessage(new Uint8Array([...frame, ...frame]))
+    else socket.pushMessage(frame)
+    await channel._receiveChain
+    assert.equal(channel.readyState, 'closed')
+    assert.equal(deliveries, 0)
+  })
+}
+
+test('closes on the first of 10,000 empty continuations without retaining fragments', async () => {
+  const { socket, channel, rSend } = await openChannel()
+  const assembler = channel._assembler
+  for (let i = 0; i < 10_000; i++) {
+    socket.pushMessage(writeFrame(FRAME_BINARY, rSend.encrypt(Uint8Array.of(0x80))))
+    await channel._receiveChain
+    if (i === 0) assert.equal(channel.readyState, 'closed')
   }
-  let deliveries = 0
-  channel.media.onmessage = () => { deliveries++ }
-  const closed = new Promise((resolve) => { channel.onclose = resolve })
-
-  socket.pushMessage(writeFrame(FRAME_BINARY, new Uint8Array([0])))
-  socket.pushMessage(writeFrame(FRAME_BINARY, new Uint8Array([1])))
-  await closed
-  socket.pushMessage(writeFrame(FRAME_BINARY, new Uint8Array([2])))
-  await new Promise((resolve) => setTimeout(resolve, 0))
-
-  assert.equal(decryptCalls, 1)
-  assert.equal(deliveries, 0)
+  assert.equal(assembler._parts.length, 0)
 })

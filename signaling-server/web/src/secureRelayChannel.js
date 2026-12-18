@@ -1,5 +1,5 @@
 import { NoiseNKInitiator, x25519Supported } from './noiseNk.js'
-import { FRAME_HANDSHAKE, FRAME_TEXT, FRAME_BINARY, MAX_FRAME_PAYLOAD, FrameDecoder, writeFrame } from './frame.js'
+import { FRAME_HANDSHAKE, FRAME_TEXT, FRAME_BINARY, MAX_FRAME_PAYLOAD, writeFrame } from './frame.js'
 import { createChannelSet } from './channelSet.js'
 import { LaneScheduler } from './laneScheduler.js'
 import {
@@ -22,6 +22,7 @@ const NOISE_AEAD_OVERHEAD_BYTES = 16
 export const MAX_RELAY_PAYLOAD_BYTES = MAX_FRAME_PAYLOAD - 1 - NOISE_AEAD_OVERHEAD_BYTES
 // A Noise message is at most 65535 bytes including the tag; one byte is the lane header.
 export const MAX_RECORD_PAYLOAD_BYTES = 65535 - NOISE_AEAD_OVERHEAD_BYTES - 1
+const MAX_FRAGMENTS = Math.ceil(MAX_RELAY_PAYLOAD_BYTES / MAX_RECORD_PAYLOAD_BYTES)
 const MORE_FRAGMENTS = 0x80
 
 function debugLog(...args) {
@@ -35,7 +36,6 @@ export class SecureRelayChannel {
     this._expectedStaticPub = expectedStaticPub
     this._websocketFactory = websocketFactory
     this._socket = null
-    this._decoder = new FrameDecoder()
     this._noise = null
     this._assembler = new FragmentAssembler()
     this._sendCipher = null
@@ -75,94 +75,40 @@ export class SecureRelayChannel {
       throw new Error('Relay needs a browser with X25519 support in WebCrypto; update your browser to use Relay')
     }
     this._noise = await NoiseNKInitiator.create({ remoteStaticPub: this._expectedStaticPub })
+    if (this._closed) throw new Error('relay closed during handshake')
+    this._socket = this._websocketFactory(this._relayURL)
     this._channelSet = createChannelSet()
     this._channelSet.onclose = (error) => this._closeAll(error?.message ?? 'channel set closed')
     this._channelSet.attach('control', this.control)
     this._channelSet.attach('media', this.media)
     this._channelSet.attach('bulk', this.bulk)
     this.ready = this._channelSet.ready
-    // start() reports handshake failures; keep the shared ready promise from
-    // becoming a second unhandled rejection when Noise fails first.
-    this.ready.catch(() => {})
-    debugLog('Noise NK initiator created')
-    this._socket = this._websocketFactory(this._relayURL)
     this._socket.binaryType = 'arraybuffer'
     debugLog('WebSocket created, url:', this._relayURL, 'readyState:', this._socket.readyState)
-    this._socket.addEventListener('error', (event) => {
-      debugLog('relay transport socket error', {
-        readyState: this.readyState,
-        socketReadyState: this._socket?.readyState,
-        eventType: event.type,
-      })
+    this._socket.addEventListener('error', () => {
+      this._closeAll('relay websocket error')
     })
     this._socket.addEventListener('close', (event) => {
-      debugLog('relay transport socket close', {
-        code: event?.code,
-        reason: event?.reason,
-        wasClean: event?.wasClean,
-        readyState: this.readyState,
-        socketReadyState: this._socket?.readyState,
-      })
       this._closeAll(event?.reason || 'relay websocket closed')
     })
+    this._socket.addEventListener('message', this._handleMessage)
+    const handleOpen = async () => {
+      if (this._closed) return
+      try {
+        this._socket.send(new TextEncoder().encode(JSON.stringify({ token: this._relayToken })))
+        const msg1 = await this._noise.writeMessage1()
+        if (this._closed) return
+        this._sentMessage1 = true
+        this._socket.send(writeFrame(FRAME_HANDSHAKE, msg1))
+      } catch (error) {
+        this._closeAll(error)
+      }
+    }
+    if (this._socket.readyState === 1) handleOpen()
+    else this._socket.addEventListener('open', handleOpen, { once: true })
 
-    await new Promise((resolve, reject) => {
-      const handleOpen = async () => {
-        debugLog('WebSocket open event fired')
-        this._socket.removeEventListener('close', handleClose)
-        try {
-          this._socket.send(new TextEncoder().encode(JSON.stringify({ token: this._relayToken })))
-          debugLog('Hello token sent')
-          this._socket.addEventListener('message', this._handleMessage)
-          const msg1 = await this._noise.writeMessage1()
-          debugLog('Noise msg1 created, sending...')
-          this._socket.send(writeFrame(FRAME_HANDSHAKE, msg1))
-          debugLog('msg1 sent, waiting for msg2...')
-          resolve()
-        } catch (err) {
-          console.error('[secure-relay] Error in handleOpen:', err)
-          reject(err)
-        }
-      }
-      const handleClose = () => {
-        debugLog('WebSocket closed in first phase, readyState:', this.readyState)
-        this.readyState = 'closed'
-        reject(new Error('websocket closed during handshake'))
-      }
-      this._socket.addEventListener('open', handleOpen, { once: true })
-      this._socket.addEventListener('error', (e) => {
-        console.error('[secure-relay] WebSocket error in first phase:', e)
-        reject(e)
-      }, { once: true })
-      this._socket.addEventListener('close', handleClose, { once: true })
-      if (this._socket.readyState === 1) {
-        debugLog('WebSocket already open, calling handleOpen immediately')
-        handleOpen()
-      }
-    })
-
-    await new Promise((resolve, reject) => {
-      this._handshakeResolve = resolve
-      this._handshakeReject = reject
-      debugLog('Waiting for handshake completion (msg2)...')
-      // If socket closes during handshake, reject the handshake promise
-      const handleClose = () => {
-        // Only reject if handshake hasn't completed and we haven't already rejected
-        if (this.readyState !== 'open' && !this._handshakeError) {
-          debugLog('WebSocket closed during handshake phase 2')
-          this.readyState = 'closed'
-          reject(new Error('websocket closed during handshake'))
-        }
-      }
-      this._socket.addEventListener('close', handleClose, { once: true })
-      // Remove this handler once handshake succeeds
-      this._handshakeCleanup = () => {
-        this._socket.removeEventListener('close', handleClose)
-      }
-    })
-    debugLog('Handshake promise resolved, calling cleanup')
-    this._handshakeCleanup?.()
     await this.ready
+    if (this._closed) throw new Error('relay closed during handshake')
     this.readyState = 'open'
     this.onopen?.()
     debugLog('SecureRelayChannel.start() completed')
@@ -178,60 +124,44 @@ export class SecureRelayChannel {
       .catch((error) => {
         if (this._closed) return
         console.error('[secure-relay] receive sequence error:', error)
-        this._closeAll('relay receive sequence error')
+        this._closeAll(error)
       })
   }
 
   _processMessage = async (event) => {
     if (this._closed) return
-    debugLog('WebSocket message received, data length:', event.data?.byteLength || event.data?.length || 'unknown')
-    const chunk = new Uint8Array(event.data)
-    debugLog('Processing chunk, length:', chunk.length)
-    for (const frame of this._decoder.push(chunk)) {
-      if (this._closed) return
-      debugLog('Frame decoded, kind:', frame.kind, 'payload length:', frame.payload?.length)
-      if (frame.kind === FRAME_HANDSHAKE) {
-        debugLog('Handling handshake frame')
-        try {
-          await this._handleHandshakeFrame(frame.payload)
-        } catch (err) {
-          this._handshakeError = err
-          console.error('[secure-relay] Handshake frame error:', err)
-          this.close('handshake frame error')
-          this._handshakeReject?.(err)
-          return
-        }
-        continue
-      }
-
-      try {
-        if (frame.kind !== FRAME_TEXT && frame.kind !== FRAME_BINARY) {
-          throw new Error(`unknown frame kind: 0x${frame.kind.toString(16)}`)
-        }
-        const record = await this._recvCipher.decrypt(frame.payload)
-        if (this._closed) return
-        const message = this._assembler.add(frame.kind, record)
-        if (!message) continue
-        const { lane, payload } = message
-        const endpoint = this._endpoints.get(lane)
-        if (!endpoint) throw new Error(`unknown relay lane: ${lane}`)
-        if (frame.kind === FRAME_TEXT) {
-          debugLog('relay text frame decrypted', { byteLength: payload.length })
-          endpoint._deliver(new TextDecoder().decode(payload))
-        } else {
-          debugLog('relay binary frame decrypted', { byteLength: payload.length })
-          const arrayBuffer = new ArrayBuffer(payload.length)
-          new Uint8Array(arrayBuffer).set(payload)
-          endpoint._deliver(arrayBuffer)
-        }
-        if (lane === LANE_CONTROL && this.readyState === 'open') {
-          this.onmessage?.({ data: frame.kind === FRAME_TEXT ? new TextDecoder().decode(payload) : payload.buffer })
-        }
-      } catch (err) {
-        console.error('[secure-relay] decrypt/forward error:', err.message, err.stack)
-        this.close('decrypt/forward error')
-        return
-      }
+    const { data } = event
+    if (!(data instanceof ArrayBuffer) || data.byteLength < 5) throw new Error('expected binary relay frame')
+    const view = new DataView(data)
+    const kind = view.getUint8(0)
+    const length = view.getUint32(1)
+    if (length !== data.byteLength - 5) throw new Error('expected one complete relay frame')
+    const ciphertext = new Uint8Array(data, 5)
+    if (!this._recvCipher) {
+      if (kind !== FRAME_HANDSHAKE || length !== 48) throw new Error('expected 48-byte Noise handshake')
+      if (!this._sentMessage1) throw new Error('unexpected early handshake reply')
+      return this._handleHandshakeFrame(ciphertext)
+    }
+    if (kind !== FRAME_TEXT && kind !== FRAME_BINARY) throw new Error('invalid relay transport kind')
+    if (length < 1 + NOISE_AEAD_OVERHEAD_BYTES || length > 65535) throw new Error('invalid Noise record length')
+    const record = await this._recvCipher.decrypt(ciphertext)
+    if (this._closed) return
+    const message = this._assembler.add(kind, record)
+    if (!message) return
+    const { lane, payload } = message
+    const endpoint = this._endpoints.get(lane)
+    if (!endpoint) throw new Error(`unknown relay lane: ${lane}`)
+    if (kind === FRAME_TEXT) {
+      debugLog('relay text frame decrypted', { byteLength: payload.length })
+      endpoint._deliver(new TextDecoder().decode(payload))
+    } else {
+      debugLog('relay binary frame decrypted', { byteLength: payload.length })
+      const arrayBuffer = new ArrayBuffer(payload.length)
+      new Uint8Array(arrayBuffer).set(payload)
+      endpoint._deliver(arrayBuffer)
+    }
+    if (lane === LANE_CONTROL && this.readyState === 'open') {
+      this.onmessage?.({ data: kind === FRAME_TEXT ? new TextDecoder().decode(payload) : payload.buffer })
     }
   }
 
@@ -239,10 +169,10 @@ export class SecureRelayChannel {
     debugLog('Processing msg2 from responder')
     // NK pins the agent key in the handshake: a wrong key fails to decrypt msg2.
     const { send, recv } = await this._noise.readMessage2(msg2)
+    if (this._closed) return
     ;[this._sendCipher, this._recvCipher] = [send, recv]
     for (const endpoint of this._endpoints.values()) endpoint._open()
     debugLog('Noise handshake complete; waiting for transport version acknowledgement')
-    this._handshakeResolve?.()
   }
 
   // Compatibility shim while application callers migrate to the control endpoint.
@@ -286,8 +216,8 @@ export class SecureRelayChannel {
     if (this._closed) return
     this._closed = true
     this.readyState = 'closed'
+    this._channelSet?.fail(reason)
     this._socket?.removeEventListener?.('message', this._handleMessage)
-    this._decoder = new FrameDecoder()
     this._assembler = new FragmentAssembler()
     this._receiveChain = Promise.resolve()
     void this._scheduler.close()
@@ -392,6 +322,9 @@ export class FragmentAssembler {
     if (record.length === 0) throw new RangeError('empty lane envelope')
     const lane = record[0] & ~MORE_FRAGMENTS
     const more = (record[0] & MORE_FRAGMENTS) !== 0
+    if (lane !== LANE_CONTROL && lane !== LANE_MEDIA && lane !== LANE_BULK) throw new RangeError('invalid relay lane')
+    if (more && record.length - 1 !== MAX_RECORD_PAYLOAD_BYTES) throw new RangeError('non-final fragment must fill a Noise record')
+    if (more && this._parts.length + 1 >= MAX_FRAGMENTS) throw new RangeError('too many relay fragments')
     if (this._first && (this._first.lane !== lane || this._first.kind !== kind)) {
       throw new RangeError('fragment lane or kind changed mid-message')
     }
