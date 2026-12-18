@@ -588,7 +588,7 @@ func TestSecureRelayChannel_HandshakeFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected handshake failure")
 	}
-	if !strings.Contains(err.Error(), "message is too short") {
+	if !strings.Contains(err.Error(), "48-byte Noise handshake") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	_ = channel.Close()

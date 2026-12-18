@@ -183,7 +183,9 @@ func TestSecureRelayOutboundRecordsFitNoiseLimit(t *testing.T) {
 
 func TestSecureRelayReassemblesInboundFragments(t *testing.T) {
 	want := bytes.Repeat([]byte("abc"), 50_000)
+	ready := make(chan struct{})
 	channel := relayPeer(t, func(ctx context.Context, conn *websocket.Conn, send, _ *noise.CipherState) {
+		<-ready
 		for rest := want; len(rest) > 0; {
 			size := min(len(rest), MaxRecordPayloadBytes)
 			header := byte(multilane.LaneBulk)
@@ -194,10 +196,11 @@ func TestSecureRelayReassemblesInboundFragments(t *testing.T) {
 			_ = conn.Write(ctx, websocket.MessageBinary, mustFrame(FrameBinary, ct))
 			rest = rest[size:]
 		}
-		<-ctx.Done()
+		_, _, _ = conn.Read(ctx)
 	})
 	got := make(chan []byte, 1)
 	channel.Endpoint(multilane.LaneBulk).SetOnMessage(func(data []byte) { got <- data })
+	close(ready)
 	select {
 	case data := <-got:
 		if !bytes.Equal(data, want) {
@@ -209,7 +212,11 @@ func TestSecureRelayReassemblesInboundFragments(t *testing.T) {
 }
 
 func TestFragmentAssemblerRejectsBadSequences(t *testing.T) {
-	more := func(lane multilane.Lane) []byte { return []byte{byte(lane) | moreFragments, 1} }
+	more := func(lane multilane.Lane) []byte {
+		record := make([]byte, MaxRecordPayloadBytes+1)
+		record[0] = byte(lane) | moreFragments
+		return record
+	}
 	for name, run := range map[string]func(a *fragmentAssembler) error{
 		"lane changes": func(a *fragmentAssembler) error {
 			_, _, _, _ = a.add(FrameBinary, more(multilane.LaneBulk))
@@ -221,10 +228,19 @@ func TestFragmentAssemblerRejectsBadSequences(t *testing.T) {
 			_, _, _, err := a.add(FrameText, []byte{byte(multilane.LaneBulk), 1})
 			return err
 		},
+		"short continuation": func(a *fragmentAssembler) error {
+			_, _, _, err := a.add(FrameBinary, []byte{moreFragments, 1})
+			return err
+		},
+		"too many fragments": func(a *fragmentAssembler) error {
+			a.count, a.lane, a.kind = maxFragments-1, multilane.LaneBulk, FrameBinary
+			_, _, _, err := a.add(FrameBinary, more(multilane.LaneBulk))
+			return err
+		},
 		"unknown lane": func(a *fragmentAssembler) error { _, _, _, err := a.add(FrameBinary, []byte{0x07}); return err },
 		"too large": func(a *fragmentAssembler) error {
 			a.partial = make([]byte, MaxRelayPayloadBytes)
-			a.active, a.lane, a.kind = true, multilane.LaneBulk, FrameBinary
+			a.count, a.lane, a.kind = 1, multilane.LaneBulk, FrameBinary
 			_, _, _, err := a.add(FrameBinary, []byte{byte(multilane.LaneBulk), 1})
 			return err
 		},
@@ -236,3 +252,48 @@ func TestFragmentAssemblerRejectsBadSequences(t *testing.T) {
 }
 
 var _ = ecdh.X25519
+
+func TestNoiseFrameBounds(t *testing.T) {
+	for _, tc := range []struct {
+		kind  byte
+		size  int
+		valid bool
+	}{
+		{FrameHandshake, 47, false}, {FrameHandshake, 48, true}, {FrameHandshake, 49, false},
+		{FrameBinary, 16, false}, {FrameBinary, 17, true}, {FrameBinary, 65535, true}, {FrameBinary, 65536, false},
+	} {
+		raw := mustFrame(tc.kind, make([]byte, tc.size))
+		for _, typ := range []websocket.MessageType{websocket.MessageBinary, websocket.MessageText} {
+			_, err := decodeNoiseFrame(typ, raw, tc.kind == FrameHandshake)
+			if (err == nil) != (tc.valid && typ == websocket.MessageBinary) {
+				t.Errorf("type %v kind %d size %d: %v", typ, tc.kind, tc.size, err)
+			}
+		}
+	}
+}
+
+func TestEmptyContinuationsCloseChannel(t *testing.T) {
+	closed := make(chan struct{})
+	channel := relayPeer(t, func(ctx context.Context, conn *websocket.Conn, send, _ *noise.CipherState) {
+		for range 10_000 {
+			ct, err := send.Encrypt(nil, nil, []byte{moreFragments})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if conn.Write(ctx, websocket.MessageBinary, mustFrame(FrameBinary, ct)) != nil {
+				break
+			}
+		}
+		_, _, _ = conn.Read(ctx)
+	})
+	channel.AddOnClose(func() { close(closed) })
+	select {
+	case <-closed:
+		if channel.assembler.count != 0 || channel.assembler.partial != nil {
+			t.Fatal("retained empty continuation")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("channel stayed open")
+	}
+}

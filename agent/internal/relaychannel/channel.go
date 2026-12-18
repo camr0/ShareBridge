@@ -37,18 +37,19 @@ type SecureRelayChannel struct {
 	closeListeners []func()
 }
 
-// relayWebSocketReadLimit matches the relay transport frame cap with room for
-// framing and Noise overhead.
-const relayWebSocketReadLimit = 10 * 1024 * 1024
-
 const (
+	maxNoiseRecordBytes     = 65535
+	relayWebSocketReadLimit = 5 + maxNoiseRecordBytes
+	// NK carries only an ephemeral key and the empty payload's tag.
+	handshakeBytes         = 32 + noiseAEADOverheadBytes
+	maxFragments           = (MaxRelayPayloadBytes + MaxRecordPayloadBytes - 1) / MaxRecordPayloadBytes
 	noiseAEADOverheadBytes = 16
 	// MaxRelayPayloadBytes caps one logical message; larger ones than a Noise
 	// record are sent as several fragments.
 	MaxRelayPayloadBytes = MaxFramePayload - 1 - noiseAEADOverheadBytes
 	// MaxRecordPayloadBytes is what fits in one Noise message (65535 bytes
 	// including the tag) after the one-byte lane header.
-	MaxRecordPayloadBytes = 65535 - noiseAEADOverheadBytes - 1
+	MaxRecordPayloadBytes = maxNoiseRecordBytes - noiseAEADOverheadBytes - 1
 	// moreFragments in the lane header marks a non-final fragment.
 	moreFragments = byte(0x80)
 )
@@ -149,15 +150,15 @@ func (c *SecureRelayChannel) runHandshake(ctx context.Context) error {
 		return fmt.Errorf("new responder: %w", err)
 	}
 
-	_, msg1Frame, err := c.conn.Read(ctx)
+	typ, msg1Frame, err := c.conn.Read(ctx)
 	if err != nil {
 		return fmt.Errorf("read msg1: %w", err)
 	}
-	msg1, err := decodeFramePayload(msg1Frame, FrameHandshake)
+	msg1, err := decodeNoiseFrame(typ, msg1Frame, true)
 	if err != nil {
 		return err
 	}
-	if _, _, _, err := hs.ReadMessage(nil, msg1); err != nil {
+	if _, _, _, err := hs.ReadMessage(nil, msg1.Payload); err != nil {
 		return fmt.Errorf("read Noise msg1: %w", err)
 	}
 
@@ -184,25 +185,15 @@ func (c *SecureRelayChannel) readLoop(ctx context.Context) {
 	}()
 
 	for {
-		_, data, err := c.conn.Read(ctx)
+		typ, data, err := c.conn.Read(ctx)
 		if err != nil {
 			log.Printf("relaychannel: read loop ended: %v", err)
 			return
 		}
-		frame, rest, err := DecodeOneFrame(data)
+		frame, err := decodeNoiseFrame(typ, data, false)
 		if err != nil {
 			log.Printf("relaychannel: invalid relay frame bytes=%d: %v", len(data), err)
 			c.conn.Close(websocket.StatusPolicyViolation, "invalid relay frame")
-			return
-		}
-		if len(rest) != 0 {
-			log.Printf("relaychannel: trailing relay frame bytes=%d", len(rest))
-			c.conn.Close(websocket.StatusPolicyViolation, "multiple relay frames in websocket message")
-			return
-		}
-		if frame.Kind != FrameText && frame.Kind != FrameBinary {
-			log.Printf("relaychannel: unexpected relay frame kind=0x%02x", frame.Kind)
-			c.conn.Close(websocket.StatusPolicyViolation, "unexpected relay frame kind")
 			return
 		}
 		plain, err := c.recv.Decrypt(nil, nil, frame.Payload)
@@ -377,16 +368,23 @@ func classForLane(lane multilane.Lane) multilane.TrafficClass {
 	}
 }
 
-func decodeFramePayload(raw []byte, wantKind byte) ([]byte, error) {
+func decodeNoiseFrame(typ websocket.MessageType, raw []byte, handshake bool) (Frame, error) {
+	if typ != websocket.MessageBinary {
+		return Frame{}, fmt.Errorf("expected binary websocket message")
+	}
 	frame, rest, err := DecodeOneFrame(raw)
 	if err != nil {
-		return nil, err
+		return Frame{}, err
 	}
 	if len(rest) != 0 {
-		return nil, fmt.Errorf("unexpected trailing frame bytes")
+		return Frame{}, fmt.Errorf("unexpected trailing frame bytes")
 	}
-	if frame.Kind != wantKind {
-		return nil, fmt.Errorf("unexpected frame kind: got 0x%02x want 0x%02x", frame.Kind, wantKind)
+	if handshake {
+		if frame.Kind != FrameHandshake || len(frame.Payload) != handshakeBytes {
+			return Frame{}, fmt.Errorf("expected %d-byte Noise handshake", handshakeBytes)
+		}
+	} else if frame.Kind == FrameHandshake || len(frame.Payload) < 1+noiseAEADOverheadBytes || len(frame.Payload) > maxNoiseRecordBytes {
+		return Frame{}, fmt.Errorf("invalid Noise transport record")
 	}
-	return frame.Payload, nil
+	return frame, nil
 }

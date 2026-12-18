@@ -40,7 +40,7 @@ type fragmentAssembler struct {
 	lane    multilane.Lane
 	kind    byte
 	partial []byte
-	active  bool
+	count   int
 }
 
 // add takes one decrypted record and returns the message once its last fragment arrives.
@@ -52,16 +52,23 @@ func (a *fragmentAssembler) add(kind byte, plain []byte) (multilane.Lane, []byte
 	if !lane.Valid() {
 		return 0, nil, false, fmt.Errorf("invalid lane: %#x", byte(lane))
 	}
-	if a.active && (lane != a.lane || kind != a.kind) {
+	if a.count > 0 && (lane != a.lane || kind != a.kind) {
 		return 0, nil, false, fmt.Errorf("fragment lane or kind changed mid-message")
+	}
+	if more && len(plain)-1 != MaxRecordPayloadBytes {
+		return 0, nil, false, fmt.Errorf("non-final fragment must fill a Noise record")
+	}
+	if more && a.count+1 >= maxFragments {
+		return 0, nil, false, fmt.Errorf("too many relay fragments")
 	}
 	if len(a.partial)+len(plain)-1 > MaxRelayPayloadBytes {
 		return 0, nil, false, fmt.Errorf("relay message exceeds %d bytes", MaxRelayPayloadBytes)
 	}
-	if !a.active && !more {
+	if a.count == 0 && !more {
 		return lane, plain[1:], true, nil
 	}
-	a.lane, a.kind, a.active = lane, kind, true
+	a.lane, a.kind = lane, kind
+	a.count++
 	a.partial = append(a.partial, plain[1:]...)
 	if more {
 		return 0, nil, false, nil
