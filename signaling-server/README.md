@@ -83,5 +83,5 @@ The secure relay mode uses the signaling server as a relay when direct WebRTC co
 1. Browser and agent attempt direct WebRTC connection via STUN
 2. If direct connection fails (symmetric NAT), both sides open a relay tunnel
 3. Traffic flows: Browser <-> Signaling Server <-> Agent
-4. All relay traffic is encrypted end-to-end with Noise XX handshake
+4. All relay traffic is encrypted end-to-end with `Noise_NK_25519_AESGCM_SHA256`: the browser pins the agent's X25519 key, which currently reaches it through the relay policy token from this server (see #29), so the server cannot read the plaintext but could still impersonate the agent
 5. The agent's IP address remains hidden from recipients

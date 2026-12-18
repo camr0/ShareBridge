@@ -1,4 +1,4 @@
-import { NoiseXX } from '../noise-p256/index.js'
+import { NoiseNKInitiator, x25519Supported } from './noiseNk.js'
 import { FRAME_HANDSHAKE, FRAME_TEXT, FRAME_BINARY, MAX_FRAME_PAYLOAD, FrameDecoder, writeFrame } from './frame.js'
 import { createChannelSet } from './channelSet.js'
 import { LaneScheduler } from './laneScheduler.js'
@@ -10,8 +10,6 @@ import {
   TRAFFIC_CLASS_CONTROL,
   TRAFFIC_CLASS_INTERACTIVE_MEDIA,
   TRAFFIC_CLASS_THUMBNAIL,
-  decodeLaneEnvelope,
-  encodeLaneEnvelope,
 } from './multiLaneProtocol.js'
 
 const DEBUG = typeof location !== 'undefined' && (
@@ -20,7 +18,11 @@ const DEBUG = typeof location !== 'undefined' && (
 )
 
 const NOISE_AEAD_OVERHEAD_BYTES = 16
+// One logical message may span several Noise records.
 export const MAX_RELAY_PAYLOAD_BYTES = MAX_FRAME_PAYLOAD - 1 - NOISE_AEAD_OVERHEAD_BYTES
+// A Noise message is at most 65535 bytes including the tag; one byte is the lane header.
+export const MAX_RECORD_PAYLOAD_BYTES = 65535 - NOISE_AEAD_OVERHEAD_BYTES - 1
+const MORE_FRAGMENTS = 0x80
 
 function debugLog(...args) {
   if (DEBUG) console.log('[secure-relay]', ...args)
@@ -35,6 +37,7 @@ export class SecureRelayChannel {
     this._socket = null
     this._decoder = new FrameDecoder()
     this._noise = null
+    this._assembler = new FragmentAssembler()
     this._sendCipher = null
     this._recvCipher = null
     this._scheduler = new LaneScheduler({ write: (request) => this._writeScheduled(request) })
@@ -68,7 +71,10 @@ export class SecureRelayChannel {
 
   async _start() {
     debugLog('SecureRelayChannel.start() called')
-    this._noise = await NoiseXX.createInitiator()
+    if (!(await x25519Supported())) {
+      throw new Error('Relay needs a browser with X25519 support in WebCrypto; update your browser to use Relay')
+    }
+    this._noise = await NoiseNKInitiator.create({ remoteStaticPub: this._expectedStaticPub })
     this._channelSet = createChannelSet()
     this._channelSet.onclose = (error) => this._closeAll(error?.message ?? 'channel set closed')
     this._channelSet.attach('control', this.control)
@@ -78,7 +84,7 @@ export class SecureRelayChannel {
     // start() reports handshake failures; keep the shared ready promise from
     // becoming a second unhandled rejection when Noise fails first.
     this.ready.catch(() => {})
-    debugLog('NoiseXX initiator created')
+    debugLog('Noise NK initiator created')
     this._socket = this._websocketFactory(this._relayURL)
     this._socket.binaryType = 'arraybuffer'
     debugLog('WebSocket created, url:', this._relayURL, 'readyState:', this._socket.readyState)
@@ -202,16 +208,18 @@ export class SecureRelayChannel {
         if (frame.kind !== FRAME_TEXT && frame.kind !== FRAME_BINARY) {
           throw new Error(`unknown frame kind: 0x${frame.kind.toString(16)}`)
         }
-        const plaintext = await this._recvCipher.decrypt(new Uint8Array(0), frame.payload)
+        const record = await this._recvCipher.decrypt(frame.payload)
         if (this._closed) return
-        const { lane, payload } = decodeLaneEnvelope(plaintext)
+        const message = this._assembler.add(frame.kind, record)
+        if (!message) continue
+        const { lane, payload } = message
         const endpoint = this._endpoints.get(lane)
         if (!endpoint) throw new Error(`unknown relay lane: ${lane}`)
         if (frame.kind === FRAME_TEXT) {
-          debugLog('relay text frame decrypted', { byteLength: plaintext.length })
+          debugLog('relay text frame decrypted', { byteLength: payload.length })
           endpoint._deliver(new TextDecoder().decode(payload))
         } else {
-          debugLog('relay binary frame decrypted', { byteLength: plaintext.length })
+          debugLog('relay binary frame decrypted', { byteLength: payload.length })
           const arrayBuffer = new ArrayBuffer(payload.length)
           new Uint8Array(arrayBuffer).set(payload)
           endpoint._deliver(arrayBuffer)
@@ -229,14 +237,9 @@ export class SecureRelayChannel {
 
   async _handleHandshakeFrame(msg2) {
     debugLog('Processing msg2 from responder')
-    await this._noise.readMessage2(msg2)
-    if (!equalBytes(this._noise.remoteStaticPub, this._expectedStaticPub)) {
-      throw new Error('unexpected agent static key')
-    }
-    debugLog('msg2 validated, sending msg3')
-    const msg3 = await this._noise.writeMessage3()
-    this._socket.send(writeFrame(FRAME_HANDSHAKE, msg3))
-    ;[this._sendCipher, this._recvCipher] = await this._noise.split()
+    // NK pins the agent key in the handshake: a wrong key fails to decrypt msg2.
+    const { send, recv } = await this._noise.readMessage2(msg2)
+    ;[this._sendCipher, this._recvCipher] = [send, recv]
     for (const endpoint of this._endpoints.values()) endpoint._open()
     debugLog('Noise handshake complete; waiting for transport version acknowledgement')
     this._handshakeResolve?.()
@@ -263,9 +266,16 @@ export class SecureRelayChannel {
   async _writeScheduled({ className, kind, payload }) {
     try {
       const lane = laneForClass(className)
-      const plaintext = encodeLaneEnvelope(lane, payload)
-      const ciphertext = await this._sendCipher.encrypt(new Uint8Array(0), plaintext)
-      this._socket.send(writeFrame(kind, ciphertext))
+      let offset = 0
+      do {
+        const size = Math.min(payload.length - offset, MAX_RECORD_PAYLOAD_BYTES)
+        const more = offset + size < payload.length
+        const record = new Uint8Array(1 + size)
+        record[0] = lane | (more ? MORE_FRAGMENTS : 0)
+        record.set(payload.subarray(offset, offset + size), 1)
+        this._socket.send(writeFrame(kind, await this._sendCipher.encrypt(record)))
+        offset += size
+      } while (offset < payload.length)
     } catch (error) {
       this._closeAll('relay write failed')
       throw error
@@ -278,6 +288,7 @@ export class SecureRelayChannel {
     this.readyState = 'closed'
     this._socket?.removeEventListener?.('message', this._handleMessage)
     this._decoder = new FrameDecoder()
+    this._assembler = new FragmentAssembler()
     this._receiveChain = Promise.resolve()
     void this._scheduler.close()
     for (const endpoint of this._endpoints.values()) endpoint._closeFromOwner()
@@ -368,10 +379,39 @@ function toUint8Array(value) {
   throw new TypeError('relay lane payload must be text or bytes')
 }
 
-function equalBytes(left, right) {
-  if (!left || !right || left.length !== right.length) return false
-  for (let i = 0; i < left.length; i += 1) {
-    if (left[i] !== right[i]) return false
+// Rebuilds logical messages that were split across Noise records.
+export class FragmentAssembler {
+  constructor() {
+    this._parts = []
+    this._length = 0
+    this._first = null
   }
-  return true
+
+  // Returns { lane, payload } once the final fragment arrives, otherwise null.
+  add(kind, record) {
+    if (record.length === 0) throw new RangeError('empty lane envelope')
+    const lane = record[0] & ~MORE_FRAGMENTS
+    const more = (record[0] & MORE_FRAGMENTS) !== 0
+    if (this._first && (this._first.lane !== lane || this._first.kind !== kind)) {
+      throw new RangeError('fragment lane or kind changed mid-message')
+    }
+    if (this._length + record.length - 1 > MAX_RELAY_PAYLOAD_BYTES) {
+      throw new RangeError(`relay message exceeds ${MAX_RELAY_PAYLOAD_BYTES} bytes`)
+    }
+    if (!this._first && !more) return { lane, payload: record.slice(1) }
+    this._first ??= { lane, kind }
+    this._parts.push(record.subarray(1))
+    this._length += record.length - 1
+    if (more) return null
+    const payload = new Uint8Array(this._length)
+    let offset = 0
+    for (const part of this._parts) {
+      payload.set(part, offset)
+      offset += part.length
+    }
+    this._parts = []
+    this._length = 0
+    this._first = null
+    return { lane, payload }
+  }
 }

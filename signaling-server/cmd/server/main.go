@@ -76,7 +76,6 @@ func main() {
 			router.GET(r[0], handler.ServeFileNoCache(r[1]))
 		}
 		router.GET("/src/{path...}", handler.ServeDirNoCache("./web/src"))
-		router.GET("/noise-p256/{path...}", handler.ServeDirNoCache("./web/noise-p256"))
 
 		// Authenticated API key management
 		apiKeys := router.Group("/api/keys")

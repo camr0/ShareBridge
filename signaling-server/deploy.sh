@@ -218,7 +218,7 @@ Point your domain's A record to this server's IP address.
 **Relay Security Considerations:**
 The relay subdomain uses a separate TLS certificate (not Cloudflare origin certificates) and exposes the VPS IP address. This is intentional and acceptable because:
 1. **Authentication required**: Relay connections require valid JWT tokens from the signaling server
-2. **Encrypted payload**: Relay traffic is encrypted end-to-end (Noise XX handshake); the relay server cannot read content
+2. **Encrypted payload**: Relay traffic is encrypted end-to-end (`Noise_NK_25519_AESGCM_SHA256`); the relay server cannot read content
 3. **No origin exposure**: The main sharebridge.app site remains behind Cloudflare's orange cloud with origin certificates
 4. **Rate limiting**: JWT validation provides authentication gating; consider additional UFW rate limits if needed
 
