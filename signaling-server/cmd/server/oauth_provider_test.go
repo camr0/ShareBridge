@@ -36,7 +36,9 @@ func TestOAuthProviderSignIn(t *testing.T) {
 		case "/google":
 			_, _ = w.Write([]byte(`{"sub":"123","email":"google@example.com","email_verified":true}`))
 		case "/github":
-			_, _ = w.Write([]byte(`{"id":456,"login":"test-user","email":"github@example.com"}`))
+			_, _ = w.Write([]byte(`{"id":456,"login":"test-user"}`))
+		case "/github/emails":
+			_, _ = w.Write([]byte(`[{"email":"github@example.com","primary":true,"verified":true}]`))
 		default:
 			http.NotFound(w, r)
 		}
