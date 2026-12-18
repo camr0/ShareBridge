@@ -155,7 +155,7 @@ func (s *Store) ListSessions(filterExpired bool) []SessionEntry {
 	defer s.mu.Unlock()
 
 	if !filterExpired {
-		return s.data.Sessions
+		return append([]SessionEntry(nil), s.data.Sessions...)
 	}
 
 	var result []SessionEntry

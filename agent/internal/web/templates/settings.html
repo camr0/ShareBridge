@@ -5,13 +5,13 @@
         <small id="{{.Key}}-status" role="status"></small>
     </div>
     {{if .EnvVar}}
-    <input type="text" id="{{.Key}}" name="{{.Key}}" value="{{if eq .Key "api_key"}}••••••••••••••••{{else}}{{.Value}}{{end}}" disabled aria-describedby="{{.Key}}-help">
+    <input type="text" id="{{.Key}}" name="{{.Key}}" value="{{if eq .Key "api_key" "immich_api_key"}}••••••••••••••••{{else}}{{.Value}}{{end}}" disabled aria-describedby="{{.Key}}-help">
     <small id="{{.Key}}-help">Set by <code>{{.EnvVar}}</code></small>
     {{else}}
     <div class="field-row">
-        <input type="{{if eq .Key "api_key"}}password{{else}}text{{end}}" id="{{.Key}}" name="{{.Key}}" value="{{.Value}}"
+        <input type="{{if eq .Key "api_key" "immich_api_key"}}password{{else}}text{{end}}" id="{{.Key}}" name="{{.Key}}" value="{{.Value}}"
             placeholder="{{.Placeholder}}" autocapitalize="off" spellcheck="false" aria-describedby="{{.Key}}-status{{if .Help}} {{.Key}}-help{{end}}">
-        {{if eq .Key "api_key"}}<button type="button" class="secondary" id="{{.Key}}-reveal" data-reveal="{{.Key}}" aria-labelledby="{{.Key}}-reveal {{.Key}}-label">Show</button>{{end}}
+        {{if eq .Key "api_key" "immich_api_key"}}<button type="button" class="secondary" id="{{.Key}}-reveal" data-reveal="{{.Key}}" aria-labelledby="{{.Key}}-reveal {{.Key}}-label">Show</button>{{end}}
     </div>
     {{with .Help}}<small id="{{$.Key}}-help">{{.}}</small>{{end}}
     <div class="setting-actions" hidden>
@@ -143,22 +143,53 @@
         {{template "text-setting" .ServerURL}}
         {{template "text-setting" .APIKey}}
     </div>
+</article>
 
-    <details>
-        <summary>
-            <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h5a3 3 0 1 1 6 0h5v5a3 3 0 1 0 0 6v5h-5a3 3 0 1 0-6 0H4v-5a3 3 0 1 0 0-6Z"/></svg>
-            OpenCloud and Nextcloud extensions <span class="badge badge-deprecated">Deprecated</span>
-        </summary>
-        <small>Both extensions are deprecated and will be removed in a future release.</small>
+<article id="integrations">
+    <header>
+        <h2><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h5a3 3 0 1 1 6 0h5v5a3 3 0 1 0 0 6v5h-5a3 3 0 1 0-6 0H4v-5a3 3 0 1 0 0-6Z"/></svg>Integrations</h2>
+        <p>Save the connection details to start sharing. Turn an integration off to pause its links.</p>
+    </header>
+    {{range .Integrations}}
+    <div class="integration" id="{{.ID}}">
+        <form method="post" data-setting>
+            <label class="switch-row">
+                <span>
+                    <span class="setting-head"><strong id="{{.ID}}-name">{{.Name}}</strong>{{if ne .ID "immich"}}<span class="badge badge-deprecated">Deprecated</span>{{end}}<small role="status"></small></span>
+                    <small id="{{.ID}}-state">{{.Status}}</small>
+                </span>
+                <input type="checkbox" role="switch" name="{{.ID}}_enabled" {{if .Enabled}}checked{{end}} {{if not .Configured}}disabled{{end}}
+                    aria-labelledby="{{.ID}}-name" aria-describedby="{{.ID}}-state"
+                    data-confirm="Turn off {{.Name}}?"
+                    data-confirm-text="Open connections will close. Turn {{.Name}} back on to resume the same links, unless they expire or are removed."
+                    data-confirm-action="Turn off {{.Name}}">
+            </label>
+        </form>
         <div class="settings-grid">
-            {{template "text-setting" .OpenCloudHost}}
-            {{template "text-setting" .NextcloudHost}}
+            {{range .Fields}}{{template "text-setting" .}}{{end}}
         </div>
+        {{if eq .ID "immich"}}
+        {{if $.Config.ImmichAllowedHost}}<small>Allowed host <code>{{$.Config.ImmichAllowedHost}}</code>{{if $.ImmichHostEnv}} · Set by <code>IMMICH_ALLOWED_HOST</code>{{end}}</small>{{end}}
+        {{if $.ImmichIntervalEnv}}<small>Poll every {{$.Config.ImmichPollInterval}} seconds · Set by <code>IMMICH_POLL_INTERVAL</code></small>{{end}}
+        <div class="connection-test">
+            <button type="button" class="secondary" id="test-immich">Test connection</button>
+            <small role="status"></small>
+        </div>
+        {{end}}
+    </div>
+    {{end}}
+    <details>
+        <summary>Extension connection details</summary>
         <div class="agent-row"><strong>Agent URL</strong><code>http://localhost:{{.Config.UIPort}}</code></div>
         <div class="agent-row">
-            <strong>Agent API key</strong><code id="agent-api-key">{{.Config.AgentAPIKey}}</code>
+            <strong>Agent API key</strong>
+            {{if .AgentKeyEnv}}
+            <small>Set by <code>SHAREBRIDGE_AGENT_API_KEY</code></small>
+            {{else}}
+            <code id="agent-api-key">{{.Config.AgentAPIKey}}</code>
             <small role="status"></small>
             <button type="button" class="secondary" data-copy="agent-api-key" aria-label="Copy agent API key">Copy</button>
+            {{end}}
         </div>
     </details>
 </article>

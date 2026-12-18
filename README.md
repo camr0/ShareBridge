@@ -13,6 +13,14 @@ ShareBridge creates browser links for privately hosted OpenCloud files and Immic
 - Progressive 120-item gallery loading for large albums
 - Accounts, API keys, session expiry, download limits, and relay quotas
 
+## Agent integrations
+
+In **Settings > Integrations**, save the Immich server URL and API key. Use **Test connection** to check that the agent can read shared links. Saving the last required field starts sharing automatically unless you previously turned the integration off.
+
+Turning an integration off closes open connections and pauses its links. When you turn it back on, links that are still valid keep their codes, counts and connection modes. History stays available while sharing is paused.
+
+The deprecated Nextcloud and OpenCloud extensions use separate allowed hosts. Find the agent URL and API key under **Extension connection details**.
+
 ## Architecture
 
 ```text

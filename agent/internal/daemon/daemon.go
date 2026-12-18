@@ -36,6 +36,7 @@ import (
 
 const (
 	registerTimeout = 10 * time.Second
+	notifyTimeout   = 2 * time.Second
 	// Shorter than the dashboard's 10 s write timeout, so the dialog gets an answer.
 	modeChangeTimeout = 8 * time.Second
 )
@@ -257,6 +258,12 @@ type Daemon struct {
 	mu        sync.RWMutex
 	shareLock chan struct{} // held while a share is registered, changed or removed
 
+	pollWake       chan struct{}
+	pollCancel     context.CancelFunc
+	immichStatus   string
+	pendingRemoval map[string]bool
+	restorePending bool
+
 	webServer          WebServer
 	wtServer           *directwt.Server
 	meter              *traffic.Meter
@@ -297,16 +304,18 @@ func New(cfgMgr ConfigManagerInterface, st StoreInterface) (*Daemon, error) {
 // NewWithSignaling creates a new Daemon with a custom signaling client.
 func NewWithSignaling(cfgMgr ConfigManagerInterface, st StoreInterface, sig SignalingClientInterface) (*Daemon, error) {
 	return &Daemon{
-		config:    cfgMgr.Get(),
-		configMgr: cfgMgr,
-		store:     st,
-		signaling: sig,
-		sessions:  make(map[string]*Session),
-		shareLock: make(chan struct{}, 1),
-		nonces:    make(map[string]nonceEntry),
-		meter:     traffic.Open(""),
-		history:   history.Open("", history.DefaultLimits),
-		startTime: time.Now(),
+		config:         cfgMgr.Get(),
+		configMgr:      cfgMgr,
+		store:          st,
+		signaling:      sig,
+		sessions:       make(map[string]*Session),
+		shareLock:      make(chan struct{}, 1),
+		pollWake:       make(chan struct{}),
+		pendingRemoval: make(map[string]bool),
+		nonces:         make(map[string]nonceEntry),
+		meter:          traffic.Open(""),
+		history:        history.Open("", history.DefaultLimits),
+		startTime:      time.Now(),
 	}, nil
 }
 
@@ -355,9 +364,7 @@ func (d *Daemon) Start(ctx context.Context) <-chan error {
 
 	d.loadSessionsFromStore(ctx)
 
-	if cfg := d.GetConfig(); cfg.ImmichURL != "" && cfg.ImmichAPIKey != "" {
-		go d.runImmichPoller(ctx)
-	}
+	go d.runImmichPoller(ctx)
 	go runEvery(ctx, time.Minute, d.pruneExpiredSessions)
 	go runEvery(ctx, time.Minute, d.history.Prune)
 	go runEvery(ctx, time.Minute, d.visitors.expire)
@@ -408,7 +415,11 @@ func (d *Daemon) CreateSession(ctx context.Context, shareURL, shareType, passwor
 	}
 
 	cfg := d.GetConfig()
-	webdavClient, err := cloudwebdav.New(shareType, shareURL, []string{cfg.AllowedHost, cfg.NCAllowedHost}, password)
+	integration := cfg.Integration(shareType)
+	if !integration.Enabled {
+		return "", validationError{message: "Integration is off or not configured."}
+	}
+	webdavClient, err := cloudwebdav.New(shareType, shareURL, []string{integration.Host}, password)
 	if err != nil {
 		return "", fmt.Errorf("create WebDAV client: %w", err)
 	}
@@ -428,6 +439,9 @@ func (d *Daemon) CreateSession(ctx context.Context, shareURL, shareType, passwor
 		return "", err
 	}
 	defer d.unlockShares()
+	if d.GetConfig() != cfg {
+		return "", validationError{message: "Settings changed. Try again."}
+	}
 	code, reconnected, err := d.register(ctx, store.SessionEntry{
 		ShareURL: shareURL, ShareType: shareType, RelayOnly: relayOnly,
 	}, relayStaticPub)
@@ -451,7 +465,8 @@ func (d *Daemon) CreateSession(ctx context.Context, shareURL, shareType, passwor
 	}
 
 	if err := d.store.SaveSession(session.Snapshot()); err != nil {
-		log.Printf("warning: could not persist session: %v", err)
+		_ = d.unregisterShare(ctx, code)
+		return "", fmt.Errorf("save share: %w", err)
 	}
 	d.addSession(session, true)
 
@@ -477,7 +492,11 @@ func (d *Daemon) createManualImmichSession(ctx context.Context, shareURL string)
 		return existing.Code, nil
 	}
 
-	links, err := d.pollImmichShares(ctx)
+	cfg, changed := d.immichSettings()
+	if !cfg.Integration("immich").Enabled {
+		return "", validationError{message: "Immich is off or not configured."}
+	}
+	links, err := d.pollImmichShares(ctx, cfg)
 	if err != nil {
 		return "", err
 	}
@@ -502,6 +521,9 @@ func (d *Daemon) createManualImmichSession(ctx context.Context, shareURL string)
 		return "", err
 	}
 	defer d.unlockShares()
+	if _, current := d.immichSettings(); current != changed {
+		return "", validationError{message: "Settings changed. Try again."}
+	}
 	// The poller may have registered it while we waited.
 	if existing := d.GetSession(key); existing != nil {
 		return existing.Code, nil
@@ -596,6 +618,10 @@ func (d *Daemon) settleModes(ctx context.Context) {
 		return
 	}
 	defer d.unlockShares()
+	d.retryRemovals(ctx)
+	if d.restorePending {
+		d.restoreSessions(ctx, false)
+	}
 	for _, session := range d.ListSessions() {
 		session.mu.Lock()
 		unsettled, relayOnly := session.modeUnsettled && !session.closing, session.RelayOnly
@@ -671,8 +697,10 @@ func (d *Daemon) handleSignalingMessage(msg signaling.Message) {
 	switch msg.Type {
 	case "welcome":
 		log.Println("agent authenticated with signaling server")
+		d.mu.Lock()
 		d.signalingConnected = true
 		d.hasTURN = hasTURNServer(d.signaling.GetICEServers())
+		d.mu.Unlock()
 	case "knock":
 		go d.handleKnock(msg.ConnID, msg.Code)
 	case "join":
@@ -1091,6 +1119,15 @@ func (d *Daemon) handleRelayPrepare(msg signaling.Message) {
 }
 
 func (d *Daemon) loadSessionsFromStore(ctx context.Context) {
+	if d.lockShares(ctx) != nil {
+		return
+	}
+	defer d.unlockShares()
+	d.restoreSessions(ctx, true)
+}
+
+func (d *Daemon) restoreSessions(ctx context.Context, startup bool) {
+	d.restorePending = false
 	entries := d.store.ListSessions(true)
 
 	relayStaticPub, err := d.relayStaticPubHex()
@@ -1099,12 +1136,27 @@ func (d *Daemon) loadSessionsFromStore(ctx context.Context) {
 	}
 
 	cfg := d.GetConfig()
-	allowedHosts := []string{cfg.AllowedHost, cfg.NCAllowedHost}
 
 	for _, entry := range entries {
 		if entry.ShareType == "" {
 			log.Printf("warning: skipping legacy session %s: missing share_type", entry.Code)
 			continue
+		}
+
+		integration := cfg.Integration(entry.ShareType)
+		if !integration.Enabled {
+			if startup {
+				d.pendingRemoval[entry.Code] = true
+			}
+			continue
+		}
+		// Only a fresh poll can tell whether an album was removed during a pause.
+		if d.GetSession(entry.Code) != nil || entry.ShareType == "immich" {
+			continue
+		}
+		if ctx.Err() != nil {
+			d.restorePending = true
+			break
 		}
 
 		session := &Session{
@@ -1124,38 +1176,24 @@ func (d *Daemon) loadSessionsFromStore(ctx context.Context) {
 			relayChannels:       make(map[string]relayTransferChannel),
 		}
 
-		var (
-			code        string
-			reconnected bool
-		)
-		if entry.ShareType == "immich" {
-			client, err := d.newImmichClient(entry.Code)
-			if err != nil {
-				log.Printf("warning: could not create Immich client for %s: %v", entry.Code, err)
-				continue
-			}
-			code, reconnected, err = d.register(ctx, entry, relayStaticPub)
-			if err != nil {
-				log.Printf("warning: could not re-register Immich session %s: %v", entry.Code, err)
-				continue
-			}
-			session.immichClient = client
-		} else {
-			webdavClient, err := cloudwebdav.New(entry.ShareType, entry.ShareURL, allowedHosts, entry.Password)
-			if err != nil {
-				log.Printf("warning: could not create WebDAV client for %s: %v", entry.Code, err)
-				continue
-			}
-			code, reconnected, err = d.register(ctx, entry, relayStaticPub)
-			if err != nil {
-				log.Printf("warning: could not re-register session %s: %v", entry.Code, err)
-				continue
-			}
-			session.webdavClient = webdavClient
+		webdavClient, err := cloudwebdav.New(entry.ShareType, entry.ShareURL, []string{integration.Host}, entry.Password)
+		if err != nil {
+			log.Printf("warning: could not create WebDAV client for %s: %v", entry.Code, err)
+			continue
 		}
-
+		code, reconnected, err := d.register(ctx, entry, relayStaticPub)
+		if err != nil {
+			d.restorePending = true
+			log.Printf("warning: could not re-register session %s: %v", entry.Code, err)
+			if errors.Is(err, context.DeadlineExceeded) {
+				d.pendingRemoval[entry.Code] = true
+				break
+			}
+			continue
+		}
+		session.webdavClient = webdavClient
 		session.Code = code
-		d.addSession(session, false)
+		d.addSession(session, !startup)
 
 		state := "loaded"
 		if reconnected {
@@ -1164,28 +1202,72 @@ func (d *Daemon) loadSessionsFromStore(ctx context.Context) {
 		log.Printf("%s session %s - code: %s", entry.ShareType, state, code)
 	}
 
+	if startup {
+		d.retryRemovals(ctx)
+	}
+}
+
+func (d *Daemon) immichSettings() (*config.Config, <-chan struct{}) {
 	d.mu.RLock()
-	count := len(d.sessions)
-	d.mu.RUnlock()
-	log.Printf("loaded %d sessions from store", count)
+	defer d.mu.RUnlock()
+	return d.config, d.pollWake
 }
 
 func (d *Daemon) runImmichPoller(ctx context.Context) {
-	sync := func() {
-		if err := d.syncImmichShares(ctx); err != nil {
-			log.Printf("immich sync: %v", err)
+	for ctx.Err() == nil {
+		d.mu.Lock()
+		cfg, changed := d.config, d.pollWake
+		pollCtx, cancel := context.WithCancel(ctx)
+		d.pollCancel = cancel
+		d.mu.Unlock()
+		var next <-chan time.Time
+		if cfg.Integration("immich").Enabled {
+			err := d.syncImmichShares(pollCtx)
+			d.mu.Lock()
+			if pollCtx.Err() == nil {
+				d.immichStatus = "Connected"
+				if err != nil {
+					d.immichStatus = "Sync failed. Check Immich and signaling."
+					log.Print("Immich sync failed")
+				}
+			}
+			d.mu.Unlock()
+			interval := time.Duration(cfg.ImmichPollInterval) * time.Second
+			if interval <= 0 {
+				interval = 30 * time.Second
+			}
+			next = time.After(interval)
+		}
+		cancel()
+		select {
+		case <-ctx.Done():
+			return
+		case <-changed:
+		case <-next:
 		}
 	}
-	sync()
-	interval := time.Duration(d.GetConfig().ImmichPollInterval) * time.Second
-	if interval <= 0 {
-		interval = 30 * time.Second
+}
+
+func (d *Daemon) IntegrationStatus(id string) string {
+	if id != "immich" {
+		for _, entry := range d.store.ListSessions(true) {
+			if entry.ShareType == id && d.GetSession(entry.Code) == nil {
+				return "Some links are unavailable. Check the host and signaling."
+			}
+		}
+		return "On"
 	}
-	runEvery(ctx, interval, sync)
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.immichStatus
 }
 
 func (d *Daemon) syncImmichShares(ctx context.Context) error {
-	links, err := d.pollImmichShares(ctx)
+	cfg, changed := d.immichSettings()
+	if !cfg.Integration("immich").Enabled {
+		return nil
+	}
+	links, err := d.pollImmichShares(ctx, cfg)
 	if err != nil {
 		return err
 	}
@@ -1207,6 +1289,10 @@ func (d *Daemon) syncImmichShares(ctx context.Context) error {
 	}
 	defer d.unlockShares()
 
+	// A poll from before a pause must not apply even after a quick resume.
+	if _, current := d.immichSettings(); current != changed || ctx.Err() != nil {
+		return nil
+	}
 	var removed []*Session
 	d.mu.RLock()
 	for code, session := range d.sessions {
@@ -1238,20 +1324,42 @@ func (d *Daemon) syncImmichShares(ctx context.Context) error {
 			d.OnSessionRemoved(session.Code)
 		}
 	}
+	// Links deleted while the agent was down or paused are stored but not loaded.
+	for _, entry := range d.store.ListSessions(false) {
+		if _, ok := active[entry.Code]; ok || entry.ShareType != "immich" {
+			continue
+		}
+		if err := d.unregisterShare(ctx, entry.Code); err != nil {
+			return err
+		}
+		if err := d.store.DeleteSession(entry.Code); err != nil {
+			return err
+		}
+	}
+	var syncErr error
 	for code, link := range active {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if session := d.GetSession(code); session != nil {
+			if session.ShareType != "immich" {
+				syncErr = errors.New("share code belongs to another integration")
+				continue
+			}
 			d.updateShareName(session, link.Album)
 			continue
 		}
 		if _, err := d.registerImmichShare(ctx, link, relayStaticPub); err != nil {
-			return err
+			syncErr = err
+			if errors.Is(err, context.DeadlineExceeded) {
+				break
+			}
 		}
 	}
-	return nil
+	return syncErr
 }
 
-func (d *Daemon) immichConfig(shareKey string) immich.Config {
-	cfg := d.GetConfig()
+func immichConfig(cfg *config.Config, shareKey string) immich.Config {
 	return immich.Config{
 		BaseURL:     cfg.ImmichURL,
 		AllowedHost: cfg.ImmichAllowedHost,
@@ -1260,7 +1368,7 @@ func (d *Daemon) immichConfig(shareKey string) immich.Config {
 	}
 }
 
-func (d *Daemon) pollImmichShares(ctx context.Context) ([]immich.SharedLink, error) {
+func (d *Daemon) pollImmichShares(ctx context.Context, cfg *config.Config) ([]immich.SharedLink, error) {
 	var (
 		poller immichPoller
 		err    error
@@ -1268,12 +1376,18 @@ func (d *Daemon) pollImmichShares(ctx context.Context) ([]immich.SharedLink, err
 	if d.newImmichPoller != nil {
 		poller, err = d.newImmichPoller()
 	} else {
-		poller, err = immich.New(d.immichConfig(""))
+		poller, err = immich.New(immichConfig(cfg, ""))
 	}
 	if err != nil {
 		return nil, err
 	}
-	return poller.PollShares(ctx)
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	links, err := poller.PollShares(ctx)
+	if err != nil {
+		return nil, errors.New("could not read Immich shares")
+	}
+	return links, nil
 }
 
 // updateShareName follows an album rename. The signaling server never stores the
@@ -1355,6 +1469,9 @@ func (d *Daemon) registerImmichShare(ctx context.Context, link immich.SharedLink
 	}
 	// A stored entry means this share was registered before, so keep its choices and counts.
 	if previous := d.store.GetSession(link.Key); previous != nil {
+		if previous.ShareType != "immich" {
+			return nil, errors.New("share code belongs to another integration")
+		}
 		session.RelayOnly = previous.RelayOnly
 		session.Downloads = previous.Downloads
 		session.Views = previous.Views
@@ -1364,6 +1481,9 @@ func (d *Daemon) registerImmichShare(ctx context.Context, link immich.SharedLink
 	log.Printf("registering Immich share %s (relay_only=%v, password_protected=%v)", link.Key, entry.RelayOnly, entry.IsPasswordProtected)
 
 	if _, _, err := d.register(ctx, entry, relayStaticPub); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			d.pendingRemoval[entry.Code] = true
+		}
 		return nil, err
 	}
 	client, err := d.newImmichClient(session.Code)
@@ -1373,7 +1493,9 @@ func (d *Daemon) registerImmichShare(ctx context.Context, link immich.SharedLink
 	}
 	session.immichClient = client
 	if err := d.store.SaveSession(entry); err != nil {
-		_ = d.unregisterShare(ctx, session.Code)
+		if d.unregisterShare(ctx, session.Code) != nil {
+			d.pendingRemoval[session.Code] = true
+		}
 		return nil, err
 	}
 	d.addSession(session, true)
@@ -1388,7 +1510,7 @@ func (d *Daemon) unregisterShare(ctx context.Context, code string) error {
 }
 
 func (d *Daemon) newImmichClient(code string) (immichAuthenticator, error) {
-	client, err := immich.New(d.immichConfig(code))
+	client, err := immich.New(immichConfig(d.GetConfig(), code))
 	if err != nil {
 		return nil, err
 	}
@@ -1426,6 +1548,12 @@ func (d *Daemon) closeSessionResourcesWithError(session *Session, message string
 		if err != nil {
 			log.Printf("marshal session close error: %v", err)
 		} else {
+			// A stalled recipient must not hold the share lock.
+			stalled := time.AfterFunc(notifyTimeout, func() {
+				for _, channel := range relays {
+					go channel.Close()
+				}
+			})
 			for sid, channel := range relays {
 				control := channel.Endpoint(multilane.LaneControl)
 				if control == nil {
@@ -1436,6 +1564,7 @@ func (d *Daemon) closeSessionResourcesWithError(session *Session, message string
 					log.Printf("notify relay channel %s before close: %v", sid, err)
 				}
 			}
+			stalled.Stop()
 		}
 	}
 	for peerID, peerConn := range peers {
@@ -1482,13 +1611,28 @@ func (d *Daemon) pruneExpiredSessions() {
 		log.Printf("session %s expired at %s", session.Code, session.ExpiresAt)
 		d.finalizeRemovedSession(session)
 	}
+	for _, entry := range d.store.ListSessions(false) {
+		if !entry.ExpiresAt.IsZero() && !entry.ExpiresAt.After(now) && d.GetSession(entry.Code) == nil {
+			if err := d.store.DeleteSession(entry.Code); err != nil {
+				log.Printf("prune paused share: %v", err)
+			}
+		}
+	}
 }
 
 // IsConnected returns whether the daemon has authenticated with the signaling server.
-func (d *Daemon) IsConnected() bool { return d.signalingConnected }
+func (d *Daemon) IsConnected() bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.signalingConnected
+}
 
 // HasTURN returns whether TURN servers are available.
-func (d *Daemon) HasTURN() bool { return d.hasTURN }
+func (d *Daemon) HasTURN() bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.hasTURN
+}
 
 // GetConfig returns the current configuration.
 func (d *Daemon) GetConfig() *config.Config {
@@ -1509,20 +1653,6 @@ func (d *Daemon) GetConfigPath() string {
 		return mgr.FilePath()
 	}
 	return ""
-}
-
-// SaveConfig updates and persists the configuration.
-func (d *Daemon) SaveConfig(cfg *config.Config) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if mgr, ok := d.configMgr.(*config.Manager); ok {
-		if err := mgr.Save(cfg); err != nil {
-			return err
-		}
-	}
-	d.config = cfg
-	d.history.SetLimits(historyLimits(cfg))
-	return nil
 }
 
 func hasTURNServer(servers []webrtc.ICEServer) bool {
