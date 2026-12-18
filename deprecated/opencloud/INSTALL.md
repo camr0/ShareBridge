@@ -50,7 +50,7 @@ Find the agent URL and API key under **Extension connection details**.
 ## Build
 
 ```bash
-cd extensions/opencloud
+cd deprecated/opencloud
 npm install
 npm run build
 ```
