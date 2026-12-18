@@ -21,28 +21,28 @@
             hx-on::send-error="if (event.target === this) document.getElementById('mode-result').textContent = 'Could not reach the agent. Try again.'">
             <fieldset>
                 <legend>Connection mode</legend>
-                <div class="mode-option{{if .RelayOnly}} selected{{end}}" id="relay-option">
-                    <div class="mode-option-header">
-                        <input type="radio" id="mode-relay" name="relay_only" value="true" aria-labelledby="mode-relay-title"{{if .RelayOnly}} checked{{end}}>
-                        <div>
-                            <div class="mode-option-title" id="mode-relay-title">Relay (recommended)</div>
-                            <div class="mode-option-desc">End-to-end encrypted, hides your IP, and provides consistent performance.</div>
-                        </div>
-                    </div>
-                    <div id="quota-container" hx-get="/api/quota-inline" hx-trigger="load" hx-target="this" hx-swap="innerHTML"></div>
-                </div>
-
                 <div class="mode-option{{if not .RelayOnly}} selected{{end}}" id="direct-option">
                     <div class="mode-option-header">
                         <input type="radio" id="mode-direct" name="relay_only" value="false" aria-labelledby="mode-direct-title"{{if not .RelayOnly}} checked{{end}}>
                         <div>
-                            <div class="mode-option-title" id="mode-direct-title">Direct</div>
-                            <div class="mode-option-desc">Peer-to-peer, quota-free.</div>
+                            <div class="mode-option-title" id="mode-direct-title">Direct (recommended)</div>
+                            <div class="mode-option-desc">Connects to the recipient without using relay quota. Falls back to Relay when a direct connection is not possible.</div>
                         </div>
                     </div>
                     <div class="mode-option-warning amber">
-                        Direct transfers expose your IP address and may be slower due to browser protocol limitations. Use Relay for more consistent performance.
+                        Recipients can see your IP address. Choose Relay to hide it.
                     </div>
+                </div>
+
+                <div class="mode-option{{if .RelayOnly}} selected{{end}}" id="relay-option">
+                    <div class="mode-option-header">
+                        <input type="radio" id="mode-relay" name="relay_only" value="true" aria-labelledby="mode-relay-title"{{if .RelayOnly}} checked{{end}}>
+                        <div>
+                            <div class="mode-option-title" id="mode-relay-title">Relay</div>
+                            <div class="mode-option-desc">Hides your IP address and uses your relay quota. End-to-end encrypted.</div>
+                        </div>
+                    </div>
+                    <div id="quota-container" hx-get="/api/quota-inline" hx-trigger="load" hx-target="this" hx-swap="innerHTML"></div>
                 </div>
                 <small>Applies to new connections. People already connected are not interrupted.</small>
             </fieldset>

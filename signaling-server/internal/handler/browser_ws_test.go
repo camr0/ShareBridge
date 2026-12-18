@@ -753,7 +753,7 @@ func TestBrowserWS_ImmichPasswordSubmitReturnsRelayPolicyAfterAuthOK(t *testing.
 	agentConn := dialAgentAndHello(t, serverURL, apiKey, "agent-immich-auth-ok")
 	defer agentConn.CloseNow()
 
-	require.NoError(t, agentConn.Write(context.Background(), websocket.MessageText, []byte(`{"type":"register_share","code":"IMMICHAUTH2","share_type":"immich","is_password_protected":true,"relay_only":true,"relay_static_pub":"04abcd"}`)))
+	require.NoError(t, agentConn.Write(context.Background(), websocket.MessageText, []byte(`{"type":"register_share","code":"IMMICHAUTH2","share_type":"immich","is_password_protected":true,"relay_only":false,"relay_static_pub":"04abcd"}`)))
 	_, _, err := agentConn.Read(context.Background())
 	require.NoError(t, err)
 

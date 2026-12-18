@@ -37,8 +37,8 @@ func TestShareDetailsShowsCurrentMode(t *testing.T) {
 			}
 			assertRadioChecked(t, body, "mode-relay", "true", relayOnly)
 			assertRadioChecked(t, body, "mode-direct", "false", !relayOnly)
-			assertRadioLabelledBy(t, body, "mode-relay", "mode-relay-title", "Relay (recommended)")
-			assertRadioLabelledBy(t, body, "mode-direct", "mode-direct-title", "Direct")
+			assertRadioLabelledBy(t, body, "mode-relay", "mode-relay-title", "Relay")
+			assertRadioLabelledBy(t, body, "mode-direct", "mode-direct-title", "Direct (recommended)")
 			if !strings.Contains(body, `href="https://share.example.com/i/ABC12345"`) {
 				t.Error("details must link to the share")
 			}
