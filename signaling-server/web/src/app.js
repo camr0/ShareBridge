@@ -528,6 +528,7 @@ function join() {
 
   accountVerified = false
   challengeAwaitingAccount = null
+  accountNotices.forEach(hideSection)
   relayQuotaExceeded = false
   quotaPeriodEnd = null
   directChannelPromise = new Promise((resolve, reject) => {
@@ -755,12 +756,21 @@ function useAnotherAccount() {
   requestSignIn()
 }
 
+// The password form covers the header, so it repeats the notice with the email.
+const accountNotices = ['account-notice', 'password-account-notice']
+
+function showAccountNotice(email) {
+  $('password-account-notice').textContent = 'The sender will see your email: ' + email
+  accountNotices.forEach(showSection)
+}
+
 async function handleAccessMessage(msg) {
   if (msg.type === 'account_rejected') {
     return msg.reason === 'unverified' ? showVerifyEmail(msg.email) : useAnotherAccount()
   }
   if (msg.type === 'account_ok') {
     accountVerified = true
+    showAccountNotice(msg.email)
     msg = challengeAwaitingAccount
     challengeAwaitingAccount = null
     if (!msg) return

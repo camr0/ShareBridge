@@ -12,7 +12,9 @@ Choose **Change password** to replace it. Turn off the switch and confirm to rem
 
 In the agent dashboard, open **Settings** and turn on **Verified accounts** under **Share access**. The switch saves immediately. Recipients then sign in with Google, GitHub, or a ShareBridge account with a verified email before any share opens. The setting applies to new connections on existing and future links and does not end open transfers. It can be combined with the global access password. Turning it off asks for confirmation. Standalone CLI shares read the setting at startup.
 
-The signaling server checks the account and tells the agent only whether it passed. The agent does not learn who the recipient is, and it refuses connections without that confirmation. This check trusts the signaling server. Use the global access password when a share must stay closed even if that server is compromised.
+The signaling server checks the account and tells the agent whether it passed and the recipient's verified email address. The agent refuses connections without that confirmation. The email is as trustworthy as the signaling server: a compromised server could let someone in or name the wrong person. Use the global access password when a share must stay closed even if that server is compromised.
+
+Recipients see a notice that the sender will see their email, on the sign-in page and again when the share opens. The server sends no email address for shares opened while the setting is off.
 
 Deploy the signaling server before turning the setting on. With an older server, every connection is refused. ShareBridge email accounts need working SMTP on the server to become verified.
 

@@ -39,7 +39,8 @@ type Message struct {
 	ExpiresAt   string          `json:"expires_at,omitempty"`
 
 	// Set by the signaling server, never copied from the browser.
-	AccountVerified bool `json:"account_verified,omitempty"`
+	AccountVerified bool   `json:"account_verified,omitempty"`
+	AccountEmail    string `json:"account_email,omitempty"`
 }
 
 type RegisterShareOptions struct {

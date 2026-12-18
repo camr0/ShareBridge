@@ -232,6 +232,7 @@ func handleAuthOK(ctx context.Context, conn *websocket.Conn, h *hub.Hub, app cor
 			"type":       "relay_prepare",
 			"sid":        sid,
 			"code":       msg.Code,
+			"conn_id":    msg.ConnID,
 			"expires_at": expiresAt.Format(time.RFC3339),
 			"relay_jwt":  agentJWT,
 		})

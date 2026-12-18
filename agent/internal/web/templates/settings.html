@@ -37,7 +37,7 @@
         <label class="switch-row" for="require-account">
             <span>
                 <span class="setting-head"><strong id="require-account-name">Verified accounts</strong> <small role="status"></small></span>
-                <small id="require-account-help">Recipients sign in with Google, GitHub or ShareBridge.</small>
+                <small id="require-account-help">Recipients sign in with Google, GitHub or ShareBridge. They are told that you will see their email.</small>
             </span>
             <input type="checkbox" role="switch" id="require-account" name="require_account" {{if .Config.RequireAccount}}checked{{end}}
                 aria-labelledby="require-account-name" aria-describedby="require-account-help"
