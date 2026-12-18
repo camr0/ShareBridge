@@ -152,7 +152,7 @@ describe('CreateShareModal', () => {
     expect(errorMsg?.textContent).toContain('Failed to create ShareBridge share')
   })
 
-  it('renders explicit Relay and Direct choices in recommended order without TURN copy', () => {
+  it('renders explicit Relay and Direct choices in recommended order', () => {
     const wrapper = mountModal()
     const options = Array.from(document.querySelectorAll('[data-testid$="-option"]'))
 
@@ -168,7 +168,6 @@ describe('CreateShareModal', () => {
     expect(findEl('direct-option')?.querySelector('span span')?.textContent?.trim()).toBe(
       'Peer-to-peer, quota-free.'
     )
-    expect(document.body.textContent).not.toContain('TURN')
     wrapper.unmount()
   })
 

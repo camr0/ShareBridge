@@ -32,7 +32,6 @@ type daemonProvider interface {
 	CreateSession(ctx context.Context, shareURL, shareType, password string, expiry time.Duration, maxDownloads int, relayOnly bool) (string, error)
 	RevokeSession(code string) error
 	SetRelayOnly(ctx context.Context, code string, relayOnly bool) error
-	HasTURN() bool
 	IsConnected() bool
 	IntegrationStatus(string) string
 	GetUptime() time.Duration
@@ -139,7 +138,6 @@ func (ws *WebServer) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/shares/{code}/details", ws.shareDetailsHandler)
 	mux.Handle("PUT /api/shares/{code}/mode", http.NewCrossOriginProtection().Handler(ws.csrfMiddleware(ws.setShareModeHandler)))
 	mux.HandleFunc("GET /api/status", ws.statusHandler)
-	mux.HandleFunc("GET /api/turn-status", ws.turnStatusHandler)
 	mux.Handle("POST /api/settings/immich/test", http.NewCrossOriginProtection().Handler(ws.csrfMiddleware(ws.testImmichHandler)))
 	mux.HandleFunc("GET /api/settings/integrations", ws.integrationStatusHandler)
 	mux.Handle("PUT /api/settings", http.NewCrossOriginProtection().Handler(ws.csrfMiddleware(ws.saveSettingsHandler)))

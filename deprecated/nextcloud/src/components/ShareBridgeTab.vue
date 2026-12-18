@@ -46,7 +46,6 @@
 			<CreateShareModal
 				v-if="showModal"
 				:file-path="props.node.path"
-				:turn-available="turnAvailable"
 				:default-expiry-hours="defaultExpiryHours"
 				:default-max-downloads="defaultMaxDownloads"
 				:default-relay-only="defaultRelayOnly"
@@ -80,7 +79,6 @@ const loadingShares = ref(false)
 const error = ref('')
 const showModal = ref(false)
 const loadingAgentSettings = ref(true)
-const turnAvailable = ref(false)
 const defaultExpiryHours = ref(24)
 const defaultMaxDownloads = ref(0)
 const defaultRelayOnly = ref<boolean | undefined>(undefined)
@@ -101,7 +99,6 @@ const applyAgentSettings = async () => {
 	loadingAgentSettings.value = true
 	try {
 		const s = await getSettings()
-		turnAvailable.value = s.turn_available
 		defaultExpiryHours.value = s.default_expiry_hours
 		defaultMaxDownloads.value = s.default_max_downloads
 		defaultRelayOnly.value = s.default_relay_only

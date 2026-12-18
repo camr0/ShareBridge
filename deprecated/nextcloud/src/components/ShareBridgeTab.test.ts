@@ -8,7 +8,7 @@ import type { Share } from '../types'
 // Create mutable mock functions that can be controlled in tests
 const mockListShares     = vi.fn().mockResolvedValue([])
 const mockRevokeShare    = vi.fn().mockResolvedValue(undefined)
-const mockGetSettings    = vi.fn().mockResolvedValue({ default_expiry_hours: 24, default_max_downloads: 0, default_relay_only: false, turn_available: false })
+const mockGetSettings    = vi.fn().mockResolvedValue({ default_expiry_hours: 24, default_max_downloads: 0, default_relay_only: false })
 const mockGetNcShareId   = vi.fn().mockResolvedValue('42')
 const mockDeleteOCSShare = vi.fn().mockResolvedValue(undefined)
 const mockDeleteNcShareId = vi.fn().mockResolvedValue(undefined)
@@ -56,7 +56,7 @@ describe('ShareBridgeTab', () => {
         mockDeleteNcShareId.mockClear()
         // Reset to default implementations
         mockListShares.mockResolvedValue([])
-        mockGetSettings.mockResolvedValue({ default_expiry_hours: 24, default_max_downloads: 0, default_relay_only: false, turn_available: false })
+        mockGetSettings.mockResolvedValue({ default_expiry_hours: 24, default_max_downloads: 0, default_relay_only: false })
         mockGetNcShareId.mockResolvedValue('42')
     })
 
@@ -133,7 +133,6 @@ describe('ShareBridgeTab', () => {
             default_expiry_hours: number
             default_max_downloads: number
             default_relay_only: boolean
-            turn_available: boolean
         }) => void
         mockGetSettings.mockImplementationOnce(() => new Promise(resolve => { resolveSettings = resolve }))
 
@@ -148,7 +147,6 @@ describe('ShareBridgeTab', () => {
             default_expiry_hours: 24,
             default_max_downloads: 0,
             default_relay_only: false,
-            turn_available: false,
         })
         await flushPromises()
         await createButton.trigger('click')

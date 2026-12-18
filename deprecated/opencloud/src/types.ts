@@ -28,5 +28,4 @@ export interface AgentSettings {
   default_expiry_hours: number
   default_max_downloads: number
   default_relay_only: boolean
-  turn_available: boolean
 }

@@ -14,7 +14,7 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 	"sharebridge/server/internal/config"
 	"sharebridge/server/internal/hub"
-	"sharebridge/server/internal/turn"
+	"sharebridge/server/internal/ice"
 )
 
 type browserMsg struct {
@@ -95,7 +95,7 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 		} else {
 			iceMsg := map[string]any{
 				"type":        "ice_config",
-				"ice_servers": turn.BuildICEConfig(&turn.ICEConfigRequest{STUNURL: cfg.STUNURL}),
+				"ice_servers": ice.BuildICEConfig(cfg.STUNURL),
 				"relay_only":  relayOnly,
 			}
 			if quotaExceeded {

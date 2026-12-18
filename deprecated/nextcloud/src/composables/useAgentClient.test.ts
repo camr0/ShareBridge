@@ -99,7 +99,7 @@ describe('useAgentClient', () => {
     })
 
     it('getSettings fetches the Nextcloud proxy settings endpoint', async () => {
-        const mockSettings = { default_expiry_hours: 24, default_max_downloads: 0, default_relay_only: false, turn_available: true }
+        const mockSettings = { default_expiry_hours: 24, default_max_downloads: 0, default_relay_only: false }
         vi.mocked(axios.get).mockResolvedValue({ data: mockSettings } as never)
 
         const { getSettings } = useAgentClient()

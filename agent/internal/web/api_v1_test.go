@@ -20,7 +20,6 @@ type mockDaemonV1 struct {
 	mu               sync.Mutex
 	cfg              *config.Config
 	sessions         map[string]*daemon.Session
-	hasTURN          bool
 	createSessionErr error
 	setModeErr       error
 }
@@ -104,7 +103,6 @@ func (m *mockDaemonV1) SetRelayOnly(_ context.Context, code string, relayOnly bo
 	return nil
 }
 
-func (m *mockDaemonV1) HasTURN() bool                       { return m.hasTURN }
 func (m *mockDaemonV1) IsConnected() bool                   { return true }
 func (m *mockDaemonV1) GetUptime() time.Duration            { return time.Hour }
 func (m *mockDaemonV1) GetConfigPath() string               { return "" }

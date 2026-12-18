@@ -138,10 +138,6 @@ func (ws *WebServer) statusHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (ws *WebServer) turnStatusHandler(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]bool{"available": ws.daemon != nil && ws.daemon.HasTURN()})
-}
-
 // settingEnvVars names the environment variable that can lock each setting.
 var settingEnvVars = map[string]string{
 	"immich_url":      "IMMICH_URL",

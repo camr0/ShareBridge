@@ -70,7 +70,6 @@
       <CreateShareModal
         v-if="showModal"
         :resource="resource"
-        :turn-available="turnAvailable"
         :default-expiry-hours="defaultExpiryHours"
         :default-max-downloads="defaultMaxDownloads"
         :default-relay-only="defaultRelayOnly"
@@ -102,7 +101,6 @@ const loading = ref(false)
 const error = ref('')
 const showModal = ref(false)
 const loadingAgentSettings = ref(true)
-const turnAvailable = ref(false)
 const defaultExpiryHours = ref(24)
 const defaultMaxDownloads = ref(0)
 const defaultRelayOnly = ref<boolean | undefined>(undefined)
@@ -124,7 +122,6 @@ const applyAgentSettings = async () => {
   loadingAgentSettings.value = true
   try {
     const agentSettings = await getSettings()
-    turnAvailable.value = agentSettings.turn_available
     defaultExpiryHours.value = agentSettings.default_expiry_hours
     defaultMaxDownloads.value = agentSettings.default_max_downloads
     defaultRelayOnly.value = agentSettings.default_relay_only
@@ -177,7 +174,7 @@ watch(
 
 onMounted(async () => {
   if (settings.isConfigured) {
-    // Fetch settings for form defaults and TURN availability
+    // Fetch settings for form defaults
     applyAgentSettings()
   }
 })

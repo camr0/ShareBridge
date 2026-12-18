@@ -85,7 +85,6 @@ const PRESET_EXPIRY_HOURS = [1, 6, 12, 24, 72, 168, 720]
 
 const props = withDefaults(defineProps<{
 	filePath: string
-	turnAvailable?: boolean
 	defaultExpiryHours?: number
 	defaultMaxDownloads?: number
 	defaultRelayOnly?: boolean

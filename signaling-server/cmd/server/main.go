@@ -114,7 +114,6 @@ func main() {
 			e.Record.Set("current_period_usage_gb", 0.0)
 			e.Record.Set("quota_period_start", now)
 			e.Record.Set("quota_period_end", now.Add(30*24*time.Hour))
-			e.Record.Set("turn_baseline_bytes", 0.0)
 			return e.Next()
 		})
 

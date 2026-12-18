@@ -37,7 +37,7 @@ describe('CreateShareModal', () => {
     })
 
     const mountModal = (props = {}) => mount(CreateShareModal, {
-        props: { filePath: '/Documents/report.pdf', turnAvailable: true, ...props },
+        props: { filePath: '/Documents/report.pdf', ...props },
     })
 
     it('renders expiry select with preset options', () => {
@@ -78,11 +78,6 @@ describe('CreateShareModal', () => {
         expect(options[0].find('small').text()).toBe('End-to-end encrypted, hides your IP, and provides consistent performance.')
         expect(options[1].text()).toContain('Direct')
         expect(options[1].find('small').text()).toBe('Peer-to-peer, quota-free.')
-    })
-
-    it('does not render TURN availability copy', () => {
-        const wrapper = mountModal({ turnAvailable: false })
-        expect(wrapper.text()).not.toContain('TURN')
     })
 
     it('shows the Direct advisory only after Direct is selected', async () => {

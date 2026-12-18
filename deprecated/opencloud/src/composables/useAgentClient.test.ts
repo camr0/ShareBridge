@@ -111,7 +111,7 @@ describe('useAgentClient', () => {
 
   it('getSettings fetches /api/v1/settings', async () => {
     setupStore()
-    const mockSettings = { default_expiry_hours: 24, default_max_downloads: 10, default_relay_only: false, turn_available: true }
+    const mockSettings = { default_expiry_hours: 24, default_max_downloads: 10, default_relay_only: false }
     mockFetch.mockResolvedValue({ json: () => Promise.resolve(mockSettings) })
 
     const { getSettings } = useAgentClient()

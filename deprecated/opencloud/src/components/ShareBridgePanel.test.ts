@@ -13,7 +13,6 @@ type AgentSettings = {
   default_expiry_hours: number
   default_max_downloads: number
   default_relay_only: boolean
-  turn_available: boolean
 }
 
 const deferred = <T>() => {
@@ -30,11 +29,11 @@ vi.mock('../composables/useAgentClient', () => ({
   useAgentClient: () => ({
     listShares: mockListShares,
     revokeShare: mockRevokeShare,
-    getSettings: mockGetSettings,  // called in onMounted for turnAvailable
+    getSettings: mockGetSettings,
   }),
 }))
 vi.mock('./ShareCard.vue', () => ({ default: { template: '<div data-testid="share-card">{{ share.code }}</div>', props: ['share'] } }))
-vi.mock('./CreateShareModal.vue', () => ({ default: { name: 'CreateShareModal', template: '<div data-testid="create-modal" />', props: ['resource', 'turnAvailable', 'defaultExpiryHours', 'defaultMaxDownloads', 'defaultRelayOnly'], emits: ['close', 'created'] } }))
+vi.mock('./CreateShareModal.vue', () => ({ default: { name: 'CreateShareModal', template: '<div data-testid="create-modal" />', props: ['resource', 'defaultExpiryHours', 'defaultMaxDownloads', 'defaultRelayOnly'], emits: ['close', 'created'] } }))
 
 const makeShare = (code = 'abc123'): Share => ({
   code,
@@ -69,7 +68,6 @@ describe('ShareBridgePanel', () => {
       default_expiry_hours: 24,
       default_max_downloads: 0,
       default_relay_only: false,
-      turn_available: true,
     })
   })
 
@@ -187,7 +185,6 @@ describe('ShareBridgePanel', () => {
       default_expiry_hours: 24,
       default_max_downloads: 0,
       default_relay_only: true,
-      turn_available: true,
     })
     await flushPromises()
   })
@@ -205,7 +202,6 @@ describe('ShareBridgePanel', () => {
       default_expiry_hours: 24,
       default_max_downloads: 0,
       default_relay_only: false,
-      turn_available: true,
     })
     await flushPromises()
 

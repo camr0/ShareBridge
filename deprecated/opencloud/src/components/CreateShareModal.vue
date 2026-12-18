@@ -90,7 +90,6 @@ const PRESET_EXPIRY_OPTIONS = [1, 6, 12, 24, 72, 168, 720] // hours: 1h, 6h, 12h
 
 const props = withDefaults(defineProps<{
   resource: Resource
-  turnAvailable?: boolean
   defaultExpiryHours?: number
   defaultMaxDownloads?: number
   defaultRelayOnly?: boolean
