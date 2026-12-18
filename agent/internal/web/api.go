@@ -25,15 +25,6 @@ func writeHTML(w http.ResponseWriter, html string) {
 	w.Write([]byte(html))
 }
 
-func parseFormInt(r *http.Request, key string, fallback, minVal int) int {
-	if val := r.FormValue(key); val != "" {
-		if parsed, err := strconv.Atoi(val); err == nil && parsed >= minVal {
-			return parsed
-		}
-	}
-	return fallback
-}
-
 func renderFragment(w http.ResponseWriter, name string, data any) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := fragmentTemplates.ExecuteTemplate(w, name, data); err != nil {
