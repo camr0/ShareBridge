@@ -3,7 +3,6 @@ package web
 import (
 	"fmt"
 	"net/http"
-	"os"
 	"runtime"
 	"strings"
 	"time"
@@ -19,20 +18,18 @@ type pageData struct {
 	GoVersion  string
 	ConfigPath string
 	Config     config.Config
-	EnvManaged envManagedData
+
+	ServerURL, APIKey, OpenCloudHost, NextcloudHost textSetting
 }
 
-type envManagedField struct {
-	ID  string
-	Var string
+// textSetting is a typed-in setting with its own Save button.
+type textSetting struct {
+	Key, Label, Value, Placeholder, Help string
+	NeedsRestart                         bool
 }
 
-type envManagedData struct {
-	SignalingURL  envManagedField
-	APIKey        envManagedField
-	AllowedHost   envManagedField
-	NCAllowedHost envManagedField
-}
+// EnvVar names the environment variable that locks the setting, if any.
+func (s textSetting) EnvVar() string { return settingLockedBy(s.Key) }
 
 type sessionData struct {
 	Code               string
@@ -89,22 +86,29 @@ func (ws *WebServer) settingsHandler(w http.ResponseWriter, r *http.Request) {
 		Title:      "Settings",
 		ActivePage: "settings",
 		Config:     cfg,
-		EnvManaged: envManagedData{
-			SignalingURL:  envManagedIfSet("signaling-url-managed", "SIGNALING_SERVER"),
-			APIKey:        envManagedIfSet("api-key-managed", "SHAREBRIDGE_API_KEY"),
-			AllowedHost:   envManagedIfSet("allowed-host-managed", "ALLOWED_SHAREBRIDGE_HOST"),
-			NCAllowedHost: envManagedIfSet("nc-allowed-host-managed", "NC_ALLOWED_SHAREBRIDGE_HOST"),
-		},
 		GoVersion:  runtime.Version(),
 		ConfigPath: configPath,
-	})
-}
 
-func envManagedIfSet(id, name string) envManagedField {
-	if os.Getenv(name) != "" {
-		return envManagedField{ID: id, Var: name}
-	}
-	return envManagedField{}
+		ServerURL: textSetting{
+			Key: "signaling_url", Label: "Server URL", Value: cfg.SignalingURL, NeedsRestart: true,
+			Placeholder: "wss://share.example.com",
+		},
+		APIKey: textSetting{
+			Key: "api_key", Label: "API key", Value: cfg.APIKey, NeedsRestart: true,
+			Placeholder: "ocs_...",
+			Help:        "Create a key on the Account page of your ShareBridge signaling server. It is shown only once.",
+		},
+		OpenCloudHost: textSetting{
+			Key: "allowed_host", Label: "OpenCloud allowed host", Value: cfg.AllowedHost,
+			Placeholder: "opencloud.example.com",
+			Help:        "Hostname of your OpenCloud instance. Also required to create OpenCloud shares from the dashboard.",
+		},
+		NextcloudHost: textSetting{
+			Key: "nc_allowed_host", Label: "Nextcloud allowed host", Value: cfg.NCAllowedHost,
+			Placeholder: "nextcloud.example.com",
+			Help:        "Hostname of your Nextcloud instance. Also required to create Nextcloud shares from the dashboard.",
+		},
+	})
 }
 
 func formatUptime(start time.Time) string {

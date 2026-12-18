@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"sharebridge/agent/internal/config"
@@ -174,6 +176,80 @@ func (ws *WebServer) turnStatusHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"available": ws.daemon != nil && ws.daemon.HasTURN()})
 }
 
+// settingEnvVars names the environment variable that can lock each setting.
+var settingEnvVars = map[string]string{
+	"signaling_url":   "SIGNALING_SERVER",
+	"api_key":         "SHAREBRIDGE_API_KEY",
+	"allowed_host":    "ALLOWED_SHAREBRIDGE_HOST",
+	"nc_allowed_host": "NC_ALLOWED_SHAREBRIDGE_HOST",
+}
+
+// settingLockedBy returns the environment variable managing a setting, or "".
+func settingLockedBy(key string) string {
+	if name := settingEnvVars[key]; name != "" && os.Getenv(name) != "" {
+		return name
+	}
+	return ""
+}
+
+func parseWholeNumber(value string, minVal int) (int, error) {
+	n, err := strconv.Atoi(value)
+	if err != nil || n < minVal {
+		return 0, fmt.Errorf("Enter a whole number, %d or more.", minVal)
+	}
+	return n, nil
+}
+
+func parseSwitch(value string) (bool, error) {
+	if value != "true" && value != "false" {
+		return false, errors.New("Use true or false.")
+	}
+	return value == "true", nil
+}
+
+// applySetting validates one submitted field and writes it to cfg.
+func applySetting(cfg *config.Config, key, value string) error {
+	if name := settingLockedBy(key); name != "" {
+		return fmt.Errorf("This is set by %s and cannot be changed here.", name)
+	}
+	var err error
+	switch key {
+	case "signaling_url":
+		u, parseErr := url.Parse(strings.TrimSpace(value))
+		if parseErr != nil || (u.Scheme != "ws" && u.Scheme != "wss") || u.Hostname() == "" {
+			return errors.New("Enter a server URL that starts with wss:// or ws://.")
+		}
+		cfg.SignalingURL = u.String()
+	case "api_key":
+		if cfg.APIKey = strings.TrimSpace(value); cfg.APIKey == "" {
+			return errors.New("Enter an API key.")
+		}
+	case "allowed_host":
+		cfg.AllowedHost = strings.TrimSpace(value)
+	case "nc_allowed_host":
+		cfg.NCAllowedHost = strings.TrimSpace(value)
+	case "default_expiry_hours":
+		cfg.DefaultExpiry, err = parseWholeNumber(value, 1)
+	case "default_max_downloads":
+		cfg.DefaultMaxDownloads, err = parseWholeNumber(value, 0)
+	case "default_relay_only":
+		cfg.DefaultRelayOnly, err = parseSwitch(value)
+	case "require_account":
+		cfg.RequireAccount, err = parseSwitch(value)
+	case "share_password":
+		cfg.SharePassword, err = config.HashSharePassword(value)
+	case "clear_share_password":
+		var remove bool
+		if remove, err = parseSwitch(value); remove {
+			cfg.SharePassword = ""
+		}
+	default:
+		return fmt.Errorf("Unknown setting %q.", key)
+	}
+	return err
+}
+
+// saveSettingsHandler updates only the submitted fields, all or none.
 func (ws *WebServer) saveSettingsHandler(w http.ResponseWriter, r *http.Request) {
 	if ws.daemon == nil {
 		http.Error(w, "Daemon not available", http.StatusInternalServerError)
@@ -183,59 +259,29 @@ func (ws *WebServer) saveSettingsHandler(w http.ResponseWriter, r *http.Request)
 		http.Error(w, fmt.Sprintf("parse form: %v", err), http.StatusBadRequest)
 		return
 	}
-
-	password := r.PostFormValue("share_password")
-	clearPassword := r.PostFormValue("clear_share_password") == "true"
-	if clearPassword && password != "" {
+	if len(r.PostForm) == 0 {
+		http.Error(w, "No settings were submitted.", http.StatusBadRequest)
+		return
+	}
+	if r.PostForm.Has("share_password") && r.PostForm.Has("clear_share_password") {
 		http.Error(w, "Choose either a new password or removal.", http.StatusBadRequest)
 		return
 	}
+
 	ws.settingsMu.Lock()
 	defer ws.settingsMu.Unlock()
 	cfg := *ws.daemon.GetConfig()
-	previousPassword := cfg.SharePassword
-	if clearPassword {
-		cfg.SharePassword = ""
-	} else if password != "" {
-		verifier, err := config.HashSharePassword(password)
-		if errors.Is(err, config.ErrSharePasswordLength) {
+	for key := range r.PostForm {
+		if err := applySetting(&cfg, key, r.PostForm.Get(key)); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if err != nil {
-			http.Error(w, "Could not set the shared password.", http.StatusInternalServerError)
-			return
-		}
-		cfg.SharePassword = verifier
-	}
-	if r.PostFormValue("settings_scope") == "access" {
-		cfg.RequireAccount = r.PostFormValue("require_account") == "true"
-	} else {
-		for _, field := range []struct {
-			env, key string
-			dst      *string
-		}{
-			{"SIGNALING_SERVER", "signaling_url", &cfg.SignalingURL},
-			{"SHAREBRIDGE_API_KEY", "api_key", &cfg.APIKey},
-			{"ALLOWED_SHAREBRIDGE_HOST", "allowed_host", &cfg.AllowedHost},
-			{"NC_ALLOWED_SHAREBRIDGE_HOST", "nc_allowed_host", &cfg.NCAllowedHost},
-		} {
-			if os.Getenv(field.env) == "" {
-				*field.dst = r.FormValue(field.key)
-			}
-		}
-		cfg.DefaultExpiry = parseFormInt(r, "default_expiry_hours", cfg.DefaultExpiry, 1)
-		cfg.DefaultMaxDownloads = parseFormInt(r, "default_max_downloads", cfg.DefaultMaxDownloads, 0)
-		cfg.DefaultRelayOnly = r.FormValue("default_relay_only") == "true"
 	}
 	if err := ws.daemon.SaveConfig(&cfg); err != nil {
 		http.Error(w, fmt.Sprintf("save config: %v", err), http.StatusInternalServerError)
 		return
 	}
-	if cfg.SharePassword != previousPassword {
-		w.Header().Set("HX-Refresh", "true")
-	}
-	writeHTML(w, `<div class="success"><p>Settings saved successfully!</p></div>`)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func formatExpiry(expiresAt time.Time) string {

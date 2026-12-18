@@ -4,7 +4,7 @@
     <id>sharebridge</id>
     <name>ShareBridge</name>
     <summary>Share files externally via ShareBridge</summary>
-    <description>Native Nextcloud Files sidebar integration for one-click ShareBridge sharing.</description>
+    <description>Deprecated: this app will be removed in a future release. Native Nextcloud Files sidebar integration for one-click ShareBridge sharing.</description>
     <version>0.1.0</version>
     <licence>AGPL</licence>
     <author>ShareBridge</author>

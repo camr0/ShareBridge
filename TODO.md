@@ -45,7 +45,7 @@ The [agent](agent/internal/directwt/server.go) currently advertises IPv4 interfa
 
 See [Recipient access rules](docs/recipient-access.md) for the proposed setup flow, examples, and acceptance tests. These policies govern people opening links. Agent dashboard login is separate.
 
-- [x] Add an optional **Shared password** in agent settings for new connections to all shares, including Immich quick shares. Keep **Anyone with the link** as the default when the source has no password.
+- [x] Add an optional **Global access password** in agent settings for new connections to all shares, including Immich quick shares. Keep **Anyone with the link** as the default when the source has no password.
 - [ ] Offer the policy choice during initial setup. Show the effective policy on each link and explain when two passwords are required.
 - [x] Add **Verified accounts** in agent settings. Anyone with the link can open it after signing in with a verified Google, GitHub, or ShareBridge account.
 - [ ] Build **Owner approval** on Verified accounts. Require a verified email address on a per-share invite list set by the agent.
@@ -63,11 +63,13 @@ See [Recipient access rules](docs/recipient-access.md) for the proposed setup fl
 ## Delivery and website
 
 - [ ] Add a private GHCR build workflow for the signaling server following the agent image pattern.
+- [ ] Later: add a **Retro** option next to the light, dark and system themes, styled like a hardware control panel. See the [screenshot](docs/design/retro-theme.png) and [interactive mock-up](docs/design/retro-theme.html). It needs its own version of every page.
 - [ ] Reuse the [three-lane transport diagram](docs/diagrams/multilane-transport.html) when documenting media and download concurrency on the website.
 
 ## Refactor and cleanup
 
 - [ ] Review responsibilities in [daemon.go](agent/internal/daemon/daemon.go), [manager.go](agent/internal/transfer/manager.go) and [app.js](signaling-server/web/src/app.js). Split them along tested boundaries and assess how much duplication can be removed before setting a line-count target.
 - [ ] Audit `agent/forks/_bbr` and other Pion fork remnants for removal. Once transport investigations finish, archive reproducible results and retire unused `benchdirect` code, `agent/run_*.sh` scripts and `*_results.jsonl` files.
+- [ ] Once a release has carried the deprecation notice, remove `extensions/opencloud`, `extensions/nextcloud`, their agent settings and the `/api/v1` endpoints only they use. Decide then whether OpenCloud and Nextcloud shares created from the dashboard still need the allowed hosts.
 - [ ] Consolidate the identical `signaling-server/web/sw.js` and `web/src/sw.js` files while preserving their deployment paths.
 - [ ] Review smaller alternatives to vendored `hash-wasm` and compare hashing speed and integrity checks.

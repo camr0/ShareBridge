@@ -1,165 +1,170 @@
-{{define "env-note"}}{{if .Var}}<small id="{{.ID}}" class="env-managed-note">Managed by environment variable <code>{{.Var}}</code>. Remove it to edit this in the UI.</small>{{end}}{{end}}
+{{define "text-setting"}}
+<form class="setting" method="post" autocomplete="off" novalidate data-setting{{if .NeedsRestart}} data-saved="Saved. Restart the agent to use it."{{end}}>
+    <div class="setting-head">
+        <label id="{{.Key}}-label" for="{{.Key}}">{{if .EnvVar}}<svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><rect x="4.5" y="10" width="15" height="11" rx="2"/><path d="M7.5 10V7a4.5 4.5 0 0 1 9 0v3M12 15v1"/></svg>{{end}}{{.Label}}</label>
+        <small id="{{.Key}}-status" role="status"></small>
+    </div>
+    {{if .EnvVar}}
+    <input type="text" id="{{.Key}}" name="{{.Key}}" value="{{if eq .Key "api_key"}}••••••••••••••••{{else}}{{.Value}}{{end}}" disabled aria-describedby="{{.Key}}-help">
+    <small id="{{.Key}}-help">Set by <code>{{.EnvVar}}</code></small>
+    {{else}}
+    <div class="field-row">
+        <input type="{{if eq .Key "api_key"}}password{{else}}text{{end}}" id="{{.Key}}" name="{{.Key}}" value="{{.Value}}"
+            placeholder="{{.Placeholder}}" autocapitalize="off" spellcheck="false" aria-describedby="{{.Key}}-status{{if .Help}} {{.Key}}-help{{end}}">
+        {{if eq .Key "api_key"}}<button type="button" class="secondary" id="{{.Key}}-reveal" data-reveal="{{.Key}}" aria-labelledby="{{.Key}}-reveal {{.Key}}-label">Show</button>{{end}}
+    </div>
+    {{with .Help}}<small id="{{$.Key}}-help">{{.}}</small>{{end}}
+    <div class="setting-actions" hidden>
+        <button type="submit">Save</button>
+        <button type="reset">Cancel</button>
+    </div>
+    {{end}}
+</form>
+{{end}}
+
 {{define "content"}}
-<section class="access-stage">
-    <form class="access-settings" method="post" hx-put="/api/settings" hx-target="#access-result"
-        hx-on::response-error="document.getElementById('access-result').textContent = event.detail.xhr.responseText">
-        <input type="hidden" name="settings_scope" value="access">
-        <h2>Share access</h2>
-        <p>Choose what recipients need to open any share on this agent.</p>
-        <label class="access-switch" for="require-account">
-            <span>Verified accounts
-                <small>Anyone with the link can open it after signing in with Google, GitHub or ShareBridge.</small>
+<div class="page-header">
+    <h2>Settings</h2>
+</div>
+
+<article>
+    <header>
+        <h2><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2 3.5 5.5v5c0 5.5 3.5 9 8.5 11.5 5-2.5 8.5-6 8.5-11.5v-5zM8.5 12l2.4 2.4L16 9"/></svg>Share access</h2>
+        <p>Changes apply to new connections on existing and future links.</p>
+    </header>
+
+    <form method="post" autocomplete="off" novalidate data-setting>
+        <label class="switch-row" for="require-account">
+            <span>
+                <span class="setting-head"><strong id="require-account-name">Verified accounts</strong> <small role="status"></small></span>
+                <small id="require-account-help">Recipients sign in with Google, GitHub or ShareBridge.</small>
             </span>
-            <input type="checkbox" role="switch" id="require-account" name="require_account" value="true" {{if .Config.RequireAccount}}checked{{end}}>
+            <input type="checkbox" role="switch" id="require-account" name="require_account" {{if .Config.RequireAccount}}checked{{end}}
+                aria-labelledby="require-account-name" aria-describedby="require-account-help"
+                data-confirm="Stop requiring sign-in?"
+                data-confirm-text="New connections to every link will open without an account. Passwords still apply."
+                data-confirm-action="Stop requiring sign-in">
         </label>
-        <label class="access-switch" for="access-enabled">Shared password
-            <input type="checkbox" role="switch" id="access-enabled" {{if .Config.SharePassword}}checked{{end}}
-                onchange="document.getElementById('access-fields').hidden = !this.checked; document.getElementById('share-password').disabled = !this.checked; document.getElementById('remove-password').disabled = this.checked">
-        </label>
-        <input id="remove-password" type="hidden" name="clear_share_password" value="true" {{if .Config.SharePassword}}disabled{{end}}>
-        <div id="access-fields" {{if not .Config.SharePassword}}hidden{{end}}>
-            <label for="share-password">{{if .Config.SharePassword}}New ShareBridge password{{else}}ShareBridge password{{end}}</label>
-            <input type="password" id="share-password" name="share_password" minlength="12" {{if not .Config.SharePassword}}disabled required{{end}}
-                autocomplete="new-password" aria-describedby="share-password-help"
-                placeholder="{{if .Config.SharePassword}}Leave blank to keep current password{{else}}At least 12 characters{{end}}">
-            <small id="share-password-help">Use at least 12 characters. If a share has its own password, recipients will need both.</small>
-        </div>
-        {{if .Config.SharePassword}}<small class="remove-warning">Saving will remove the ShareBridge password from all links. Individual share passwords still apply.</small>{{end}}
-        <small>Changes apply to new connections on existing and future links. Your dashboard password stays separate.</small>
-        <button type="submit">Save access settings</button>
-        <div id="access-result" role="status"></div>
     </form>
+
+    <form id="access-switch" method="post" autocomplete="off">
+        <label class="switch-row" for="access-enabled">
+            <span>
+                <span class="setting-head"><strong id="access-name">Global access password</strong> <small role="status"></small></span>
+                <small id="access-help">One password for every link on this agent. If a share also has its own password, for example in Immich, recipients need both.</small>
+            </span>
+            <input type="checkbox" role="switch" id="access-enabled" {{if .Config.SharePassword}}checked{{end}}
+                aria-labelledby="access-name" aria-describedby="access-help"
+                data-confirm="Remove the global access password?"
+                data-confirm-text="New connections to every link will stop asking for it. Passwords set on individual shares still apply."
+                data-confirm-action="Remove password">
+        </label>
+        <button type="button" id="access-change" class="link-button" {{if not .Config.SharePassword}}hidden{{end}}>Change password</button>
+    </form>
+
+    <form id="access-form" method="post" autocomplete="off" novalidate hidden>
+        <p id="access-pending"></p>
+        <div class="setting-head">
+            <label id="share-password-label" for="share-password">New global access password</label>
+            <small id="share-password-status" role="status"></small>
+        </div>
+        <div class="field-row">
+            <input type="password" id="share-password" name="share_password" autocomplete="new-password"
+                placeholder="At least 8 characters" aria-describedby="share-password-status access-pending share-password-help">
+            <button type="button" class="secondary" id="share-password-reveal" data-reveal="share-password" aria-labelledby="share-password-reveal share-password-label">Show</button>
+        </div>
+        <small id="share-password-help">Use at least 8 characters. A longer passphrase of several words is much harder to guess.</small>
+        <div class="setting-actions">
+            <button type="submit">Set password</button>
+            <button type="reset">Cancel</button>
+        </div>
+    </form>
+
+    <p class="note"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M12 11v5m0-9v.2"/></svg>Your dashboard password is separate.</p>
+</article>
+
+<article>
+    <header>
+        <h2><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h5m4 0h7M4 12h10m4 0h2M4 18h2m4 0h10"/><circle cx="11" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg>Defaults for new shares</h2>
+    </header>
+    <div class="settings-grid">
+        <form class="setting" method="post" autocomplete="off" novalidate data-setting>
+            <div class="setting-head"><label for="default-expiry">Expiry</label> <small role="status"></small></div>
+            <select id="default-expiry" name="default_expiry_hours">
+                {{if not (eq .Config.DefaultExpiry 1 6 12 24 72 168)}}<option value="{{.Config.DefaultExpiry}}" selected>{{.Config.DefaultExpiry}} hours</option>{{end}}
+                <option value="1"   {{if eq .Config.DefaultExpiry 1}}selected{{end}}>1 hour</option>
+                <option value="6"   {{if eq .Config.DefaultExpiry 6}}selected{{end}}>6 hours</option>
+                <option value="12"  {{if eq .Config.DefaultExpiry 12}}selected{{end}}>12 hours</option>
+                <option value="24"  {{if eq .Config.DefaultExpiry 24}}selected{{end}}>24 hours</option>
+                <option value="72"  {{if eq .Config.DefaultExpiry 72}}selected{{end}}>3 days</option>
+                <option value="168" {{if eq .Config.DefaultExpiry 168}}selected{{end}}>7 days</option>
+            </select>
+        </form>
+        <form class="setting" method="post" autocomplete="off" novalidate data-setting>
+            <div class="setting-head"><label for="default-max-downloads">Max downloads</label> <small id="max-downloads-status" role="status"></small></div>
+            <input type="number" id="default-max-downloads" name="default_max_downloads" value="{{.Config.DefaultMaxDownloads}}"
+                min="0" inputmode="numeric" aria-describedby="max-downloads-status max-downloads-help">
+            <small id="max-downloads-help">0 = unlimited</small>
+        </form>
+        <form class="setting" method="post" autocomplete="off" novalidate data-setting>
+            <div class="setting-head"><label for="default-mode">Connection mode</label> <small role="status"></small></div>
+            <select id="default-mode" name="default_relay_only">
+                <option value="true"  {{if .Config.DefaultRelayOnly}}selected{{end}}>Relay (recommended)</option>
+                <option value="false" {{if not .Config.DefaultRelayOnly}}selected{{end}}>Direct</option>
+            </select>
+        </form>
+    </div>
+</article>
+
+<article>
+    <header>
+        <h2><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><rect x="2.5" y="3" height="7" width="19" rx="2"/><rect x="2.5" y="14" height="7" width="19" rx="2"/><path d="M6 6.5h.6M6 17.5h.6"/></svg>Connection</h2>
+    </header>
+    <div class="settings-grid">
+        {{template "text-setting" .ServerURL}}
+        {{template "text-setting" .APIKey}}
+    </div>
+
+    <details>
+        <summary>
+            <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h5a3 3 0 1 1 6 0h5v5a3 3 0 1 0 0 6v5h-5a3 3 0 1 0-6 0H4v-5a3 3 0 1 0 0-6Z"/></svg>
+            OpenCloud and Nextcloud extensions <span class="badge badge-deprecated">Deprecated</span>
+        </summary>
+        <small>Both extensions are deprecated and will be removed in a future release.</small>
+        <div class="settings-grid">
+            {{template "text-setting" .OpenCloudHost}}
+            {{template "text-setting" .NextcloudHost}}
+        </div>
+        <div class="agent-row"><strong>Agent URL</strong><code>http://localhost:{{.Config.UIPort}}</code></div>
+        <div class="agent-row">
+            <strong>Agent API key</strong><code id="agent-api-key">{{.Config.AgentAPIKey}}</code>
+            <small role="status"></small>
+            <button type="button" class="secondary" data-copy="agent-api-key" aria-label="Copy agent API key">Copy</button>
+        </div>
+    </details>
+</article>
+
+<section class="about">
+    <h2>About this agent</h2>
+    <dl>
+        <div><dt>Version</dt><dd>{{.Version}}</dd></div>
+        <div><dt>Uptime</dt><dd>{{.Uptime}}</dd></div>
+        <div><dt>Go version</dt><dd>{{.GoVersion}}</dd></div>
+        <div><dt>Config path</dt><dd>{{.ConfigPath}}</dd></div>
+    </dl>
 </section>
 
-<article>
-    <header>
-        <hgroup>
-            <h2>Settings</h2>
-            <p>Configure your agent connection and defaults</p>
-        </hgroup>
-    </header>
-
-    <form method="post" hx-put="/api/settings" hx-target="#settings-result"
-        hx-on::response-error="document.getElementById('settings-result').textContent = event.detail.xhr.responseText">
-        <fieldset>
-            <legend>Signaling server</legend>
-            <div class="grid">
-                <label for="signaling-url">
-                    Server URL
-                    <input type="url" id="signaling-url" name="signaling_url"
-                        placeholder="wss://share.example.com" value="{{.Config.SignalingURL}}" required
-                        {{if .EnvManaged.SignalingURL.Var}}disabled aria-describedby="{{.EnvManaged.SignalingURL.ID}}"{{end}}>
-                    {{template "env-note" .EnvManaged.SignalingURL}}
-                </label>
-                <label for="api-key">
-                    API key
-                    <div class="api-key-row">
-                        <input type="password" id="api-key" name="api_key"
-                            placeholder="ocs_..." value="{{.Config.APIKey}}"
-                            {{if .EnvManaged.APIKey.Var}}disabled aria-describedby="{{.EnvManaged.APIKey.ID}}"{{end}}>
-                        <button type="button" {{if .EnvManaged.APIKey.Var}}disabled{{end}}
-                            onclick="var inp=document.getElementById('api-key'); inp.type=inp.type==='password'?'text':'password'; this.textContent=inp.type==='password'?'Show':'Hide'">Show</button>
-                    </div>
-                    {{template "env-note" .EnvManaged.APIKey}}
-                    <small>Key shown once on creation — enter from your OpenCloud instance</small>
-                </label>
-            </div>
-        </fieldset>
-
-        <fieldset>
-            <legend>OpenCloud</legend>
-            <label for="allowed-host">
-                Allowed host
-                <input type="text" id="allowed-host" name="allowed_host"
-                    placeholder="opencloud.example.com" value="{{.Config.AllowedHost}}"
-                    {{if .EnvManaged.AllowedHost.Var}}disabled aria-describedby="{{.EnvManaged.AllowedHost.ID}}"{{end}}>
-                {{template "env-note" .EnvManaged.AllowedHost}}
-                <small>Hostname of your OpenCloud instance (used for CORS)</small>
-            </label>
-        </fieldset>
-
-        <fieldset>
-            <legend>Nextcloud</legend>
-            <label for="nc-allowed-host">
-                Allowed host
-                <input type="text" id="nc-allowed-host" name="nc_allowed_host"
-                    placeholder="nextcloud.example.com" value="{{.Config.NCAllowedHost}}"
-                    {{if .EnvManaged.NCAllowedHost.Var}}disabled aria-describedby="{{.EnvManaged.NCAllowedHost.ID}}"{{end}}>
-                {{template "env-note" .EnvManaged.NCAllowedHost}}
-                <small>Hostname of your Nextcloud instance (used for CORS)</small>
-            </label>
-        </fieldset>
-
-        <fieldset>
-            <legend>Default share settings</legend>
-            <div class="grid">
-                <label for="default-expiry">
-                    Default expiry
-                    <select id="default-expiry" name="default_expiry_hours">
-                        <option value="1"   {{if eq .Config.DefaultExpiry 1}}selected{{end}}>1 hour</option>
-                        <option value="6"   {{if eq .Config.DefaultExpiry 6}}selected{{end}}>6 hours</option>
-                        <option value="12"  {{if eq .Config.DefaultExpiry 12}}selected{{end}}>12 hours</option>
-                        <option value="24"  {{if eq .Config.DefaultExpiry 24}}selected{{end}}>24 hours (1 day)</option>
-                        <option value="72"  {{if eq .Config.DefaultExpiry 72}}selected{{end}}>3 days</option>
-                        <option value="168" {{if eq .Config.DefaultExpiry 168}}selected{{end}}>7 days</option>
-                    </select>
-                </label>
-                <label for="default-max-downloads">
-                    Default max downloads
-                    <input type="number" id="default-max-downloads" name="default_max_downloads"
-                        placeholder="10" value="{{.Config.DefaultMaxDownloads}}" min="0">
-                    <small>0 = unlimited</small>
-                </label>
-                <label for="default-mode">
-                    Default connection mode
-                    <select id="default-mode" name="default_relay_only">
-                        <option value="true"  {{if .Config.DefaultRelayOnly}}selected{{end}}>Relay (recommended)</option>
-                        <option value="false" {{if not .Config.DefaultRelayOnly}}selected{{end}}>Direct</option>
-                    </select>
-                </label>
-            </div>
-        </fieldset>
-
-        <div class="grid" style="margin-top: 1.5rem;">
-            <button type="submit" class="primary">Save settings</button>
-            <button type="reset">Reset</button>
-        </div>
-
-        <div id="settings-result" role="status"></div>
-    </form>
-</article>
-
-<article>
-    <header><h2>About</h2></header>
-    <table>
-        <tbody>
-            <tr><th>Version</th><td>{{.Version}}</td></tr>
-            <tr><th>Uptime</th><td>{{.Uptime}}</td></tr>
-            <tr><th>Go</th><td>{{.GoVersion}}</td></tr>
-            <tr><th>Config</th><td><code>{{.ConfigPath}}</code></td></tr>
-        </tbody>
-    </table>
-</article>
-
-<article>
-    <header>
-        <hgroup>
-            <h2>Extension configuration</h2>
-            <p>Use these values to configure the ShareBridge OpenCloud extension</p>
-        </hgroup>
-    </header>
-    <table>
-        <tbody>
-            <tr><th>Agent URL</th><td><code>http://localhost:{{.Config.UIPort}}</code></td></tr>
-            <tr>
-                <th>API key</th>
-                <td>
-                    <span id="ext-api-key">{{.Config.AgentAPIKey}}</span>
-                    <button type="button"
-                        onclick="navigator.clipboard.writeText(document.getElementById('ext-api-key').textContent).then(() => { this.textContent='Copied!'; setTimeout(() => this.textContent='Copy', 2000); })">Copy</button>
-                </td>
-            </tr>
-        </tbody>
-    </table>
-</article>
+<dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+    <article>
+        <header><h3 id="confirm-title"></h3></header>
+        <p id="confirm-text"></p>
+        <footer>
+            <form class="grid" method="dialog">
+                <button type="submit" value="confirm"></button>
+                <button type="submit" value="" class="secondary outline" autofocus>Cancel</button>
+            </form>
+        </footer>
+    </article>
+</dialog>
+<script src="/static/settings.js" defer></script>
 {{end}}

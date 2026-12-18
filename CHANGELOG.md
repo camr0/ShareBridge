@@ -13,9 +13,19 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Share pages show which account you are signed in with, with links to account settings and sign out.
 - The album "Download all" button fills as the download progresses and shows the amount received, the estimated total size and the speed.
 
+### Changed
+
+- The agent settings page uses the same card layout throughout, with the OpenCloud and Nextcloud options in a collapsed section. Each setting saves on its own, and turning off an access rule asks for confirmation.
+- The shared password in the agent settings is now called the global access password. Its minimum length is 8 characters instead of 12. Existing passwords keep working.
+
+### Deprecated
+
+- The OpenCloud and Nextcloud extensions. They still work, but will be removed in a future release.
+
 ### Fixed
 
 - Cancelling a browser download over Relay now tells the agent to stop sending the file or album.
+- Agent settings that come from environment variables show as real values instead of looking like placeholder text.
 - Gallery videos start playing when opened instead of waiting for a second click on play.
 
 ## [0.9.0] - 2026-12-15
