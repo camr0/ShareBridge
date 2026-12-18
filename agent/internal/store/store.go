@@ -36,7 +36,7 @@ type SessionEntry struct {
 
 type storeData struct {
 	AgentID               string         `json:"agent_id"`                           // UUID for reconnection
-	RelayStaticPrivateHex string         `json:"relay_static_private_hex,omitempty"` // P-256 private key for relay identity
+	RelayStaticPrivateHex string         `json:"relay_x25519_private_hex,omitempty"` // X25519 private key for relay identity
 	Sessions              []SessionEntry `json:"sessions"`
 }
 
@@ -97,14 +97,14 @@ func (s *Store) GetAgentID() string {
 	return s.data.AgentID
 }
 
-// GetRelayStaticPrivateKey returns the agent's long-lived P-256 relay static private key,
+// GetRelayStaticPrivateKey returns the agent's long-lived X25519 relay static private key,
 // generating one if it doesn't exist. The key is persisted in hex format.
 func (s *Store) GetRelayStaticPrivateKey() ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if s.data.RelayStaticPrivateHex == "" {
-		priv, err := ecdh.P256().GenerateKey(rand.Reader)
+		priv, err := ecdh.X25519().GenerateKey(rand.Reader)
 		if err != nil {
 			return nil, fmt.Errorf("generate relay static key: %w", err)
 		}

@@ -21,6 +21,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- Relay encryption now uses the standard `Noise_NK_25519_AESGCM_SHA256` suite, which fixes a nonce reuse in the old handshake. The agent makes a new Relay key on first start, and the agent and web client must be updated together. Browsers need WebCrypto X25519 to use Relay.
 - The agent settings page uses the same card layout throughout. Each setting saves on its own, and turning off an access rule asks for confirmation.
 - The shared password in the agent settings is now called the global access password. Its minimum length is 8 characters instead of 12. Existing passwords keep working.
 - The agent dashboard is now a status page. Manage shares in Immich.

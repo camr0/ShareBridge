@@ -108,7 +108,7 @@ func (c *Client) Connect(ctx context.Context) error {
 // RegisterShare sends register_share message and waits for the response.
 // It must not call conn.Read directly — all reads go through Listen.
 // The response is delivered via pendingReg, which Listen feeds.
-// relayStaticPub is the hex-encoded P-256 public key for relay identity.
+// relayStaticPub is the hex-encoded X25519 public key for relay identity.
 func (c *Client) RegisterShare(ctx context.Context, shareURL, preferredCode string, relayOnly bool, relayStaticPub string) (string, bool, error) {
 	return c.RegisterShareWithOptions(ctx, RegisterShareOptions{
 		ShareURL:       shareURL,

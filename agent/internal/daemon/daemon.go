@@ -1073,12 +1073,9 @@ func (d *Daemon) handleRelayPrepare(msg signaling.Message) {
 			RelayURL: relayURL, RelayJWT: msg.RelayJWT, StaticPrivate: rawPriv,
 		})
 	} else {
-		var staticPriv *ecdh.PrivateKey
-		if staticPriv, err = ecdh.P256().NewPrivateKey(rawPriv); err == nil {
-			channel, err = relaychannel.NewSecureRelayChannel(relaychannel.SecureRelayConfig{
-				RelayURL: relayURL, RelayJWT: msg.RelayJWT, StaticPrivate: staticPriv,
-			})
-		}
+		channel, err = relaychannel.NewSecureRelayChannel(relaychannel.SecureRelayConfig{
+			RelayURL: relayURL, RelayJWT: msg.RelayJWT, StaticPrivate: rawPriv,
+		})
 	}
 	if err != nil {
 		log.Printf("new relay channel: %v", err)
@@ -1666,9 +1663,9 @@ func hasTURNServer(servers []webrtc.ICEServer) bool {
 	return false
 }
 
-// RelayStaticPubHex derives the hex-encoded P-256 public key from the raw private key bytes.
+// RelayStaticPubHex derives the hex-encoded X25519 public key from the raw private key bytes.
 func RelayStaticPubHex(rawPrivateKey []byte) (string, error) {
-	priv, err := ecdh.P256().NewPrivateKey(rawPrivateKey)
+	priv, err := ecdh.X25519().NewPrivateKey(rawPrivateKey)
 	if err != nil {
 		return "", fmt.Errorf("import relay static key: %w", err)
 	}

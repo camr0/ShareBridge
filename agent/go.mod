@@ -5,6 +5,7 @@ go 1.26.1
 require (
 	github.com/chromedp/chromedp v0.16.0
 	github.com/coder/websocket v1.8.14
+	github.com/flynn/noise v1.1.0
 	github.com/pion/transport/v5 v5.1.7
 	github.com/pion/webrtc/v4 v4.2.30
 	github.com/quic-go/quic-go v0.66.0
