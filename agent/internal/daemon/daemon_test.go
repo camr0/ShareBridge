@@ -151,6 +151,21 @@ func (m *mockStore) SaveSession(session store.SessionEntry) error {
 	return nil
 }
 
+func (m *mockStore) UpdateSession(code string, change func(*store.SessionEntry)) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.saveError != nil {
+		return m.saveError
+	}
+	entry, ok := m.sessions[code]
+	if !ok {
+		return fmt.Errorf("session %s not found", code)
+	}
+	change(&entry)
+	m.sessions[code] = entry
+	return nil
+}
+
 func (m *mockStore) DeleteSession(code string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -203,10 +218,13 @@ func (m *mockSignalingClient) Connect(ctx context.Context) error {
 
 func (m *mockSignalingClient) RegisterShare(ctx context.Context, shareURL, preferredCode string, relayOnly bool, relayStaticPub string) (string, bool, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.registerShare != nil {
-		return m.registerShare(ctx, shareURL, preferredCode, relayOnly, relayStaticPub)
+	registerShare := m.registerShare
+	m.mu.Unlock()
+	if registerShare != nil {
+		return registerShare(ctx, shareURL, preferredCode, relayOnly, relayStaticPub)
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	// Default: generate a unique code
 	if preferredCode != "" {
 		return preferredCode, true, nil
@@ -629,6 +647,9 @@ func TestRevokeSession(t *testing.T) {
 	// Verify session was removed from store
 	if st.GetSession(code) != nil {
 		t.Errorf("session still exists in store after revoke")
+	}
+	if !sigClient.unregisteredCode(code) {
+		t.Errorf("signaling server still lists the share after revoke")
 	}
 }
 
@@ -2328,4 +2349,170 @@ func TestImmichExpiryFollowsSource(t *testing.T) {
 	require.Nil(t, d.GetSession(code))
 	require.Nil(t, d.store.GetSession(code))
 	require.True(t, sig.unregisteredCode(code))
+}
+
+func newImmichSyncTest(t *testing.T, links ...immich.SharedLink) (*Daemon, *mockSignalingClient, *fakeImmichPoller) {
+	t.Helper()
+	d, sig := newTestDaemon(t)
+	d.config.ImmichURL = "http://immich.lan:2283"
+	d.config.ImmichAllowedHost = "immich.lan:2283"
+	poller := &fakeImmichPoller{shares: links}
+	d.newImmichPoller = func() (immichPoller, error) { return poller, nil }
+	require.NoError(t, d.syncImmichShares(t.Context()))
+	return d, sig, poller
+}
+
+func TestImmichRenameUpdatesNameWithoutReregistering(t *testing.T) {
+	const code = "IMMICHNAME1"
+	d, sig, poller := newImmichSyncTest(t, immich.SharedLink{Key: code, Type: "ALBUM", Album: &immich.Album{Name: "Summer"}})
+	require.Equal(t, "Summer", d.GetSession(code).Snapshot().Name)
+
+	poller.shares[0].Album = &immich.Album{Name: "Summer 2026"}
+	require.NoError(t, d.syncImmichShares(t.Context()))
+
+	require.Equal(t, "Summer 2026", d.GetSession(code).Snapshot().Name)
+	require.Equal(t, "Summer 2026", d.store.GetSession(code).Name)
+	require.Len(t, sig.registeredSnapshot(), 1)
+}
+
+func TestImmichExpiryChangeKeepsShareState(t *testing.T) {
+	const code = "IMMICHKEEP1"
+	d, sig, poller := newImmichSyncTest(t, immich.SharedLink{Key: code, Type: "ALBUM"})
+	created := time.Now().Add(-48 * time.Hour).UTC()
+	require.NoError(t, d.store.UpdateSession(code, func(entry *store.SessionEntry) {
+		entry.RelayOnly, entry.Downloads, entry.CreatedAt = false, 7, created
+	}))
+
+	// The first attempt fails, so the state must survive until the next poll.
+	poller.shares[0].ExpiresAt = time.Now().Add(time.Hour).UTC()
+	sig.registerShare = func(context.Context, string, string, bool, string) (string, bool, error) {
+		return "", false, errors.New("offline")
+	}
+	require.Error(t, d.syncImmichShares(t.Context()))
+	sig.registerShare = nil
+	require.NoError(t, d.syncImmichShares(t.Context()))
+
+	got := d.GetSession(code).Snapshot()
+	require.Equal(t, poller.shares[0].ExpiresAt, got.ExpiresAt)
+	require.False(t, got.RelayOnly)
+	require.Equal(t, 7, got.Downloads)
+	require.Equal(t, created, got.CreatedAt)
+	require.Equal(t, got, *d.store.GetSession(code))
+}
+
+func TestSetRelayOnlyChangesNewConnectionsOnly(t *testing.T) {
+	const code = "IMMICHMODE1"
+	expires := time.Now().Add(time.Hour).UTC()
+	d, sig, _ := newImmichSyncTest(t, immich.SharedLink{Key: code, Type: "ALBUM", Password: "********", ExpiresAt: expires})
+	session := d.GetSession(code)
+	open := &mockRelayChannel{closeFn: func() error { t.Error("an open connection was closed"); return nil }}
+	session.relayChannels["open"] = open
+
+	require.NoError(t, d.SetRelayOnly(t.Context(), code, false))
+
+	require.Same(t, session, d.GetSession(code))
+	require.False(t, session.Snapshot().RelayOnly)
+	require.False(t, d.store.GetSession(code).RelayOnly)
+	registered := sig.registeredSnapshot()
+	want := registered[0]
+	want.RelayOnly = false
+	require.Equal(t, want, registered[1], "the server replaces every field on registration")
+	require.Empty(t, sig.unregistered)
+}
+
+func TestSetRelayOnlyFailureKeepsModeAndCorrectsServer(t *testing.T) {
+	for name, reply := range map[string]struct {
+		code string
+		err  error
+	}{
+		"rejected":    {err: errors.New("server error")},
+		"stale reply": {code: "ANOTHERSHARE"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			const code = "IMMICHMODE1"
+			d, sig, _ := newImmichSyncTest(t, immich.SharedLink{Key: code, Type: "ALBUM"})
+			sig.registerShare = func(context.Context, string, string, bool, string) (string, bool, error) {
+				return reply.code, false, reply.err
+			}
+			require.ErrorContains(t, d.SetRelayOnly(t.Context(), code, false), "did not confirm")
+			require.True(t, d.GetSession(code).Snapshot().RelayOnly)
+			require.True(t, d.store.GetSession(code).RelayOnly)
+
+			sig.registerShare = nil
+			d.settleModes(t.Context())
+			d.settleModes(t.Context())
+			registered := sig.registeredSnapshot()
+			require.Len(t, registered, 3, "one correction is enough")
+			require.True(t, registered[2].RelayOnly)
+		})
+	}
+}
+
+func TestSetRelayOnlyTakesTurnsWithOtherShareChanges(t *testing.T) {
+	const code = "IMMICHMODE1"
+	link := immich.SharedLink{Key: code, Type: "ALBUM"}
+	extended := link
+	extended.ExpiresAt = time.Now().Add(time.Hour).UTC()
+	for _, tc := range []struct {
+		name      string
+		links     []immich.SharedLink
+		revoke    bool
+		wantShare bool
+	}{
+		{name: "link deleted in Immich"},
+		{name: "revoked", revoke: true},
+		{name: "expiry changed in Immich", links: []immich.SharedLink{extended}, wantShare: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, sig, poller := newImmichSyncTest(t, link)
+			poller.shares = tc.links
+			started, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			sig.registerShare = func(_ context.Context, _, code string, _ bool, _ string) (string, bool, error) {
+				once.Do(func() { close(started); <-release })
+				return code, true, nil
+			}
+
+			changed, other := make(chan error, 1), make(chan error, 1)
+			go func() { changed <- d.SetRelayOnly(t.Context(), code, false) }()
+			<-started
+			go func() {
+				if tc.revoke {
+					other <- d.RevokeSession(code)
+				} else {
+					other <- d.syncImmichShares(t.Context())
+				}
+			}()
+			select {
+			case err := <-other:
+				t.Fatalf("the share changed during a registration: %v", err)
+			case <-time.After(20 * time.Millisecond):
+			}
+			require.False(t, sig.unregisteredCode(code))
+			close(release)
+			require.NoError(t, <-changed)
+			require.NoError(t, <-other)
+
+			require.True(t, sig.unregisteredCode(code))
+			if tc.wantShare {
+				require.False(t, d.GetSession(code).Snapshot().RelayOnly)
+				require.False(t, sig.registeredSnapshot()[2].RelayOnly)
+				return
+			}
+			require.Nil(t, d.GetSession(code))
+			require.Nil(t, d.store.GetSession(code))
+			require.ErrorIs(t, d.SetRelayOnly(t.Context(), code, true), ErrShareNotFound)
+			require.Len(t, sig.registeredSnapshot(), 2)
+		})
+	}
+}
+
+func TestRegisterRejectsExistingShareCodeForNewShare(t *testing.T) {
+	d, sig := newTestDaemon(t)
+	require.NoError(t, d.store.SaveSession(store.SessionEntry{Code: "existing"}))
+	sig.registerShare = func(context.Context, string, string, bool, string) (string, bool, error) {
+		return "existing", true, nil
+	}
+	_, _, err := d.register(t.Context(), store.SessionEntry{ShareType: "opencloud"}, "")
+	require.ErrorContains(t, err, "existing share")
 }

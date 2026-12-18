@@ -31,6 +31,15 @@ import (
 	"sharebridge/agent/internal/transfer"
 )
 
+const (
+	registerTimeout = 10 * time.Second
+	// Shorter than the dashboard's 10 s write timeout, so the dialog gets an answer.
+	modeChangeTimeout = 8 * time.Second
+)
+
+// ErrShareNotFound means the share was removed, for example by the Immich poller.
+var ErrShareNotFound = errors.New("this share no longer exists")
+
 type nonceEntry struct {
 	code      string
 	nonce     string
@@ -172,6 +181,7 @@ type StoreInterface interface {
 	GetByShareURL(shareURL string) *store.SessionEntry
 	ListSessions(filterExpired bool) []store.SessionEntry
 	SaveSession(session store.SessionEntry) error
+	UpdateSession(code string, change func(*store.SessionEntry)) error
 	DeleteSession(code string) error
 	IncrementDownloads(code string) (int, error)
 }
@@ -190,14 +200,15 @@ type SignalingClientInterface interface {
 // Session represents an active share session with WebRTC peers.
 type Session struct {
 	Code                string
+	Name                string // album name; guarded by mu
 	ShareURL            string
 	ShareType           string
 	FileID              string // oc:fileid extracted via WebDAV PROPFIND on share root
 	Password            string
 	ExpiresAt           time.Time
 	MaxDownloads        int
-	Downloads           int
-	RelayOnly           bool
+	Downloads           int  // guarded by mu
+	RelayOnly           bool // guarded by mu
 	CreatedAt           time.Time
 	IsPasswordProtected bool
 
@@ -206,12 +217,17 @@ type Session struct {
 	peers         map[string]*peer.Peer           // peerID -> Peer
 	relayChannels map[string]relayTransferChannel // sid -> relay channel
 	closing       bool
+	modeUnsettled bool // the signaling server may hold another mode than RelayOnly
 	mu            sync.Mutex
 }
 
-func (s *Session) toStoreEntry() store.SessionEntry {
+// Snapshot returns a consistent copy of the share's metadata.
+func (s *Session) Snapshot() store.SessionEntry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return store.SessionEntry{
 		Code:                s.Code,
+		Name:                s.Name,
 		ShareURL:            s.ShareURL,
 		ShareType:           s.ShareType,
 		FileID:              s.FileID,
@@ -234,6 +250,7 @@ type Daemon struct {
 	signaling SignalingClientInterface
 	sessions  map[string]*Session // code -> Session
 	mu        sync.RWMutex
+	shareLock chan struct{} // held while a share is registered, changed or removed
 
 	webServer          WebServer
 	wtServer           *directwt.Server
@@ -269,6 +286,7 @@ func NewWithSignaling(cfgMgr ConfigManagerInterface, st StoreInterface, sig Sign
 		store:     st,
 		signaling: sig,
 		sessions:  make(map[string]*Session),
+		shareLock: make(chan struct{}, 1),
 		nonces:    make(map[string]nonceEntry),
 		startTime: time.Now(),
 	}, nil
@@ -323,6 +341,7 @@ func (d *Daemon) Start(ctx context.Context) <-chan error {
 		go d.runImmichPoller(ctx)
 	}
 	go runEvery(ctx, time.Minute, d.pruneExpiredSessions)
+	go runEvery(ctx, 15*time.Second, func() { d.settleModes(ctx) })
 
 	if d.webServer != nil {
 		runBg("web server", d.webServer.Start)
@@ -381,7 +400,13 @@ func (d *Daemon) CreateSession(ctx context.Context, shareURL, shareType, passwor
 		return "", err
 	}
 
-	code, reconnected, err := d.signaling.RegisterShare(ctx, shareURL, "", relayOnly, relayStaticPub)
+	if err := d.lockShares(ctx); err != nil {
+		return "", err
+	}
+	defer d.unlockShares()
+	code, reconnected, err := d.register(ctx, store.SessionEntry{
+		ShareURL: shareURL, ShareType: shareType, RelayOnly: relayOnly,
+	}, relayStaticPub)
 	if err != nil {
 		return "", fmt.Errorf("register share: %w", err)
 	}
@@ -401,7 +426,7 @@ func (d *Daemon) CreateSession(ctx context.Context, shareURL, shareType, passwor
 		peers:        make(map[string]*peer.Peer),
 	}
 
-	if err := d.store.SaveSession(session.toStoreEntry()); err != nil {
+	if err := d.store.SaveSession(session.Snapshot()); err != nil {
 		log.Printf("warning: could not persist session: %v", err)
 	}
 	d.addSession(session, true)
@@ -449,7 +474,15 @@ func (d *Daemon) createManualImmichSession(ctx context.Context, shareURL string)
 	if err != nil {
 		return "", err
 	}
-	session, err := d.registerImmichShare(ctx, link, relayStaticPub, d.GetConfig().DefaultRelayOnly)
+	if err := d.lockShares(ctx); err != nil {
+		return "", err
+	}
+	defer d.unlockShares()
+	// The poller may have registered it while we waited.
+	if existing := d.GetSession(key); existing != nil {
+		return existing.Code, nil
+	}
+	session, err := d.registerImmichShare(ctx, link, relayStaticPub)
 	if err != nil {
 		return "", err
 	}
@@ -459,6 +492,9 @@ func (d *Daemon) createManualImmichSession(ctx context.Context, shareURL string)
 // RevokeSession removes a session by code, deregistering it from the
 // signaling server and closing all peer connections.
 func (d *Daemon) RevokeSession(code string) error {
+	_ = d.lockShares(context.Background())
+	defer d.unlockShares()
+
 	d.mu.Lock()
 	session, ok := d.sessions[code]
 	if ok {
@@ -472,6 +508,81 @@ func (d *Daemon) RevokeSession(code string) error {
 	d.finalizeRemovedSession(session)
 	log.Printf("session revoked: %s", code)
 	return nil
+}
+
+// SetRelayOnly changes the connection mode for new connections to a share.
+// The signaling server changes first, and open connections stay as they are.
+func (d *Daemon) SetRelayOnly(ctx context.Context, code string, relayOnly bool) error {
+	// A closed browser tab must not abandon a change halfway.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), modeChangeTimeout)
+	defer cancel()
+	if err := d.lockShares(ctx); err != nil {
+		return errors.New("another share is being updated, try again in a moment")
+	}
+	defer d.unlockShares()
+
+	session := d.GetSession(code)
+	if session == nil {
+		return ErrShareNotFound
+	}
+	session.mu.Lock()
+	closing, unchanged := session.closing, session.RelayOnly == relayOnly && !session.modeUnsettled
+	session.mu.Unlock()
+	if closing {
+		return ErrShareNotFound
+	}
+	if unchanged {
+		return nil
+	}
+	return d.applyMode(ctx, session, relayOnly)
+}
+
+// applyMode must run with the share lock held, so the session cannot be removed meanwhile.
+func (d *Daemon) applyMode(ctx context.Context, session *Session, relayOnly bool) error {
+	relayStaticPub, err := d.relayStaticPubHex()
+	if err != nil {
+		return err
+	}
+	entry := session.Snapshot()
+	entry.RelayOnly = relayOnly
+	if _, _, err := d.register(ctx, entry, relayStaticPub); err != nil {
+		log.Printf("change mode of share %s: %v", session.Code, err)
+		// The server may have applied it before the reply was lost.
+		session.mu.Lock()
+		session.modeUnsettled = true
+		session.mu.Unlock()
+		return errors.New("the signaling server did not confirm the change")
+	}
+
+	session.mu.Lock()
+	session.RelayOnly = relayOnly
+	session.modeUnsettled = false
+	session.mu.Unlock()
+	log.Printf("share %s now uses relay_only=%v for new connections", session.Code, relayOnly)
+	if err := d.store.UpdateSession(session.Code, func(entry *store.SessionEntry) { entry.RelayOnly = relayOnly }); err != nil {
+		log.Printf("persist mode of share %s: %v", session.Code, err)
+		return errors.New("the mode changed, but it could not be saved and may be lost when the agent restarts")
+	}
+	return nil
+}
+
+// settleModes sends the agent's mode again for shares whose last change was not confirmed.
+func (d *Daemon) settleModes(ctx context.Context) {
+	if err := d.lockShares(ctx); err != nil {
+		return
+	}
+	defer d.unlockShares()
+	for _, session := range d.ListSessions() {
+		session.mu.Lock()
+		unsettled, relayOnly := session.modeUnsettled && !session.closing, session.RelayOnly
+		session.mu.Unlock()
+		if !unsettled {
+			continue
+		}
+		if err := d.applyMode(ctx, session, relayOnly); err != nil {
+			return
+		}
+	}
 }
 
 // ListSessions returns all active sessions.
@@ -493,6 +604,19 @@ func (d *Daemon) GetSession(code string) *Session {
 	return d.sessions[code]
 }
 
+// lockShares serializes changes to the share list, because the signaling client
+// accepts only one registration at a time.
+func (d *Daemon) lockShares(ctx context.Context) error {
+	select {
+	case d.shareLock <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (d *Daemon) unlockShares() { <-d.shareLock }
+
 func (d *Daemon) addSession(session *Session, notify bool) {
 	d.mu.Lock()
 	d.sessions[session.Code] = session
@@ -507,7 +631,9 @@ func (d *Daemon) finalizeRemovedSession(session *Session) {
 	if err := d.store.DeleteSession(session.Code); err != nil {
 		log.Printf("warning: could not delete session from store: %v", err)
 	}
-	d.sendSignal(map[string]string{"type": "deregister", "code": session.Code})
+	if err := d.unregisterShare(context.Background(), session.Code); err != nil {
+		log.Printf("warning: could not unregister share %s: %v", session.Code, err)
+	}
 	if d.OnSessionRemoved != nil {
 		d.OnSessionRemoved(session.Code)
 	}
@@ -637,7 +763,7 @@ func (d *Daemon) handleJoin(connID, sessionCode, receivedHMAC, proof string) {
 	log.Printf("HMAC verified for session %s conn %s — creating peer", sessionCode, connID)
 	d.sendSignal(map[string]any{"type": "auth_ok", "conn_id": connID, "code": sessionCode})
 
-	if session.RelayOnly {
+	if session.Snapshot().RelayOnly {
 		log.Printf("relay-only session %s conn %s — skipping direct WebRTC peer", sessionCode, connID)
 		return
 	}
@@ -785,7 +911,7 @@ func (d *Daemon) createPeer(connID, sessionCode string) {
 	if newPeer == nil {
 		newPeer = peer.New
 	}
-	p, err := newPeer(iceServers, session.RelayOnly)
+	p, err := newPeer(iceServers, session.Snapshot().RelayOnly)
 	if err != nil {
 		log.Printf("create peer for session %s: %v", sessionCode, err)
 		return
@@ -954,6 +1080,7 @@ func (d *Daemon) loadSessionsFromStore(ctx context.Context) {
 		}
 
 		session := &Session{
+			Name:                entry.Name,
 			ShareURL:            entry.ShareURL,
 			ShareType:           entry.ShareType,
 			FileID:              entry.FileID,
@@ -978,7 +1105,7 @@ func (d *Daemon) loadSessionsFromStore(ctx context.Context) {
 				log.Printf("warning: could not create Immich client for %s: %v", entry.Code, err)
 				continue
 			}
-			code, reconnected, err = d.registerImmichSignaling(ctx, entry.ShareURL, entry.Code, entry.IsPasswordProtected, entry.RelayOnly, relayStaticPub, entry.ExpiresAt)
+			code, reconnected, err = d.register(ctx, entry, relayStaticPub)
 			if err != nil {
 				log.Printf("warning: could not re-register Immich session %s: %v", entry.Code, err)
 				continue
@@ -990,7 +1117,7 @@ func (d *Daemon) loadSessionsFromStore(ctx context.Context) {
 				log.Printf("warning: could not create WebDAV client for %s: %v", entry.Code, err)
 				continue
 			}
-			code, reconnected, err = d.signaling.RegisterShare(ctx, entry.ShareURL, entry.Code, entry.RelayOnly, relayStaticPub)
+			code, reconnected, err = d.register(ctx, entry, relayStaticPub)
 			if err != nil {
 				log.Printf("warning: could not re-register session %s: %v", entry.Code, err)
 				continue
@@ -1046,13 +1173,16 @@ func (d *Daemon) syncImmichShares(ctx context.Context) error {
 		}
 	}
 
+	if err := d.lockShares(ctx); err != nil {
+		return err
+	}
+	defer d.unlockShares()
+
 	var removed []*Session
-	previousMode := make(map[string]bool)
 	d.mu.RLock()
 	for code, session := range d.sessions {
 		if session.ShareType == "immich" {
 			if link, ok := active[code]; !ok || !link.ExpiresAt.Equal(session.ExpiresAt) {
-				previousMode[code] = session.RelayOnly
 				removed = append(removed, session)
 			}
 		}
@@ -1064,8 +1194,11 @@ func (d *Daemon) syncImmichShares(ctx context.Context) error {
 		if err := d.unregisterShare(ctx, session.Code); err != nil {
 			return err
 		}
-		if err := d.store.DeleteSession(session.Code); err != nil {
-			return err
+		// A share with a new expiry is registered again below from its stored entry.
+		if _, replaced := active[session.Code]; !replaced {
+			if err := d.store.DeleteSession(session.Code); err != nil {
+				return err
+			}
 		}
 		d.mu.Lock()
 		if d.sessions[session.Code] == session {
@@ -1077,14 +1210,11 @@ func (d *Daemon) syncImmichShares(ctx context.Context) error {
 		}
 	}
 	for code, link := range active {
-		if d.GetSession(code) != nil {
+		if session := d.GetSession(code); session != nil {
+			d.updateShareName(session, link.Album)
 			continue
 		}
-		relayOnly, wasRegistered := previousMode[code]
-		if !wasRegistered {
-			relayOnly = d.GetConfig().DefaultRelayOnly
-		}
-		if _, err := d.registerImmichShare(ctx, link, relayStaticPub, relayOnly); err != nil {
+		if _, err := d.registerImmichShare(ctx, link, relayStaticPub); err != nil {
 			return err
 		}
 	}
@@ -1117,54 +1247,103 @@ func (d *Daemon) pollImmichShares(ctx context.Context) ([]immich.SharedLink, err
 	return poller.PollShares(ctx)
 }
 
-func (d *Daemon) registerImmichSignaling(ctx context.Context, shareURL, preferredCode string, passwordProtected, relayOnly bool, relayStaticPub string, expiresAt time.Time) (string, bool, error) {
-	reg, ok := d.signaling.(shareOptionRegistrar)
-	if !ok {
-		return "", false, fmt.Errorf("signaling client does not support option registration")
+// updateShareName follows an album rename. The signaling server never stores the
+// name, so nothing is registered again.
+func (d *Daemon) updateShareName(session *Session, album *immich.Album) {
+	if album == nil {
+		return
 	}
-	return reg.RegisterShareWithOptions(ctx, signaling.RegisterShareOptions{
-		ExpiresAt:           expiresAt,
-		ShareURL:            shareURL,
-		PreferredCode:       preferredCode,
-		ShareType:           "immich",
-		IsPasswordProtected: passwordProtected,
-		RelayOnly:           relayOnly,
-		RelayStaticPub:      relayStaticPub,
-	})
+	session.mu.Lock()
+	renamed := session.Name != album.Name
+	session.Name = album.Name
+	session.mu.Unlock()
+	if !renamed {
+		return
+	}
+	if err := d.store.UpdateSession(session.Code, func(entry *store.SessionEntry) { entry.Name = album.Name }); err != nil {
+		log.Printf("warning: could not persist share name: %v", err)
+	}
 }
 
-func (d *Daemon) registerImmichShare(ctx context.Context, link immich.SharedLink, relayStaticPub string, relayOnly bool) (*Session, error) {
+// register sends one registration and waits for its reply.
+func (d *Daemon) register(ctx context.Context, entry store.SessionEntry, relayStaticPub string) (string, bool, error) {
+	// A lost reply must not hold the share lock forever.
+	ctx, cancel := context.WithTimeout(ctx, registerTimeout)
+	defer cancel()
+
+	var (
+		code        string
+		reconnected bool
+		err         error
+	)
+	if entry.ShareType == "immich" {
+		reg, ok := d.signaling.(shareOptionRegistrar)
+		if !ok {
+			return "", false, fmt.Errorf("signaling client does not support option registration")
+		}
+		code, reconnected, err = reg.RegisterShareWithOptions(ctx, signaling.RegisterShareOptions{
+			ExpiresAt:           entry.ExpiresAt,
+			ShareURL:            entry.ShareURL,
+			PreferredCode:       entry.Code,
+			ShareType:           "immich",
+			IsPasswordProtected: entry.IsPasswordProtected,
+			RelayOnly:           entry.RelayOnly,
+			RelayStaticPub:      relayStaticPub,
+		})
+	} else {
+		code, reconnected, err = d.signaling.RegisterShare(ctx, entry.ShareURL, entry.Code, entry.RelayOnly, relayStaticPub)
+	}
+	if err != nil {
+		return "", false, err
+	}
+	// The late reply to a timed-out request can arrive as the answer to this one.
+	if entry.Code != "" && code != entry.Code {
+		return "", false, fmt.Errorf("signaling server answered for share %s instead of %s", code, entry.Code)
+	}
+	if entry.Code == "" && d.store.GetSession(code) != nil {
+		return "", false, fmt.Errorf("signaling server answered for existing share %s", code)
+	}
+	return code, reconnected, nil
+}
+
+func (d *Daemon) registerImmichShare(ctx context.Context, link immich.SharedLink, relayStaticPub string) (*Session, error) {
 	if !link.ExpiresAt.IsZero() && !link.ExpiresAt.After(time.Now()) {
 		return nil, validationError{message: "This Immich link has expired."}
 	}
-	shareURL := "immich://" + link.Key
-	passwordProtected := link.IsPasswordProtected()
-	log.Printf("registering Immich share %s (relay_only=%v, password_protected=%v)", link.Key, relayOnly, passwordProtected)
-
-	code, _, err := d.registerImmichSignaling(ctx, shareURL, link.Key, passwordProtected, relayOnly, relayStaticPub, link.ExpiresAt)
-	if err != nil {
-		return nil, err
-	}
-	client, err := d.newImmichClient(code)
-	if err != nil {
-		_ = d.unregisterShare(ctx, code)
-		return nil, err
-	}
-
 	session := &Session{
-		Code:                code,
-		ShareURL:            shareURL,
+		Code:                link.Key,
+		ShareURL:            "immich://" + link.Key,
 		ShareType:           "immich",
 		ExpiresAt:           link.ExpiresAt,
-		IsPasswordProtected: passwordProtected,
-		RelayOnly:           relayOnly,
+		IsPasswordProtected: link.IsPasswordProtected(),
+		RelayOnly:           d.GetConfig().DefaultRelayOnly,
 		CreatedAt:           time.Now(),
-		immichClient:        client,
 		peers:               make(map[string]*peer.Peer),
 		relayChannels:       make(map[string]relayTransferChannel),
 	}
-	if err := d.store.SaveSession(session.toStoreEntry()); err != nil {
-		_ = d.unregisterShare(ctx, code)
+	if link.Album != nil {
+		session.Name = link.Album.Name
+	}
+	// A stored entry means this share was registered before, so keep its choices and counts.
+	if previous := d.store.GetSession(link.Key); previous != nil {
+		session.RelayOnly = previous.RelayOnly
+		session.Downloads = previous.Downloads
+		session.CreatedAt = previous.CreatedAt
+	}
+	entry := session.Snapshot()
+	log.Printf("registering Immich share %s (relay_only=%v, password_protected=%v)", link.Key, entry.RelayOnly, entry.IsPasswordProtected)
+
+	if _, _, err := d.register(ctx, entry, relayStaticPub); err != nil {
+		return nil, err
+	}
+	client, err := d.newImmichClient(session.Code)
+	if err != nil {
+		_ = d.unregisterShare(ctx, session.Code)
+		return nil, err
+	}
+	session.immichClient = client
+	if err := d.store.SaveSession(entry); err != nil {
+		_ = d.unregisterShare(ctx, session.Code)
 		return nil, err
 	}
 	d.addSession(session, true)
@@ -1255,6 +1434,9 @@ func runEvery(ctx context.Context, interval time.Duration, fn func()) {
 }
 
 func (d *Daemon) pruneExpiredSessions() {
+	_ = d.lockShares(context.Background())
+	defer d.unlockShares()
+
 	now := time.Now()
 	var expired []*Session
 	d.mu.Lock()

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"sharebridge/agent/internal/config"
+	"sharebridge/agent/internal/store"
 )
 
 type pageData struct {
@@ -31,13 +32,10 @@ type textSetting struct {
 // EnvVar names the environment variable that locks the setting, if any.
 func (s textSetting) EnvVar() string { return settingLockedBy(s.Key) }
 
-type sessionData struct {
-	Code               string
-	ShareURL           string
+type shareData struct {
+	store.SessionEntry
+	DisplayName        string
 	PublicURL          string
-	Downloads          int
-	MaxDownloads       int
-	RelayOnly          bool
 	ExpiresAtFormatted string
 }
 

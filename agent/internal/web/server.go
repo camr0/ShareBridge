@@ -20,7 +20,7 @@ import (
 //go:embed static/* templates/*
 var embeddedFS embed.FS
 
-var fragmentTemplates = template.Must(template.ParseFS(embeddedFS, "templates/share-card.html", "templates/share-form.html"))
+var fragmentTemplates = template.Must(template.ParseFS(embeddedFS, "templates/share-row.html", "templates/share-details.html"))
 
 // daemonProvider is the set of Daemon methods used by web handlers.
 type daemonProvider interface {
@@ -29,6 +29,7 @@ type daemonProvider interface {
 	GetConfig() *config.Config
 	CreateSession(ctx context.Context, shareURL, shareType, password string, expiry time.Duration, maxDownloads int, relayOnly bool) (string, error)
 	RevokeSession(code string) error
+	SetRelayOnly(ctx context.Context, code string, relayOnly bool) error
 	HasTURN() bool
 	IsConnected() bool
 	GetUptime() time.Duration
@@ -127,15 +128,13 @@ func (ws *WebServer) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /settings", ws.settingsHandler)
 	mux.HandleFunc("GET /history", ws.pageHandler("History", "history", "history.html"))
 
-	mux.HandleFunc("GET /api/shares", ws.csrfMiddleware(ws.listSharesHandler))
-	mux.HandleFunc("POST /api/shares", ws.csrfMiddleware(ws.createShareHandler))
-	mux.HandleFunc("DELETE /api/shares/{code}", ws.csrfMiddleware(ws.revokeShareHandler))
-	mux.HandleFunc("GET /api/share-form", ws.shareFormHandler)
+	mux.HandleFunc("GET /api/shares", ws.listSharesHandler)
+	mux.HandleFunc("GET /api/shares/{code}/details", ws.shareDetailsHandler)
+	mux.Handle("PUT /api/shares/{code}/mode", http.NewCrossOriginProtection().Handler(ws.csrfMiddleware(ws.setShareModeHandler)))
 	mux.HandleFunc("GET /api/status", ws.statusHandler)
 	mux.HandleFunc("GET /api/turn-status", ws.turnStatusHandler)
 	mux.Handle("PUT /api/settings", http.NewCrossOriginProtection().Handler(ws.csrfMiddleware(ws.saveSettingsHandler)))
 	mux.HandleFunc("GET /api/relay-quota", ws.relayQuotaHandler)
-	mux.HandleFunc("GET /api/quota-widget", ws.quotaWidgetHandler)
 	mux.HandleFunc("GET /api/quota-inline", ws.quotaInlineHandler)
 
 	v1 := func(h http.HandlerFunc) http.HandlerFunc {

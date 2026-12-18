@@ -1,0 +1,20 @@
+{{define "share-row"}}
+<section class="share-row" id="share-{{.Code}}">
+    <div class="share-row-main">
+        <strong class="share-name">{{.DisplayName}}</strong>
+        <a class="share-public-url" href="{{.PublicURL}}" target="_blank" rel="noopener">{{.PublicURL}}</a>
+        <div class="share-stats">
+            <span>Downloads: <strong>{{.Downloads}}{{if .MaxDownloads}}/{{.MaxDownloads}}{{end}}</strong></span>
+            <span>Expires: <strong>{{.ExpiresAtFormatted}}</strong></span>
+        </div>
+    </div>
+    {{if .RelayOnly}}
+    <span class="badge badge-relay">Relay</span>
+    {{else}}
+    <span class="badge badge-direct">Direct</span>
+    {{end}}
+    <button type="button" class="secondary" id="details-{{.Code}}" aria-label="Details for {{.DisplayName}}"
+        hx-get="/api/shares/{{.Code}}/details"
+        hx-target="#modal-container">Details</button>
+</section>
+{{end}}

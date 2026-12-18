@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,12 +9,14 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"sharebridge/agent/internal/config"
 	"sharebridge/agent/internal/daemon"
+	"sharebridge/agent/internal/store"
 )
 
 func writeHTML(w http.ResponseWriter, html string) {
@@ -30,82 +33,84 @@ func parseFormInt(r *http.Request, key string, fallback, minVal int) int {
 	return fallback
 }
 
-func (ws *WebServer) renderShareCards(w http.ResponseWriter, sessions []*daemon.Session) {
-	sigURL := ws.daemon.GetConfig().SignalingURL
+func renderFragment(w http.ResponseWriter, name string, data any) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	for _, s := range sessions {
-		data := sessionData{
-			Code:               s.Code,
-			ShareURL:           s.ShareURL,
-			PublicURL:          derivePublicURL(sigURL, s.Code, s.ShareType),
-			Downloads:          s.Downloads,
-			MaxDownloads:       s.MaxDownloads,
-			RelayOnly:          s.RelayOnly,
-			ExpiresAtFormatted: formatExpiry(s.ExpiresAt),
-		}
-		if err := fragmentTemplates.ExecuteTemplate(w, "share-card", data); err != nil {
-			http.Error(w, fmt.Sprintf("render share card: %v", err), http.StatusInternalServerError)
-			return
-		}
+	if err := fragmentTemplates.ExecuteTemplate(w, name, data); err != nil {
+		http.Error(w, fmt.Sprintf("render %s: %v", name, err), http.StatusInternalServerError)
+	}
+}
+
+func newShareData(signalingURL string, share store.SessionEntry) shareData {
+	name := share.Name
+	if strings.TrimSpace(name) == "" {
+		name = share.ShareURL
+	}
+	return shareData{
+		SessionEntry:       share,
+		DisplayName:        name,
+		PublicURL:          derivePublicURL(signalingURL, share.Code, share.ShareType),
+		ExpiresAtFormatted: formatExpiry(share.ExpiresAt),
 	}
 }
 
 func (ws *WebServer) listSharesHandler(w http.ResponseWriter, r *http.Request) {
 	if ws.daemon == nil {
-		writeHTML(w, "<p><em>No daemon available</em></p>")
+		writeHTML(w, `<p class="placeholder">No daemon available</p>`)
 		return
 	}
 	sessions := ws.daemon.ListSessions()
 	if len(sessions) == 0 {
-		writeHTML(w, "<p><em>No active shares</em></p>")
+		writeHTML(w, `<p class="placeholder">No active shares</p>`)
 		return
 	}
-	ws.renderShareCards(w, sessions)
+	shares := make([]store.SessionEntry, len(sessions))
+	for i, session := range sessions {
+		shares[i] = session.Snapshot()
+	}
+	// The daemon lists shares in random order, which would reshuffle them on every refresh.
+	slices.SortFunc(shares, func(a, b store.SessionEntry) int {
+		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), cmp.Compare(a.Code, b.Code))
+	})
+	sigURL := ws.daemon.GetConfig().SignalingURL
+	for _, share := range shares {
+		renderFragment(w, "share-row", newShareData(sigURL, share))
+	}
 }
 
-func (ws *WebServer) createShareHandler(w http.ResponseWriter, r *http.Request) {
+func (ws *WebServer) shareDetailsHandler(w http.ResponseWriter, r *http.Request) {
 	if ws.daemon == nil {
 		http.Error(w, "Daemon not available", http.StatusInternalServerError)
 		return
 	}
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, fmt.Sprintf("parse form: %v", err), http.StatusBadRequest)
-		return
-	}
-
-	shareType := r.FormValue("share_type")
-	if shareType == "" {
-		http.Error(w, "share_type is required", http.StatusBadRequest)
-		return
-	}
-	if err := validateShareType(shareType, ws.daemon.GetConfig()); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-
-	expiryHours := parseFormInt(r, "expiry_hours", 24, 1)
-	maxDownloads := parseFormInt(r, "max_downloads", 10, 0)
-	relayOnly := r.FormValue("relay_only") == "true"
-
-	code, err := ws.daemon.CreateSession(
-		r.Context(), r.FormValue("share_url"), shareType, r.FormValue("password"),
-		time.Duration(expiryHours)*time.Hour, maxDownloads, relayOnly,
-	)
-	if err != nil {
-		status := http.StatusInternalServerError
-		if isValidationError(err) {
-			status = http.StatusBadRequest
-		}
-		http.Error(w, fmt.Sprintf("create session: %v", err), status)
-		return
-	}
-
-	session := ws.daemon.GetSession(code)
+	session := ws.daemon.GetSession(r.PathValue("code"))
 	if session == nil {
-		http.Error(w, "Session not found after creation", http.StatusInternalServerError)
+		http.Error(w, "Share not found", http.StatusNotFound)
 		return
 	}
-	ws.renderShareCards(w, []*daemon.Session{session})
+	renderFragment(w, "share-details", newShareData(ws.daemon.GetConfig().SignalingURL, session.Snapshot()))
+}
+
+func (ws *WebServer) setShareModeHandler(w http.ResponseWriter, r *http.Request) {
+	if ws.daemon == nil {
+		http.Error(w, "Daemon not available", http.StatusInternalServerError)
+		return
+	}
+	mode := r.PostFormValue("relay_only")
+	if mode != "true" && mode != "false" {
+		http.Error(w, "Choose Relay or Direct.", http.StatusBadRequest)
+		return
+	}
+	err := ws.daemon.SetRelayOnly(r.Context(), r.PathValue("code"), mode == "true")
+	if errors.Is(err, daemon.ErrShareNotFound) {
+		http.Error(w, "This share no longer exists.", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Could not change the connection mode: %v.", err), http.StatusBadGateway)
+		return
+	}
+	w.Header().Set("HX-Trigger", "shareChanged")
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func validateShareType(shareType string, cfg *config.Config) error {
@@ -125,40 +130,6 @@ func validateShareType(shareType string, cfg *config.Config) error {
 func isValidationError(err error) bool {
 	var validation interface{ IsValidationError() bool }
 	return errors.As(err, &validation) && validation.IsValidationError()
-}
-
-func (ws *WebServer) revokeShareHandler(w http.ResponseWriter, r *http.Request) {
-	if ws.daemon == nil {
-		http.Error(w, "Daemon not available", http.StatusInternalServerError)
-		return
-	}
-	code := r.PathValue("code")
-	if code == "" {
-		http.Error(w, "Missing share code", http.StatusBadRequest)
-		return
-	}
-	if err := ws.daemon.RevokeSession(code); err != nil {
-		http.Error(w, fmt.Sprintf("revoke session: %v", err), http.StatusInternalServerError)
-		return
-	}
-	w.WriteHeader(http.StatusOK)
-}
-
-type shareFormData struct {
-	DefaultRelayOnly bool
-}
-
-func (ws *WebServer) shareFormHandler(w http.ResponseWriter, r *http.Request) {
-	data := shareFormData{DefaultRelayOnly: true}
-	if ws.daemon != nil {
-		if cfg := ws.daemon.GetConfig(); cfg != nil {
-			data.DefaultRelayOnly = cfg.DefaultRelayOnly
-		}
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := fragmentTemplates.ExecuteTemplate(w, "share-form", data); err != nil {
-		http.Error(w, fmt.Sprintf("render share form: %v", err), http.StatusInternalServerError)
-	}
 }
 
 func (ws *WebServer) statusHandler(w http.ResponseWriter, r *http.Request) {
@@ -192,14 +163,6 @@ func settingLockedBy(key string) string {
 	return ""
 }
 
-func parseWholeNumber(value string, minVal int) (int, error) {
-	n, err := strconv.Atoi(value)
-	if err != nil || n < minVal {
-		return 0, fmt.Errorf("Enter a whole number, %d or more.", minVal)
-	}
-	return n, nil
-}
-
 func parseSwitch(value string) (bool, error) {
 	if value != "true" && value != "false" {
 		return false, errors.New("Use true or false.")
@@ -228,10 +191,6 @@ func applySetting(cfg *config.Config, key, value string) error {
 		cfg.AllowedHost = strings.TrimSpace(value)
 	case "nc_allowed_host":
 		cfg.NCAllowedHost = strings.TrimSpace(value)
-	case "default_expiry_hours":
-		cfg.DefaultExpiry, err = parseWholeNumber(value, 1)
-	case "default_max_downloads":
-		cfg.DefaultMaxDownloads, err = parseWholeNumber(value, 0)
 	case "default_relay_only":
 		cfg.DefaultRelayOnly, err = parseSwitch(value)
 	case "require_account":
@@ -342,20 +301,8 @@ func (ws *WebServer) fetchQuotaFromSignalingServer(ctx context.Context, cfg *con
 }
 
 func (ws *WebServer) quotaInlineHandler(w http.ResponseWriter, r *http.Request) {
-	ws.renderQuotaHTML(w, r, false)
-}
-
-func (ws *WebServer) quotaWidgetHandler(w http.ResponseWriter, r *http.Request) {
-	ws.renderQuotaHTML(w, r, true)
-}
-
-func (ws *WebServer) renderQuotaHTML(w http.ResponseWriter, r *http.Request, asWidget bool) {
 	writeUnavailable := func(msg string) {
-		inner := fmt.Sprintf(`<div class="quota-unavailable">%s</div>`, msg)
-		if asWidget {
-			inner = `<div class="quota-widget">` + inner + `</div>`
-		}
-		writeHTML(w, inner)
+		writeHTML(w, fmt.Sprintf(`<div class="quota-unavailable">%s</div>`, msg))
 	}
 
 	if ws.daemon == nil {
@@ -380,12 +327,12 @@ func (ws *WebServer) renderQuotaHTML(w http.ResponseWriter, r *http.Request, asW
 	} else if remainingPct <= 30 {
 		barClass = "quota-bar-warning"
 	}
-	periodEnd := quota.PeriodEnd.Format("Jan 7")
+	periodEnd := quota.PeriodEnd.Format("Jan 2")
 	if quota.PeriodEnd.Year() != time.Now().Year() {
-		periodEnd = quota.PeriodEnd.Format("Jan 7, 2006")
+		periodEnd = quota.PeriodEnd.Format("Jan 2, 2006")
 	}
 
-	body := fmt.Sprintf(`
+	writeHTML(w, fmt.Sprintf(`<div class="quota-info">
     <div class="quota-bar-container">
         <div class="quota-bar-used %s" style="width: %.1f%%;"></div>
     </div>
@@ -393,14 +340,9 @@ func (ws *WebServer) renderQuotaHTML(w http.ResponseWriter, r *http.Request, asW
         <span class="quota-remaining">%.2f GB remaining / %.0f GB quota</span>
         <span>%.0f%%</span>
     </div>
-    <div class="quota-period">Resets %s</div>`,
-		barClass, remainingPct, quota.RemainingGB, quota.LimitGB, remainingPct, periodEnd)
-
-	if asWidget {
-		writeHTML(w, `<div class="quota-widget"><div class="quota-widget-header"><span class="quota-widget-title">Relay Quota <small>(TURN bandwidth)</small></span></div>`+body+`</div>`)
-		return
-	}
-	writeHTML(w, `<div class="quota-info">`+body+`</div>`)
+    <div class="quota-period">Resets %s</div>
+</div>`,
+		barClass, remainingPct, quota.RemainingGB, quota.LimitGB, remainingPct, periodEnd))
 }
 
 func (ws *WebServer) relayQuotaHandler(w http.ResponseWriter, r *http.Request) {
