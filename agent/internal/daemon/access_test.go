@@ -99,3 +99,17 @@ func TestRequireAccountEnabledDuringImmichCheck(t *testing.T) {
 	require.False(t, d.admits(session, signaling.Message{Code: session.Code, ConnID: "guest", Password: "secret"}))
 	require.Equal(t, "secret", auth.gotPassword)
 }
+
+func TestExpiredShareGrantsNoAccess(t *testing.T) {
+	d, sig := newTestDaemon(t)
+	session := &Session{Code: "share", ShareType: "nextcloud", ExpiresAt: time.Now().Add(-time.Second), peers: map[string]*peer.Peer{}}
+	d.sessions[session.Code] = session
+	d.nonces["guest"] = nonceEntry{code: session.Code, nonce: "abc", expiresAt: time.Now().Add(time.Minute)}
+
+	d.authorize(signaling.Message{Type: "join", ConnID: "guest", Code: session.Code})
+	require.False(t, sig.sentContains(`"type":"auth_ok"`))
+	require.False(t, sig.sentContains(`"type":"offer"`))
+
+	session.relayAdmissions = map[string]time.Time{"guest": time.Now().Add(time.Minute)}
+	require.False(t, session.takeRelayAdmission("guest"))
+}

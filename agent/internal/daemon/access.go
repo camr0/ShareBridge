@@ -41,7 +41,7 @@ func (d *Daemon) authorize(msg signaling.Message) {
 func (d *Daemon) admits(session *Session, msg signaling.Message) bool {
 	cfg := d.GetConfig()
 	nonce, valid := d.takeChallenge(msg.ConnID, msg.Code)
-	if !valid || (cfg.RequireAccount && !msg.AccountVerified) ||
+	if !valid || session.expired() || (cfg.RequireAccount && !msg.AccountVerified) ||
 		!shareauth.Verify(cfg.SharePassword, nonce, msg.AgentProof) ||
 		!session.acceptsPassword(nonce, msg) {
 		return false
@@ -68,7 +68,12 @@ func (s *Session) takeRelayAdmission(connID string) bool {
 	defer s.mu.Unlock()
 	expiry := s.relayAdmissions[connID]
 	delete(s.relayAdmissions, connID)
-	return time.Now().Before(expiry)
+	return time.Now().Before(expiry) && !s.expired()
+}
+
+// Cleanup runs once a minute, so access must check expiry itself.
+func (s *Session) expired() bool {
+	return !s.ExpiresAt.IsZero() && !s.ExpiresAt.After(time.Now())
 }
 
 func (s *Session) acceptsPassword(nonce string, msg signaling.Message) bool {
