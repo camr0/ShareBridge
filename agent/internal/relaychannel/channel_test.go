@@ -18,8 +18,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/flynn/noise"
 	"sharebridge/agent/internal/multilane"
-	"sharebridge/agent/internal/noise"
 )
 
 func TestSecureRelayChannelExposesAllLogicalLanes(t *testing.T) {
@@ -257,12 +257,7 @@ func TestSecureRelayChannelOnCloseMayCallCloseReentrantly(t *testing.T) {
 }
 
 func TestSecureRelayChannel_HandshakeAndRoundTrip(t *testing.T) {
-	serverStatic, err := ecdh.P256().GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("GenerateKey(serverStatic): %v", err)
-	}
-	expectedResponderPub := serverStatic.PublicKey().Bytes()
-
+	serverStatic := mustGenerateKey()
 	relayServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -279,43 +274,8 @@ func TestSecureRelayChannel_HandshakeAndRoundTrip(t *testing.T) {
 			t.Fatalf("unexpected hello payload: %s", string(helloBytes))
 		}
 
-		initiator, err := noise.NewInitiator()
-		if err != nil {
-			t.Fatalf("NewInitiator: %v", err)
-		}
-		msg1, err := initiator.WriteMessage1()
-		if err != nil {
-			t.Fatalf("WriteMessage1: %v", err)
-		}
-		if err := conn.Write(ctx, websocket.MessageBinary, mustFrame(FrameHandshake, msg1)); err != nil {
-			t.Fatalf("Write msg1: %v", err)
-		}
-
-		_, msg2Frame, err := conn.Read(ctx)
-		if err != nil {
-			t.Fatalf("Read msg2: %v", err)
-		}
-		msg2, err := mustDecodeFramePayload(msg2Frame, FrameHandshake)
-		if err != nil {
-			t.Fatalf("Decode msg2: %v", err)
-		}
-		if err := initiator.ReadMessage2(msg2); err != nil {
-			t.Fatalf("ReadMessage2: %v", err)
-		}
-		if !bytes.Equal(initiator.RemoteStaticPub(), expectedResponderPub) {
-			t.Fatal("responder static public key mismatch")
-		}
-
-		msg3, err := initiator.WriteMessage3()
-		if err != nil {
-			t.Fatalf("WriteMessage3: %v", err)
-		}
-		if err := conn.Write(ctx, websocket.MessageBinary, mustFrame(FrameHandshake, msg3)); err != nil {
-			t.Fatalf("Write msg3: %v", err)
-		}
-
-		iSend, iRecv := initiator.Split()
-		textCipher, err := iSend.Encrypt(nil, mustEnvelope(t, multilane.LaneControl, []byte(`{"type":"list_request","path":""}`)))
+		iSend, iRecv := mustInitiate(t, ctx, conn, serverStatic)
+		textCipher, err := iSend.Encrypt(nil, nil, mustEnvelope(t, multilane.LaneControl, []byte(`{"type":"list_request","path":""}`)))
 		if err != nil {
 			t.Fatalf("Encrypt text: %v", err)
 		}
@@ -331,7 +291,7 @@ func TestSecureRelayChannel_HandshakeAndRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Decode reply frame: %v", err)
 		}
-		replyPlain, err := iRecv.Decrypt(nil, replyCipher)
+		replyPlain, err := iRecv.Decrypt(nil, nil, replyCipher)
 		if err != nil {
 			t.Fatalf("Decrypt reply: %v", err)
 		}
@@ -390,10 +350,7 @@ func TestSecureRelayChannel_RequiresConfig(t *testing.T) {
 }
 
 func TestSecureRelayChannel_SendBinary(t *testing.T) {
-	serverStatic, err := ecdh.P256().GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("GenerateKey(serverStatic): %v", err)
-	}
+	serverStatic := mustGenerateKey()
 
 	relayServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
@@ -410,18 +367,7 @@ func TestSecureRelayChannel_SendBinary(t *testing.T) {
 		}
 
 		// Run handshake as initiator
-		initiator, _ := noise.NewInitiator()
-		msg1, _ := initiator.WriteMessage1()
-		conn.Write(ctx, websocket.MessageBinary, mustFrame(FrameHandshake, msg1))
-
-		_, msg2Frame, _ := conn.Read(ctx)
-		msg2, _ := mustDecodeFramePayload(msg2Frame, FrameHandshake)
-		initiator.ReadMessage2(msg2)
-
-		msg3, _ := initiator.WriteMessage3()
-		conn.Write(ctx, websocket.MessageBinary, mustFrame(FrameHandshake, msg3))
-
-		iSend, iRecv := initiator.Split()
+		iSend, iRecv := mustInitiate(t, ctx, conn, serverStatic)
 
 		// Receive binary message
 		_, binFrame, err := conn.Read(ctx)
@@ -432,7 +378,7 @@ func TestSecureRelayChannel_SendBinary(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Decode binary frame: %v", err)
 		}
-		binPlain, err := iRecv.Decrypt(nil, binCipher)
+		binPlain, err := iRecv.Decrypt(nil, nil, binCipher)
 		if err != nil {
 			t.Fatalf("Decrypt binary: %v", err)
 		}
@@ -442,7 +388,7 @@ func TestSecureRelayChannel_SendBinary(t *testing.T) {
 		}
 
 		// Send reply
-		replyCipher, _ := iSend.Encrypt(nil, mustEnvelope(t, multilane.LaneMedia, []byte("ok")))
+		replyCipher, _ := iSend.Encrypt(nil, nil, mustEnvelope(t, multilane.LaneMedia, []byte("ok")))
 		conn.Write(ctx, websocket.MessageBinary, mustFrame(FrameText, replyCipher))
 	}))
 	defer relayServer.Close()
@@ -478,10 +424,7 @@ func TestSecureRelayChannel_SendBinary(t *testing.T) {
 }
 
 func TestSecureRelayChannel_ConcurrentSendsAreSerialized(t *testing.T) {
-	serverStatic, err := ecdh.P256().GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("GenerateKey(serverStatic): %v", err)
-	}
+	serverStatic := mustGenerateKey()
 
 	const sends = 32
 	received := make(chan []string, 1)
@@ -497,37 +440,7 @@ func TestSecureRelayChannel_ConcurrentSendsAreSerialized(t *testing.T) {
 			t.Fatalf("Read hello: %v", err)
 		}
 
-		initiator, err := noise.NewInitiator()
-		if err != nil {
-			t.Fatalf("NewInitiator: %v", err)
-		}
-		msg1, err := initiator.WriteMessage1()
-		if err != nil {
-			t.Fatalf("WriteMessage1: %v", err)
-		}
-		if err := conn.Write(ctx, websocket.MessageBinary, mustFrame(FrameHandshake, msg1)); err != nil {
-			t.Fatalf("Write msg1: %v", err)
-		}
-		_, msg2Frame, err := conn.Read(ctx)
-		if err != nil {
-			t.Fatalf("Read msg2: %v", err)
-		}
-		msg2, err := mustDecodeFramePayload(msg2Frame, FrameHandshake)
-		if err != nil {
-			t.Fatalf("Decode msg2: %v", err)
-		}
-		if err := initiator.ReadMessage2(msg2); err != nil {
-			t.Fatalf("ReadMessage2: %v", err)
-		}
-		msg3, err := initiator.WriteMessage3()
-		if err != nil {
-			t.Fatalf("WriteMessage3: %v", err)
-		}
-		if err := conn.Write(ctx, websocket.MessageBinary, mustFrame(FrameHandshake, msg3)); err != nil {
-			t.Fatalf("Write msg3: %v", err)
-		}
-
-		_, iRecv := initiator.Split()
+		_, iRecv := mustInitiate(t, ctx, conn, serverStatic)
 		var out []string
 		for i := 0; i < sends; i++ {
 			_, frameBytes, err := conn.Read(ctx)
@@ -538,7 +451,7 @@ func TestSecureRelayChannel_ConcurrentSendsAreSerialized(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Decode encrypted frame %d: %v", i, err)
 			}
-			plain, err := iRecv.Decrypt(nil, payload)
+			plain, err := iRecv.Decrypt(nil, nil, payload)
 			if err != nil {
 				t.Fatalf("Decrypt encrypted frame %d: %v", i, err)
 			}
@@ -608,7 +521,7 @@ func TestSecureRelayChannel_ConcurrentSendsAreSerialized(t *testing.T) {
 }
 
 func TestSecureRelayChannel_CloseCallsOnClose(t *testing.T) {
-	serverStatic, _ := ecdh.P256().GenerateKey(rand.Reader)
+	serverStatic := mustGenerateKey()
 
 	onCloseCalled := make(chan struct{}, 1)
 
@@ -619,15 +532,7 @@ func TestSecureRelayChannel_CloseCallsOnClose(t *testing.T) {
 		// Read hello
 		conn.Read(ctx)
 		// Run handshake
-		initiator, _ := noise.NewInitiator()
-		msg1, _ := initiator.WriteMessage1()
-		conn.Write(ctx, websocket.MessageBinary, mustFrame(FrameHandshake, msg1))
-		_, msg2Frame, _ := conn.Read(ctx)
-		msg2, _ := mustDecodeFramePayload(msg2Frame, FrameHandshake)
-		initiator.ReadMessage2(msg2)
-		msg3, _ := initiator.WriteMessage3()
-		conn.Write(ctx, websocket.MessageBinary, mustFrame(FrameHandshake, msg3))
-		// Wait for channel to close (will cause read to fail)
+		mustInitiate(t, ctx, conn, serverStatic)
 		conn.Read(ctx)
 	}))
 	defer relayServer.Close()
@@ -656,7 +561,7 @@ func TestSecureRelayChannel_CloseCallsOnClose(t *testing.T) {
 }
 
 func TestSecureRelayChannel_HandshakeFailure(t *testing.T) {
-	serverStatic, _ := ecdh.P256().GenerateKey(rand.Reader)
+	serverStatic := mustGenerateKey()
 
 	relayServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, _ := websocket.Accept(w, r, nil)
@@ -683,8 +588,7 @@ func TestSecureRelayChannel_HandshakeFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected handshake failure")
 	}
-	// Should contain noise error about expected 65 bytes
-	if !strings.Contains(err.Error(), "expected 65 bytes") {
+	if !strings.Contains(err.Error(), "message is too short") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	_ = channel.Close()
@@ -697,7 +601,7 @@ func TestSecureRelayChannel_HandshakeFailure(t *testing.T) {
 }
 
 func TestSecureRelayChannel_OnOpenCallback(t *testing.T) {
-	serverStatic, _ := ecdh.P256().GenerateKey(rand.Reader)
+	serverStatic := mustGenerateKey()
 	onOpenCalled := make(chan struct{}, 1)
 
 	relayServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -705,15 +609,7 @@ func TestSecureRelayChannel_OnOpenCallback(t *testing.T) {
 		defer conn.CloseNow()
 		ctx := r.Context()
 		conn.Read(ctx) // hello
-		initiator, _ := noise.NewInitiator()
-		msg1, _ := initiator.WriteMessage1()
-		conn.Write(ctx, websocket.MessageBinary, mustFrame(FrameHandshake, msg1))
-		_, msg2Frame, _ := conn.Read(ctx)
-		msg2, _ := mustDecodeFramePayload(msg2Frame, FrameHandshake)
-		initiator.ReadMessage2(msg2)
-		msg3, _ := initiator.WriteMessage3()
-		conn.Write(ctx, websocket.MessageBinary, mustFrame(FrameHandshake, msg3))
-		// Keep alive briefly
+		mustInitiate(t, ctx, conn, serverStatic)
 		time.Sleep(500 * time.Millisecond)
 	}))
 	defer relayServer.Close()
@@ -739,7 +635,7 @@ func TestSecureRelayChannel_OnOpenCallback(t *testing.T) {
 }
 
 func TestSecureRelayChannel_InvalidEncryptedLaneClosesWholeSet(t *testing.T) {
-	serverStatic, _ := ecdh.P256().GenerateKey(rand.Reader)
+	serverStatic := mustGenerateKey()
 	onCloseCalled := make(chan struct{}, 1)
 
 	relayServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -747,17 +643,8 @@ func TestSecureRelayChannel_InvalidEncryptedLaneClosesWholeSet(t *testing.T) {
 		defer conn.CloseNow()
 		ctx := r.Context()
 		conn.Read(ctx) // hello
-		initiator, _ := noise.NewInitiator()
-		msg1, _ := initiator.WriteMessage1()
-		conn.Write(ctx, websocket.MessageBinary, mustFrame(FrameHandshake, msg1))
-		_, msg2Frame, _ := conn.Read(ctx)
-		msg2, _ := mustDecodeFramePayload(msg2Frame, FrameHandshake)
-		initiator.ReadMessage2(msg2)
-		msg3, _ := initiator.WriteMessage3()
-		conn.Write(ctx, websocket.MessageBinary, mustFrame(FrameHandshake, msg3))
-
-		iSend, _ := initiator.Split()
-		ciphertext, _ := iSend.Encrypt(nil, []byte{0x03, 0x01})
+		iSend, _ := mustInitiate(t, ctx, conn, serverStatic)
+		ciphertext, _ := iSend.Encrypt(nil, nil, []byte{0x03, 0x01})
 		conn.Write(ctx, websocket.MessageBinary, mustFrame(FrameBinary, ciphertext))
 	}))
 	defer relayServer.Close()
@@ -782,24 +669,16 @@ func TestSecureRelayChannel_InvalidEncryptedLaneClosesWholeSet(t *testing.T) {
 }
 
 func TestSecureRelayChannelRejectsTrailingFrameInWebSocketMessage(t *testing.T) {
-	serverStatic, _ := ecdh.P256().GenerateKey(rand.Reader)
+	serverStatic := mustGenerateKey()
 	onCloseCalled := make(chan struct{}, 1)
 	relayServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, _ := websocket.Accept(w, r, nil)
 		defer conn.CloseNow()
 		ctx := r.Context()
 		_, _, _ = conn.Read(ctx)
-		initiator, _ := noise.NewInitiator()
-		msg1, _ := initiator.WriteMessage1()
-		_ = conn.Write(ctx, websocket.MessageBinary, mustFrame(FrameHandshake, msg1))
-		_, msg2Frame, _ := conn.Read(ctx)
-		msg2, _ := mustDecodeFramePayload(msg2Frame, FrameHandshake)
-		_ = initiator.ReadMessage2(msg2)
-		msg3, _ := initiator.WriteMessage3()
-		_ = conn.Write(ctx, websocket.MessageBinary, mustFrame(FrameHandshake, msg3))
-		iSend, _ := initiator.Split()
-		first, _ := iSend.Encrypt(nil, mustEnvelope(t, multilane.LaneControl, []byte("one")))
-		second, _ := iSend.Encrypt(nil, mustEnvelope(t, multilane.LaneControl, []byte("two")))
+		iSend, _ := mustInitiate(t, ctx, conn, serverStatic)
+		first, _ := iSend.Encrypt(nil, nil, mustEnvelope(t, multilane.LaneControl, []byte("one")))
+		second, _ := iSend.Encrypt(nil, nil, mustEnvelope(t, multilane.LaneControl, []byte("two")))
 		combined := append(mustFrame(FrameText, first), mustFrame(FrameText, second)...)
 		_ = conn.Write(ctx, websocket.MessageBinary, combined)
 	}))
@@ -855,10 +734,46 @@ func mustDecodeFramePayload(raw []byte, wantKind byte) ([]byte, error) {
 	return raw[5 : 5+length], nil
 }
 
-func mustGenerateKey() *ecdh.PrivateKey {
-	key, err := ecdh.P256().GenerateKey(rand.Reader)
+func mustGenerateKey() []byte {
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		panic(err)
 	}
-	return key
+	return key.Bytes()
+}
+
+// mustInitiate plays the browser: sends msg1, reads msg2 and returns (send, recv) ciphers.
+func mustInitiate(t *testing.T, ctx context.Context, conn *websocket.Conn, agentPrivate []byte) (*noise.CipherState, *noise.CipherState) {
+	t.Helper()
+	agent, err := staticKeypair(agentPrivate)
+	if err != nil {
+		t.Fatalf("staticKeypair: %v", err)
+	}
+	hs, err := noise.NewHandshakeState(noise.Config{
+		CipherSuite: noiseSuite, Pattern: noise.HandshakeNK, Initiator: true,
+		Prologue: NoisePrologue, PeerStatic: agent.Public,
+	})
+	if err != nil {
+		t.Fatalf("NewHandshakeState: %v", err)
+	}
+	msg1, _, _, err := hs.WriteMessage(nil, nil)
+	if err != nil {
+		t.Fatalf("WriteMessage msg1: %v", err)
+	}
+	if err := conn.Write(ctx, websocket.MessageBinary, mustFrame(FrameHandshake, msg1)); err != nil {
+		t.Fatalf("Write msg1: %v", err)
+	}
+	_, msg2Frame, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("Read msg2: %v", err)
+	}
+	msg2, err := mustDecodeFramePayload(msg2Frame, FrameHandshake)
+	if err != nil {
+		t.Fatalf("Decode msg2: %v", err)
+	}
+	_, send, recv, err := hs.ReadMessage(nil, msg2)
+	if err != nil {
+		t.Fatalf("ReadMessage msg2: %v", err)
+	}
+	return send, recv
 }

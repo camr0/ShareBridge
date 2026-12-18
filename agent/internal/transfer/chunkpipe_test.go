@@ -6,14 +6,17 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"sharebridge/agent/internal/relaychannel"
 )
 
 func TestChunkPipeCoalescesBufferedWritesIntoFullChunks(t *testing.T) {
 	pipe := newChunkPipe(7)
 	data := bytes.Repeat([]byte("abcdefgh"), chunkSize/4) // two chunks
 	go func() {
-		for rest := data; len(rest) > 0; rest = rest[16*1024:] {
-			_, _ = pipe.Write(rest[:16*1024]) // TLS-record-sized writes
+		for rest := data; len(rest) > 0; {
+			n := min(16*1024, len(rest)) // TLS-record-sized writes
+			_, _ = pipe.Write(rest[:n])
+			rest = rest[n:]
 		}
 		pipe.CloseWithError(nil)
 	}()
@@ -55,4 +58,8 @@ func TestChunkPipeCloseFailsBlockedWriter(t *testing.T) {
 	}()
 	pipe.Close()
 	require.ErrorIs(t, <-done, io.ErrClosedPipe)
+}
+
+func TestFileChunkFrameFitsOneRelayRecord(t *testing.T) {
+	require.LessOrEqual(t, cap(newChunkFrameBuffer(1)), relaychannel.MaxRecordPayloadBytes)
 }

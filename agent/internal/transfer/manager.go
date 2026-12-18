@@ -21,7 +21,6 @@ import (
 )
 
 const (
-	chunkSize                      = 64 * 1024       // 64KB
 	maxBuffer                      = 5 * 1024 * 1024 // 5MB — deep pipeline for smooth streaming
 	sleepInterval                  = 10 * time.Millisecond
 	maxConcurrentGalleryThumbnails = 6
@@ -33,6 +32,9 @@ const (
 	binaryFrameThumbnail = byte(0x11)
 	chunkEnvelopeVersion = byte(0x01)
 	chunkEnvelopeSize    = 14 // type + version + uint64 operation + uint32 generation
+
+	// chunkSize is the largest chunk that fits one Relay Noise record: 65535 less the tag, lane byte and envelope.
+	chunkSize = 65535 - 16 - 1 - chunkEnvelopeSize
 )
 
 type thumbnailMode uint8

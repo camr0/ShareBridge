@@ -1176,12 +1176,9 @@ func TestDaemonGetsRelayStaticKey(t *testing.T) {
 		t.Fatalf("RelayStaticPubHex() error: %v", err)
 	}
 
-	// Verify public key is hex-encoded and starts with expected prefix (uncompressed P-256)
-	if len(pubHex) != 130 { // 65 bytes * 2 hex chars = 130
-		t.Errorf("relay static public key hex length = %d, expected 130", len(pubHex))
-	}
-	if pubHex[:2] != "04" {
-		t.Errorf("relay static public key should start with 04 (uncompressed point), got %s", pubHex[:2])
+	// X25519 public keys are 32 bytes.
+	if len(pubHex) != 64 {
+		t.Errorf("relay static public key hex length = %d, expected 64", len(pubHex))
 	}
 
 	// Verify the mock signaling client receives the relay_static_pub
