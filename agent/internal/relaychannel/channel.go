@@ -180,6 +180,7 @@ func (c *SecureRelayChannel) runHandshake(ctx context.Context) error {
 
 func (c *SecureRelayChannel) readLoop(ctx context.Context) {
 	defer func() {
+		c.assembler = fragmentAssembler{} // drop partial data after a terminal error
 		_ = c.scheduler.Close()
 		c.notifyClose()
 	}()
