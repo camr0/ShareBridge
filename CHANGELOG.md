@@ -25,7 +25,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The shared password in the agent settings is now called the global access password. Its minimum length is 8 characters instead of 12. Existing passwords keep working.
 - The agent dashboard is now a status page. Manage shares in Immich.
 - When Verified accounts is on, the signaling server tells the agent the recipient's verified email address. Recipients see a notice that the sender will see their email.
-- New agents use Direct for new shares and fall back to Relay when a direct connection is not possible. Recipients of a direct share can see your IP address. Existing agents and shares keep their saved mode. Password-protected Immich albums always use Relay.
+- New agents use Direct for new shares and fall back to Relay when a direct connection is not possible. Recipients of a direct share can see your IP address. Existing agents and shares keep their saved mode.
 
 ### Deprecated
 
@@ -38,6 +38,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Password-protected Immich albums can connect directly. They always used Relay before.
+- Adding or removing an Immich password on a shared album takes effect at the next sync instead of after a restart.
 - A direct connection goes only to the recipient who passed the access checks. Before, someone who opened the same link moments later could receive it instead, including your IP address.
 - Cancelling a browser download over Relay now tells the agent to stop sending the file or album.
 - The Nextcloud extension works when only the Nextcloud host is set. If you entered your Nextcloud host as the OpenCloud host, move it to the Nextcloud field or its links stay offline.

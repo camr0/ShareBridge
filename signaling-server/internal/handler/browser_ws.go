@@ -90,26 +90,23 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 			return false
 		}
 		immichPasswordRequired := sessionRecord.GetString("share_type") == "immich" && sessionRecord.GetBool("is_password_protected")
-		if immichPasswordRequired {
-			sessionHub.SendDirect(ctx, browserConn, map[string]string{"type": "password_required"})
-		} else {
-			iceMsg := map[string]any{
-				"type":        "ice_config",
-				"ice_servers": turn.BuildICEConfig(&turn.ICEConfigRequest{STUNURL: cfg.STUNURL}),
-				"relay_only":  relayOnly,
+		iceMsg := map[string]any{
+			"type":            "ice_config",
+			"ice_servers":     turn.BuildICEConfig(&turn.ICEConfigRequest{STUNURL: cfg.STUNURL}),
+			"relay_only":      relayOnly,
+			"immich_password": immichPasswordRequired,
+		}
+		if quotaExceeded {
+			iceMsg["relay_quota_exceeded"] = true
+			iceMsg["quota_period_end"] = periodEnd.Format(time.RFC3339)
+		}
+		sessionHub.SendDirect(ctx, browserConn, iceMsg)
+		if relayOnly {
+			if !allowAuth() {
+				return
 			}
-			if quotaExceeded {
-				iceMsg["relay_quota_exceeded"] = true
-				iceMsg["quota_period_end"] = periodEnd.Format(time.RFC3339)
-			}
-			sessionHub.SendDirect(ctx, browserConn, iceMsg)
-			if relayOnly {
-				if !allowAuth() {
-					return
-				}
-				if err := sessionHub.SendToAgent(ctx, apiKeyID, map[string]any{"type": "knock", "conn_id": connID, "code": sessionCode}); err != nil {
-					log.Printf("browser_ws: initial relay-only knock send failed for session %s conn %s: %v", sessionCode, connID, err)
-				}
+			if err := sessionHub.SendToAgent(ctx, apiKeyID, map[string]any{"type": "knock", "conn_id": connID, "code": sessionCode}); err != nil {
+				log.Printf("browser_ws: initial relay-only knock send failed for session %s conn %s: %v", sessionCode, connID, err)
 			}
 		}
 
@@ -132,7 +129,7 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 				return
 			}
 			switch msg.Type {
-			case "knock", "password_challenge", "password_submit", "join", "account":
+			case "knock", "password_submit", "join", "account":
 				if !allowAuth() {
 					return
 				}
@@ -143,15 +140,6 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 				sessionHub.SendDirect(ctx, browserConn, reply)
 				continue
 			}
-			if immichPasswordRequired && msg.Type == "password_challenge" {
-				sessionHub.SendToAgent(ctx, apiKeyID, map[string]any{"type": "knock", "conn_id": connID, "code": sessionCode})
-				continue
-			}
-			if immichPasswordRequired && msg.Type != "password_submit" {
-				sessionHub.SendDirect(ctx, browserConn, map[string]string{"type": "auth_fail", "message": "password auth required"})
-				continue
-			}
-
 			switch msg.Type {
 			case "knock":
 				sessionHub.SendToAgent(ctx, apiKeyID, map[string]any{"type": "knock", "conn_id": connID, "code": sessionCode})

@@ -12,7 +12,6 @@ import (
 	"sharebridge/agent/internal/config"
 	"sharebridge/agent/internal/multilane"
 	"sharebridge/agent/internal/peer"
-	"sharebridge/agent/internal/signaling"
 	"sharebridge/agent/internal/store"
 	"sharebridge/agent/internal/traffic"
 	"sharebridge/agent/internal/transfer"
@@ -49,7 +48,7 @@ func TestTrafficIsCountedByRouteAndSavedOnStop(t *testing.T) {
 		}, traffic.Totals{Direct: size}},
 		{"relay", func(d *Daemon, session *Session, channel *mockRelayChannel) {
 			d.newRelayChannel = func(relayChannelConfig) (relayTransferChannel, error) { return channel, nil }
-			d.handleRelayPrepare(signaling.Message{Type: "relay_prepare", SID: "sid", Code: session.Code})
+			d.handleRelayPrepare(admittedRelay(session))
 			channel.endpoint(multilane.LaneControl).deliver(`{"type":"transport_hello","version":2}`)
 		}, traffic.Totals{Relay: size}},
 	} {
