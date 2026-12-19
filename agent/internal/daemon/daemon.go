@@ -271,7 +271,6 @@ type Daemon struct {
 	visitors           visitorCache
 	startTime          time.Time
 	signalingConnected bool
-	hasTURN            bool
 
 	nonces   map[string]nonceEntry // connID -> nonce
 	noncesMu sync.Mutex
@@ -699,7 +698,6 @@ func (d *Daemon) handleSignalingMessage(msg signaling.Message) {
 		log.Println("agent authenticated with signaling server")
 		d.mu.Lock()
 		d.signalingConnected = true
-		d.hasTURN = hasTURNServer(d.signaling.GetICEServers())
 		d.mu.Unlock()
 	case "knock":
 		go d.handleKnock(msg.ConnID, msg.Code)
@@ -1627,13 +1625,6 @@ func (d *Daemon) IsConnected() bool {
 	return d.signalingConnected
 }
 
-// HasTURN returns whether TURN servers are available.
-func (d *Daemon) HasTURN() bool {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	return d.hasTURN
-}
-
 // GetConfig returns the current configuration.
 func (d *Daemon) GetConfig() *config.Config {
 	d.mu.RLock()
@@ -1653,17 +1644,6 @@ func (d *Daemon) GetConfigPath() string {
 		return mgr.FilePath()
 	}
 	return ""
-}
-
-func hasTURNServer(servers []webrtc.ICEServer) bool {
-	for _, server := range servers {
-		for _, url := range server.URLs {
-			if strings.HasPrefix(url, "turn:") || strings.HasPrefix(url, "turns:") {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // RelayStaticPubHex derives the hex-encoded P-256 public key from the raw private key bytes.

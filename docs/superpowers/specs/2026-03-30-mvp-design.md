@@ -2,7 +2,6 @@
 
 **Date**: 2026-03-30
 **Status**: Approved
-**Reference**: [OpenCloudShare_plan.md](../../../OpenCloudShare_plan.md)
 
 ## Decisions Made
 

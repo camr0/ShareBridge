@@ -190,7 +190,6 @@ type mockSignalingClient struct {
 	apiKey        string
 	agentID       string
 	connected     bool
-	onMessage     func(signaling.Message)
 	iceServers    []webrtc.ICEServer
 	registerShare func(ctx context.Context, shareURL, preferredCode string, relayOnly bool, relayStaticPub string) (string, bool, error)
 	sendMessages  []map[string]any
@@ -280,20 +279,7 @@ func (m *mockSignalingClient) Listen(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (m *mockSignalingClient) SetOnMessage(handler func(signaling.Message)) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.onMessage = handler
-}
-
-func (m *mockSignalingClient) sendMessage(msg signaling.Message) {
-	m.mu.Lock()
-	handler := m.onMessage
-	m.mu.Unlock()
-	if handler != nil {
-		handler(msg)
-	}
-}
+func (m *mockSignalingClient) SetOnMessage(func(signaling.Message)) {}
 
 func (m *mockSignalingClient) sentContains(fragment string) bool {
 	m.mu.Lock()
@@ -791,53 +777,6 @@ func TestPruneExpiredSessions(t *testing.T) {
 	}
 }
 
-// TestHasTURNServer tests TURN server detection.
-func TestHasTURNServer(t *testing.T) {
-	tests := []struct {
-		name     string
-		servers  []webrtc.ICEServer
-		expected bool
-	}{
-		{
-			name:     "empty servers",
-			servers:  []webrtc.ICEServer{},
-			expected: false,
-		},
-		{
-			name:     "STUN only",
-			servers:  []webrtc.ICEServer{{URLs: []string{"stun:stun.cloudflare.com:3478"}}},
-			expected: false,
-		},
-		{
-			name:     "TURN only",
-			servers:  []webrtc.ICEServer{{URLs: []string{"turn:turn.example.com:3478"}}},
-			expected: true,
-		},
-		{
-			name:     "TURNs only",
-			servers:  []webrtc.ICEServer{{URLs: []string{"turns:turn.example.com:5349"}}},
-			expected: true,
-		},
-		{
-			name: "STUN and TURN",
-			servers: []webrtc.ICEServer{
-				{URLs: []string{"stun:stun.cloudflare.com:3478"}},
-				{URLs: []string{"turn:turn.example.com:3478"}},
-			},
-			expected: true,
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			result := hasTURNServer(test.servers)
-			if result != test.expected {
-				t.Errorf("hasTURNServer() = %v, expected %v", result, test.expected)
-			}
-		})
-	}
-}
-
 // TestHandleSignalingMessage tests message dispatch.
 func TestHandleSignalingMessage(t *testing.T) {
 	cfg := &config.Config{
@@ -847,19 +786,15 @@ func TestHandleSignalingMessage(t *testing.T) {
 	cfgMgr := &mockConfigManager{cfg: cfg}
 	st := newMockStore()
 	sigClient := newMockSignalingClient(cfg.SignalingURL, cfg.APIKey, st.GetAgentID())
-	sigClient.iceServers = []webrtc.ICEServer{
-		{URLs: []string{"turn:turn.example.com:3478"}},
-	}
 
 	d, err := NewWithSignaling(cfgMgr, st, sigClient)
 	if err != nil {
 		t.Fatalf("NewWithSignaling() error: %v", err)
 	}
 
-	// Test welcome message sets hasTURN
 	d.handleSignalingMessage(signaling.Message{Type: "welcome"})
-	if !d.hasTURN {
-		t.Errorf("hasTURN should be true after welcome with TURN server")
+	if !d.IsConnected() {
+		t.Errorf("expected welcome to mark the daemon connected")
 	}
 
 	// Test error message
@@ -1123,33 +1058,6 @@ func TestSetWebServer(t *testing.T) {
 
 	if d.webServer != ws {
 		t.Errorf("web server not set correctly")
-	}
-}
-
-// TestHasTURN tests HasTURN method.
-func TestHasTURN(t *testing.T) {
-	cfg := &config.Config{
-		SignalingURL: "ws://localhost:8080",
-		APIKey:       "test-api-key",
-	}
-	cfgMgr := &mockConfigManager{cfg: cfg}
-	st := newMockStore()
-	sigClient := newMockSignalingClient(cfg.SignalingURL, cfg.APIKey, st.GetAgentID())
-
-	d, err := NewWithSignaling(cfgMgr, st, sigClient)
-	if err != nil {
-		t.Fatalf("NewWithSignaling() error: %v", err)
-	}
-
-	// Initially false
-	if d.HasTURN() {
-		t.Errorf("HasTURN should be false initially")
-	}
-
-	// Set hasTURN manually
-	d.hasTURN = true
-	if !d.HasTURN() {
-		t.Errorf("HasTURN should be true after setting")
 	}
 }
 

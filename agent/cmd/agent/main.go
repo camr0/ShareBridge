@@ -73,7 +73,7 @@ func init() {
 	f.StringVarP(&password, "password", "p", "", "Optional password for share access")
 	f.IntVarP(&maxDownloads, "max-downloads", "n", 0, "Maximum number of downloads (0=unlimited)")
 	f.IntVarP(&expiryHours, "expiry", "e", 24, "Expiry time in hours")
-	f.BoolVarP(&relayOnly, "relay", "r", false, "Force relay-only mode (TURN required)")
+	f.BoolVarP(&relayOnly, "relay", "r", false, "Force encrypted Relay through the signaling server (requires daemon mode)")
 	f.StringVarP(&shareType, "share-type", "t", "", "Share backend type: 'opencloud' or 'nextcloud' (required)")
 
 	daemonCmd.Flags().StringVarP(&password, "password", "p", "", "Password for web UI (optional)")
@@ -207,7 +207,6 @@ func runShareSingle(shareURL string) error {
 		return err
 	}
 	cfg := mgr.Get()
-	cfg.Password = password
 	cfg.MaxDownloads = maxDownloads
 	if cfg.APIKey == "" {
 		return fmt.Errorf("SHAREBRIDGE_API_KEY environment variable required")

@@ -401,34 +401,6 @@ func TestSave(t *testing.T) {
 	}
 }
 
-func TestLoad_BackwardCompatibility(t *testing.T) {
-	tmpDir := t.TempDir()
-	homeDir := filepath.Join(tmpDir, "home")
-	if err := os.MkdirAll(homeDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-
-	os.Setenv("HOME", homeDir)
-	defer os.Unsetenv("HOME")
-
-	// Test deprecated Load() function
-	cfg := Load()
-	if cfg == nil {
-		t.Fatal("Load() returned nil")
-	}
-
-	// Should have defaults
-	if cfg.DefaultExpiry != 24 {
-		t.Errorf("DefaultExpiry = %d, want 24", cfg.DefaultExpiry)
-	}
-	if cfg.DefaultMaxDownloads != 10 {
-		t.Errorf("DefaultMaxDownloads = %d, want 10", cfg.DefaultMaxDownloads)
-	}
-	if cfg.UIPort != 7878 {
-		t.Errorf("UIPort = %d, want 7878", cfg.UIPort)
-	}
-}
-
 func TestGetEnvInt(t *testing.T) {
 	tests := []struct {
 		name     string

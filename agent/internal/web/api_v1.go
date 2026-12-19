@@ -38,7 +38,6 @@ type v1SettingsResponse struct {
 	DefaultExpiryHours  int  `json:"default_expiry_hours"`
 	DefaultMaxDownloads int  `json:"default_max_downloads"`
 	DefaultRelayOnly    bool `json:"default_relay_only"`
-	TURNAvailable       bool `json:"turn_available"`
 }
 
 type v1ErrorResponse struct {
@@ -169,6 +168,5 @@ func (ws *WebServer) v1SettingsHandler(w http.ResponseWriter, r *http.Request) {
 		DefaultExpiryHours:  cfg.DefaultExpiry,
 		DefaultMaxDownloads: cfg.DefaultMaxDownloads,
 		DefaultRelayOnly:    cfg.DefaultRelayOnly,
-		TURNAvailable:       ws.daemon.HasTURN(),
 	})
 }
