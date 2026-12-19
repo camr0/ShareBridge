@@ -176,6 +176,8 @@ func (m *Manager) load() (*Config, error) {
 		}
 		// File doesn't exist, use defaults
 	} else {
+		// Keep Relay for existing configs so an omitted mode won't expose the owner's IP.
+		cfg.DefaultRelayOnly = true
 		if err := json.Unmarshal(data, cfg); err != nil {
 			return nil, fmt.Errorf("malformed config.json: %w", err)
 		}
