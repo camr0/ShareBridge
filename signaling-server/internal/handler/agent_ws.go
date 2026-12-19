@@ -31,6 +31,7 @@ type agentMsg struct {
 	ShareURL            string          `json:"share_url,omitempty"`
 	ExpiresAt           *time.Time      `json:"expires_at,omitempty"`
 	SessionID           string          `json:"session_id,omitempty"`
+	PeerID              string          `json:"peer_id,omitempty"`
 	SDP                 string          `json:"sdp,omitempty"`
 	Candidate           json.RawMessage `json:"candidate,omitempty"`
 	ConnID              string          `json:"conn_id,omitempty"`
@@ -119,10 +120,10 @@ func AgentWS(app core.App, h *hub.Hub, reg *relay.Registry, cfg *config.Config) 
 				handleRegisterShare(ctx, conn, h, app, apiKeyID, accountID, agentID, msg)
 			case "unregister_share":
 				handleUnregisterShare(ctx, conn, h, app, apiKeyID, msg.Code)
-			case "offer":
-				h.ForwardToBrowser(ctx, apiKeyID, conn, msg.SessionID, map[string]any{"type": "offer", "sdp": msg.SDP})
+			case "offer": // Reveals the host's IP address, so only the admitted browser may get it.
+				h.ForwardToBrowserByConnID(ctx, apiKeyID, conn, msg.PeerID, map[string]any{"type": "offer", "sdp": msg.SDP})
 			case "ice_candidate":
-				h.ForwardToBrowser(ctx, apiKeyID, conn, msg.SessionID, map[string]any{"type": "ice_candidate", "candidate": msg.Candidate})
+				h.ForwardToBrowserByConnID(ctx, apiKeyID, conn, msg.PeerID, map[string]any{"type": "ice_candidate", "candidate": msg.Candidate})
 			case "nonce":
 				log.Printf("agent_ws: forwarding nonce to browser conn_id=%s has_password=%v", msg.ConnID, msg.HasPassword)
 				h.ForwardToBrowserByConnID(ctx, apiKeyID, conn, msg.ConnID, map[string]any{

@@ -261,15 +261,7 @@ func TestUnpairSession(t *testing.T) {
 
 	// Unpair
 	h.UnpairSession(code, browserServerConn)
-
-	// ForwardToAgent should return nil (no error, but no-op)
-	ctx := context.Background()
-	err = h.ForwardToAgent(ctx, code, map[string]string{"test": "message"})
-	assert.NoError(t, err)
-
-	// ForwardToBrowser should also return nil
-	err = h.ForwardToBrowser(ctx, apiKey, agentConn, code, map[string]string{"test": "message"})
-	assert.NoError(t, err)
+	assert.Empty(t, h.pairs)
 
 	// Cleanup
 	_ = agentConn.Close(websocket.StatusNormalClosure, "test complete")

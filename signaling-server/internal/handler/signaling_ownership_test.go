@@ -100,7 +100,7 @@ func TestAgentWSRejectsOtherOwnersMessages(t *testing.T) {
 			for _, kind := range []string{"offer", "ice_candidate", "nonce", "auth_ok", "auth_fail", "auth_failed"} {
 				t.Run(kind, func(t *testing.T) {
 					f := newOwnershipFixture(t, sameAccount)
-					writeOwnershipMessage(t, f.ctx, f.other, map[string]any{"type": kind, "session_id": "VICTIM01", "code": "VICTIM01", "conn_id": f.connID, "sdp": "forged", "candidate": map[string]any{"candidate": "forged"}, "value": "forged"})
+					writeOwnershipMessage(t, f.ctx, f.other, map[string]any{"type": kind, "peer_id": f.connID, "code": "VICTIM01", "conn_id": f.connID, "sdp": "forged", "candidate": map[string]any{"candidate": "forged"}, "value": "forged"})
 					// The same socket's registration response proves the forged message was processed.
 					// An unauthorized auth_ok must not send the attacker a relay_prepare token either.
 					registerOwnershipShare(t, f, f.other, "OTHER001")
@@ -121,6 +121,30 @@ func TestAgentWSRejectsOtherOwnersMessages(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSignalingReachesOnlyTheAdmittedBrowser(t *testing.T) {
+	f := newOwnershipFixture(t, false)
+	// A second visitor opens the same link before the first one gets the offer.
+	later := dialBrowser(t, f.serverURL, "VICTIM01")
+	defer later.CloseNow()
+	require.Equal(t, "ice_config", readOwnershipMessage(t, f.ctx, later)["type"])
+
+	for _, kind := range []string{"offer", "ice_candidate"} {
+		writeOwnershipMessage(t, f.ctx, f.owner, map[string]any{"type": kind, "session_id": "VICTIM01", "peer_id": f.connID, "sdp": "host", "candidate": map[string]any{"candidate": "host"}})
+		require.Equal(t, kind, readOwnershipMessage(t, f.ctx, f.browser)["type"])
+	}
+	writeOwnershipMessage(t, f.ctx, later, map[string]any{"type": "knock"})
+	knock := readOwnershipMessage(t, f.ctx, f.owner)
+	writeOwnershipMessage(t, f.ctx, f.owner, map[string]any{"type": "nonce", "conn_id": knock["conn_id"], "value": "later"})
+	require.Equal(t, "nonce", readOwnershipMessage(t, f.ctx, later)["type"])
+
+	// The first visitor's answer still arrives after the later one leaves.
+	require.NoError(t, later.Close(websocket.StatusNormalClosure, ""))
+	writeOwnershipMessage(t, f.ctx, f.browser, map[string]any{"type": "answer", "sdp": "guest"})
+	answer := readOwnershipMessage(t, f.ctx, f.owner)
+	require.Equal(t, "answer", answer["type"])
+	require.Equal(t, f.connID, answer["peer_id"])
 }
 
 func TestAgentWSAuthOKMustMatchBrowserShare(t *testing.T) {
