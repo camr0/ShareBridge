@@ -35,6 +35,20 @@ ShareBridge has three running components:
 
 Direct mode sends data peer-to-peer over WebRTC. Relay mode sends payloads through the signaling server, but they are encrypted end to end between the browser and agent with `Noise_NK_25519_AESGCM_SHA256`, so the server cannot read them. The browser checks the agent's public key during the handshake. That key must come from a trusted place; today the signaling server delivers it, so a compromised server could impersonate the agent ([#29](https://github.com/camr0/ShareBridge/issues/29)).
 
+## Supported browsers
+
+Relay needs WebCrypto X25519. Direct mode does not. These are the first versions with X25519, from [MDN browser compatibility data](https://github.com/mdn/browser-compat-data); we have only run Chrome and Node ourselves.
+
+| Browser | Minimum version |
+|---|---|
+| Chrome, Edge, Opera (desktop and Android) | 133 or newer, which follows Chromium 133 |
+| Firefox (desktop and Android) | 130 |
+| Safari on macOS | 17 |
+| Safari and every other browser on iPhone or iPad | iOS or iPadOS 17 (all iOS browsers use WebKit) |
+| Samsung Internet | 29 |
+
+A browser without X25519 shows an error asking you to update it. On Android, Chrome and WebView update through Google Play, so the Android version does not matter. On iPhone and iPad, update iOS.
+
 ## Repository layout
 
 - `agent/` — private-network agent and backend integrations
