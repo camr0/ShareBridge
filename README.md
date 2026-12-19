@@ -39,13 +39,15 @@ Direct mode sends data peer-to-peer over WebRTC. Relay mode sends payloads throu
 
 Relay needs WebCrypto X25519. Direct mode does not. These are the first versions with X25519, from [MDN browser compatibility data](https://github.com/mdn/browser-compat-data); we have only run Chrome and Node ourselves.
 
-| Browser | Minimum version |
-|---|---|
-| Chrome, Edge, Opera (desktop and Android) | 133 or newer, which follows Chromium 133 |
-| Firefox (desktop and Android) | 130 |
-| Safari on macOS | 17 |
-| Safari and every other browser on iPhone or iPad | iOS or iPadOS 17 (all iOS browsers use WebKit) |
-| Samsung Internet | 29 |
+| Browser | Minimum version | Released |
+|---|---|---|
+| Chrome, Android Chrome and Android WebView | 133 | Feb 2025 |
+| Edge | 133 | Feb 2025 |
+| Opera (Chromium 133) | 118 | Apr 2025 |
+| Firefox and Firefox for Android | 130 | Sep 2024 |
+| Safari on macOS | 17 | Sep 2023 |
+| Safari and every other browser on iPhone or iPad | iOS or iPadOS 17 (all iOS browsers use WebKit) | Sep 2023 |
+| Samsung Internet | 29 | Oct 2025 |
 
 A browser without X25519 shows an error asking you to update it. On Android, Chrome and WebView update through Google Play, so the Android version does not matter. On iPhone and iPad, update iOS.
 
