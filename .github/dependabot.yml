@@ -1,0 +1,54 @@
+version: 2
+
+# Cooldown delays brand-new releases (supply-chain hijacks are usually caught
+# within days); security updates ignore it.
+updates:
+  - package-ecosystem: gomod
+    directory: /agent
+    schedule: { interval: weekly }
+    cooldown: { default-days: 3 }
+    groups:
+      go-minor-patch: { update-types: [minor, patch] }
+
+  - package-ecosystem: gomod
+    directory: /signaling-server
+    schedule: { interval: weekly }
+    cooldown: { default-days: 3 }
+    groups:
+      go-minor-patch: { update-types: [minor, patch] }
+
+  - package-ecosystem: npm
+    directory: /signaling-server/web
+    schedule: { interval: weekly }
+    cooldown: { default-days: 3 }
+    groups:
+      npm-minor-patch: { update-types: [minor, patch] }
+
+  - package-ecosystem: npm
+    directory: /extensions/nextcloud
+    schedule: { interval: weekly }
+    cooldown: { default-days: 3 }
+    groups:
+      npm-minor-patch: { update-types: [minor, patch] }
+
+  - package-ecosystem: npm
+    directory: /extensions/opencloud
+    schedule: { interval: weekly }
+    cooldown: { default-days: 3 }
+    groups:
+      npm-minor-patch: { update-types: [minor, patch] }
+
+  - package-ecosystem: docker
+    directory: /agent
+    schedule: { interval: weekly }
+
+  - package-ecosystem: docker
+    directory: /signaling-server
+    schedule: { interval: weekly }
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    cooldown: { default-days: 3 }
+    groups:
+      actions: { patterns: ["*"] }

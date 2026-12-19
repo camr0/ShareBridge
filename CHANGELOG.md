@@ -49,6 +49,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ### Security
 
 - The signaling server now uses PocketBase 0.40.6 and Go 1.27. This fixes a remote crash (CVE-2026-82410) and an account takeover through linked sign-in providers (CVE-2026-44166).
+- The agent now builds with Go 1.26.12 and `golang.org/x/net` 0.64.0, which fix the Go standard-library and HTTP/2 advisories that `govulncheck` reported against Go 1.26.1. Its WebSocket dependency (`gobwas/ws`) is updated to 1.5.0, which fixes unbounded memory use on oversized frames (GO-2026-6940).
+- Dependabot now opens weekly update PRs and security fixes for Go, npm, Docker and GitHub Actions, and a weekly `govulncheck` and `npm audit` workflow checks the lockfiles.
 
 ## [0.9.0] - 2026-12-15
 
