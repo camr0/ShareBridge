@@ -144,7 +144,9 @@ func TestRelayWS_ForwardsOpaqueFrameLargerThanDefaultReadLimit(t *testing.T) {
 	if err := agentConn.Write(ctx, websocket.MessageBinary, []byte(largePayload+"x")); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := agentConn.Read(ctx); websocket.CloseStatus(err) != websocket.StatusMessageTooBig {
+	readCtx, cancelRead := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelRead()
+	if _, _, err := agentConn.Read(readCtx); websocket.CloseStatus(err) != websocket.StatusMessageTooBig {
 		t.Fatalf("oversized relay frame: %v", err)
 	}
 }
