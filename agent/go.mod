@@ -3,19 +3,16 @@ module sharebridge/agent
 go 1.26.12
 
 require (
-	github.com/chromedp/chromedp v0.16.0
-	github.com/coder/websocket v1.8.14
+	github.com/chromedp/chromedp v0.24.8
+	github.com/coder/websocket v1.8.16
 	github.com/pion/transport/v5 v5.1.7
 	github.com/pion/webrtc/v4 v4.2.30
 	github.com/quic-go/quic-go v0.66.0
 )
 
 require (
-	github.com/chromedp/cdproto v0.0.0-20260714215040-dc233986426f // indirect
-	github.com/chromedp/sysutil v1.1.0 // indirect
+	github.com/chromedp/cdproto v0.161.4 // indirect
 	github.com/go-json-experiment/json v0.0.0-20260623181947-01eb4420fa68 // indirect
-	github.com/gobwas/httphead v0.1.0 // indirect
-	github.com/gobwas/ws v1.5.0 // indirect
 	github.com/pion/stun/v4 v4.0.1 // indirect
 	github.com/pion/turn/v5 v5.1.4 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
