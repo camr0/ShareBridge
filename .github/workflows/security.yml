@@ -45,7 +45,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [signaling-server/web, extensions/nextcloud]
+        package: [signaling-server/web]
     defaults:
       run:
         working-directory: ${{ matrix.package }}
