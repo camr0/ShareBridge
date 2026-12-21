@@ -7,6 +7,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-21
+
+### Upgrade notes
+
+- Deploy the signaling server before updating agents. Until agents are updated, password-protected Immich albums set to Direct wait 10 seconds before falling back to Relay.
+- Existing agent configs that omit `default_relay_only` keep Relay instead of switching to Direct. Fresh installs default to Direct.
+- The `extensions/opencloud` and `extensions/nextcloud` source directories are removed from this repository; their deprecated agent settings and `/api/v1` endpoints remain for now.
+
 ### Added
 
 - Set up and test Immich in the agent's Integrations card. Pause Immich, Nextcloud or OpenCloud without losing links or share counts.
@@ -36,9 +44,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The `extensions/opencloud` and `extensions/nextcloud` directories.
 - Creating and revoking shares from the agent dashboard.
 - The default expiry and default download limit in the agent settings. Immich sets the expiry of its own shares. The remaining OpenCloud and Nextcloud agent settings keep using your saved values.
+- The outdated `sharebridge share` CLI command is now a stub that exits with status 1 until local file sharing is implemented.
 
 ### Fixed
 
+- Existing agent configs without `default_relay_only` (and installs with only `sessions.json`) keep Relay instead of silently switching to Direct.
 - Password-protected Immich albums can connect directly. They always used Relay before.
 - Adding or removing an Immich password on a shared album takes effect at the next sync instead of after a restart.
 - A direct connection goes only to the recipient who passed the access checks. Before, someone who opened the same link moments later could receive it instead, including your IP address.
@@ -132,7 +142,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Relay payloads are end-to-end encrypted between the browser and agent; the signaling server does not receive plaintext file or media contents.
 - Protected Immich passwords are validated by the agent and are not persisted by ShareBridge.
 
-[Unreleased]: https://github.com/camr0/ShareBridge/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/camr0/ShareBridge/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/camr0/ShareBridge/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/camr0/ShareBridge/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/camr0/ShareBridge/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/camr0/ShareBridge/releases/tag/v0.8.0
