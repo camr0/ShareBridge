@@ -38,7 +38,7 @@ Review the final status and do not include unrelated working-tree files in the r
 
 ## 3. Publish the tag and GitHub Release
 
-Create an annotated tag from the verified `main` commit:
+Create an annotated tag from the verified `main` commit. Start the GitHub Release notes with a short `### TL;DR` bullet list (3–5 highlights and any breaking upgrade action) above the dated changelog section, and use full GitHub URLs for any file links inside the release notes:
 
 ```bash
 git push origin main
