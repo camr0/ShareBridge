@@ -32,6 +32,7 @@ type Client struct {
 	allowed       string
 	apiKey        string
 	shareKey      string
+	passwordMu    sync.Mutex
 	password      string
 	httpClient    *http.Client
 	versionMu     sync.Mutex
@@ -254,7 +255,9 @@ func (c *Client) ValidatePassword(ctx context.Context, password string) (bool, e
 		log.Printf("immich auth: rejected password status=%d share=%s", resp.StatusCode, redactKey(c.shareKey))
 		return false, nil
 	}
+	c.passwordMu.Lock()
 	c.password = password
+	c.passwordMu.Unlock()
 	log.Printf("immich auth: password accepted share=%s", redactKey(c.shareKey))
 	return true, nil
 }
@@ -611,8 +614,11 @@ func responseStatusError(req *http.Request, resp *http.Response) error {
 func (c *Client) addSharedLinkParams(u *url.URL) {
 	q := u.Query()
 	q.Set("key", c.shareKey)
-	if c.password != "" {
-		q.Set("password", c.password)
+	c.passwordMu.Lock()
+	password := c.password
+	c.passwordMu.Unlock()
+	if password != "" {
+		q.Set("password", password)
 	}
 	u.RawQuery = q.Encode()
 }

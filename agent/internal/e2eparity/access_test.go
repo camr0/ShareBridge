@@ -47,11 +47,11 @@ func TestRecipientPasswords(t *testing.T) {
 		}
 		defer conn.CloseNow()
 		var msg signaling.Message
-		if err := wsjson.Write(ctx, conn, map[string]string{"type": "password_required"}); err != nil {
+		if err := wsjson.Write(ctx, conn, map[string]any{"type": "ice_config", "ice_servers": []any{}, "immich_password": true}); err != nil {
 			t.Error(err)
 			return
 		}
-		if err := wsjson.Read(ctx, conn, &msg); err != nil || msg.Type != "password_challenge" {
+		if err := wsjson.Read(ctx, conn, &msg); err != nil || msg.Type != "knock" {
 			t.Errorf("challenge request: %s %v", msg.Type, err)
 			return
 		}
