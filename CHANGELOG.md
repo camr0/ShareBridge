@@ -29,12 +29,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Deprecated
 
-- The OpenCloud and Nextcloud extensions. They still work, but will be removed in a future release.
+- The OpenCloud and Nextcloud integration settings and `/api/v1` endpoints in the agent. They will be removed in a future release.
 
 ### Removed
 
+- The `extensions/opencloud` and `extensions/nextcloud` directories.
 - Creating and revoking shares from the agent dashboard.
-- The default expiry and default download limit in the agent settings. Immich sets the expiry of its own shares. The OpenCloud and Nextcloud extensions keep using your saved values.
+- The default expiry and default download limit in the agent settings. Immich sets the expiry of its own shares. The remaining OpenCloud and Nextcloud agent settings keep using your saved values.
 
 ### Fixed
 
