@@ -46,6 +46,7 @@ func main() {
 
 		router := se.Router
 		router.BindFunc(noIndexExceptHomepage)
+		router.BindFunc(allowOAuthPopup)
 		apiKeyAuth := middleware.APIKeyAuth(app)
 
 		// WebSocket endpoints
@@ -133,6 +134,18 @@ func main() {
 func noIndexExceptHomepage(e *core.RequestEvent) error {
 	if e.Request.URL.Path != "/" {
 		e.Response.Header().Set("X-Robots-Tag", "noindex")
+	}
+	return e.Next()
+}
+
+// PocketBase defaults to COOP same-origin, which cuts the sign-in popup off
+// from the page waiting for its result. Relax it only where the popup is used.
+func allowOAuthPopup(e *core.RequestEvent) error {
+	switch e.Request.URL.Path {
+	case "/login", "/register", "/account":
+		e.Response.Header().Set("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
+	case "/oauth2/callback":
+		e.Response.Header().Set("Cross-Origin-Opener-Policy", "unsafe-none")
 	}
 	return e.Next()
 }
