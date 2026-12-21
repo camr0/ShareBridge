@@ -34,8 +34,10 @@ test('rejects a tampered handshake reply and a short one', async () => {
   await assert.rejects(() => initiator.readMessage2(new Uint8Array(48).fill(7)))
 })
 
-test('requires a 32-byte remote static key', async () => {
+test('requires a 32-byte remote static key and rejects an all-zero key', async () => {
   await assert.rejects(() => NoiseNKInitiator.create({ remoteStaticPub: new Uint8Array(65) }), /32 bytes/)
+  const zero = await NoiseNKInitiator.create({ remoteStaticPub: new Uint8Array(32) })
+  await assert.rejects(() => zero.writeMessage1())
 })
 
 test('detects X25519 support', async () => {

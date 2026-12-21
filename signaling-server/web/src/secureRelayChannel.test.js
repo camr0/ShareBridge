@@ -340,7 +340,12 @@ test('FragmentAssembler rejects fragments that change lane or kind and oversized
   }, /exceeds/)
 })
 
-for (const [size, sent] of [[47, 1], [47, 2], [49, 2]]) {
+for (const [size, sent, pattern] of [
+  [47, 1, /48-byte Noise handshake/],
+  [48, 1, /unexpected early handshake reply/],
+  [47, 2, /48-byte Noise handshake/],
+  [49, 2, /48-byte Noise handshake/],
+]) {
   test(`rejects ${size}-byte handshake after ${sent} socket writes`, { timeout: 2000 }, async () => {
     const socket = createMockRelaySocket()
     socket.readyState = 1
@@ -350,7 +355,7 @@ for (const [size, sent] of [[47, 1], [47, 2], [49, 2]]) {
     const started = channel.start()
     await socket.waitForSentCount(sent)
     socket.pushMessage(writeFrame(FRAME_HANDSHAKE, new Uint8Array(size)))
-    await assert.rejects(started, /48-byte Noise handshake/)
+    await assert.rejects(started, pattern)
     assert.equal(socket.sent.length, sent)
     assert.equal(channel.readyState, 'closed')
   })

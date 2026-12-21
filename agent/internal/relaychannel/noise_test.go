@@ -3,7 +3,6 @@ package relaychannel
 import (
 	"bytes"
 	"context"
-	"crypto/ecdh"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
@@ -251,7 +250,19 @@ func TestFragmentAssemblerRejectsBadSequences(t *testing.T) {
 	}
 }
 
-var _ = ecdh.X25519
+func TestRejectsAllZeroEphemeralKey(t *testing.T) {
+	static, err := staticKeypair(bytes.Repeat([]byte{1}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs, err := newResponderHandshake(static, NoisePrologue, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := hs.ReadMessage(nil, make([]byte, 48)); err == nil {
+		t.Fatal("expected rejection of all-zero ephemeral public key")
+	}
+}
 
 func TestNoiseFrameBounds(t *testing.T) {
 	for _, tc := range []struct {

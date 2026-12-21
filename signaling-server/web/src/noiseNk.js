@@ -35,8 +35,9 @@ export class CipherState {
   }
 
   async decrypt(ciphertext, additionalData = EMPTY) {
+    const iv = this.#nextNonce()
     try {
-      return new Uint8Array(await subtle.decrypt({ name: 'AES-GCM', iv: this.#nextNonce(), additionalData }, this.#key, ciphertext))
+      return new Uint8Array(await subtle.decrypt({ name: 'AES-GCM', iv, additionalData }, this.#key, ciphertext))
     } catch {
       throw new Error('noise: AEAD authentication failed')
     }
@@ -128,7 +129,7 @@ async function newEphemeral(rawPrivate) {
     const { x } = await subtle.exportKey('jwk', privateKey)
     return { privateKey, publicBytes: base64UrlToBytes(x) }
   }
-  const pair = await subtle.generateKey({ name: 'X25519' }, true, ['deriveBits'])
+  const pair = await subtle.generateKey({ name: 'X25519' }, false, ['deriveBits'])
   return { privateKey: pair.privateKey, publicBytes: new Uint8Array(await subtle.exportKey('raw', pair.publicKey)) }
 }
 

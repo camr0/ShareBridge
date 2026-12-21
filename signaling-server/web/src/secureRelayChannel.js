@@ -203,7 +203,9 @@ export class SecureRelayChannel {
         const record = new Uint8Array(1 + size)
         record[0] = lane | (more ? MORE_FRAGMENTS : 0)
         record.set(payload.subarray(offset, offset + size), 1)
-        this._socket.send(writeFrame(kind, await this._sendCipher.encrypt(record)))
+        const encrypted = await this._sendCipher.encrypt(record)
+        if (this._closed) throw new Error('relay closed')
+        this._socket.send(writeFrame(kind, encrypted))
         offset += size
       } while (offset < payload.length)
     } catch (error) {
