@@ -565,6 +565,7 @@ function join() {
             relayQuotaExceeded = true
             quotaPeriodEnd = msg.quota_period_end
           }
+          immichPasswordRequired = msg.immich_password === true
           pc = initializeIceConfigTransport({
             msg,
             ws,
@@ -577,7 +578,6 @@ function join() {
           })
           break
 
-        case 'password_required':
         case 'nonce':
         case 'auth_failed':
         case 'auth_fail':
@@ -775,11 +775,6 @@ async function handleAccessMessage(msg) {
     challengeAwaitingAccount = null
     if (!msg) return
   }
-  if (msg.type === 'password_required') {
-    immichPasswordRequired = true
-    ws.send(JSON.stringify({ type: 'password_challenge' }))
-    return
-  }
   if (msg.type === 'auth_failed' || msg.type === 'auth_fail') {
     const attempt = lastAgentAttempt
     lastAgentAttempt = null
@@ -787,7 +782,7 @@ async function handleAccessMessage(msg) {
     if (attempt?.remembered && !attempt.needShare) forgetAgentKey(attempt.salt)
     sessionPassword = ''
     $('password-error').textContent = `Could not open this share. ${msg.attempts_remaining} attempts remaining.`
-    ws.send(JSON.stringify({ type: immichPasswordRequired ? 'password_challenge' : 'knock' }))
+    ws.send(JSON.stringify({ type: 'knock' }))
     return
   }
 
@@ -2631,8 +2626,8 @@ export const __test = {
       clearEarlyFrames()
     }
   },
-  setGallerySession({ galleryMode: nextGalleryMode, sessionCode: nextSessionCode, socket }) {
-    immichPasswordRequired = false
+  setGallerySession({ galleryMode: nextGalleryMode, sessionCode: nextSessionCode, socket, immichPassword = false }) {
+    immichPasswordRequired = immichPassword
     accountVerified = false
     challengeAwaitingAccount = null
     challenge = null

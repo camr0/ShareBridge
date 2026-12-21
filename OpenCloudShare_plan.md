@@ -27,8 +27,6 @@ The agent uses **OpenCloud share links** rather than admin WebDAV credentials. T
 
 The share URL is **not stored in agent config** — sessions are created on demand via the admin UI and persisted by the agent to `~/.opencloudshare/sessions.json`, surviving restarts. The signaling server holds only an in-memory copy (re-registered by the agent on reconnect); it is intentionally stateless.
 
-> **Phase 1** uses a minimal CLI in place of the admin UI (`opencloudshare share <url>`) to keep scope small while the core WebRTC machinery is built. The admin UI replaces this in Phase 2.
-
 ## Architecture
 
 ```
@@ -471,7 +469,6 @@ allowed_opencloud_host: "opencloud.example.com"
 - [x] WebRTC peer connection with configurable ICE servers
 - [x] File listing via public share WebDAV PROPFIND
 - [x] Single file download via share link with chunking + backpressure
-- [x] Phase 1 CLI: `opencloudshare share <url> [--ttl 24h] [--password x] [--max-downloads 10]`
 
 **Completed in Phase 1** (Slices 1-7, 9):
 - WebRTC DataChannel + signaling

@@ -7,6 +7,18 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Changed
+
+- Relay encryption now uses the standard `Noise_NK_25519_AESGCM_SHA256` suite, which fixes a nonce reuse in the old handshake. The agent makes a new Relay key on first start, and the agent and web client must be updated together. Browsers need WebCrypto X25519 to use Relay.
+
+## [0.10.0] - 2026-12-21
+
+### Upgrade notes
+
+- Deploy the signaling server before updating agents. Until agents are updated, password-protected Immich albums set to Direct wait 10 seconds before falling back to Relay.
+- Existing agent configs that omit `default_relay_only` keep Relay instead of switching to Direct. Fresh installs default to Direct.
+- The `extensions/opencloud` and `extensions/nextcloud` source directories are removed from this repository; their deprecated agent settings and `/api/v1` endpoints remain for now.
+
 ### Added
 
 - Set up and test Immich in the agent's Integrations card. Pause Immich, Nextcloud or OpenCloud without losing links or share counts.
@@ -21,24 +33,29 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
-- Relay encryption now uses the standard `Noise_NK_25519_AESGCM_SHA256` suite, which fixes a nonce reuse in the old handshake. The agent makes a new Relay key on first start, and the agent and web client must be updated together. Browsers need WebCrypto X25519 to use Relay.
 - The agent settings page uses the same card layout throughout. Each setting saves on its own, and turning off an access rule asks for confirmation.
 - The shared password in the agent settings is now called the global access password. Its minimum length is 8 characters instead of 12. Existing passwords keep working.
 - The agent dashboard is now a status page. Manage shares in Immich.
 - When Verified accounts is on, the signaling server tells the agent the recipient's verified email address. Recipients see a notice that the sender will see their email.
-- New agents use Direct for new shares and fall back to Relay when a direct connection is not possible. Recipients of a direct share can see your IP address. Existing agents and shares keep their saved mode. Password-protected Immich albums always use Relay.
+- New agents use Direct for new shares and fall back to Relay when a direct connection is not possible. Recipients of a direct share can see your IP address. Existing agents and shares keep their saved mode.
 
 ### Deprecated
 
-- The OpenCloud and Nextcloud extensions. They still work, but will be removed in a future release.
+- The OpenCloud and Nextcloud integration settings and `/api/v1` endpoints in the agent. They will be removed in a future release.
 
 ### Removed
 
+- The `extensions/opencloud` and `extensions/nextcloud` directories.
 - Creating and revoking shares from the agent dashboard.
-- The default expiry and default download limit in the agent settings. Immich sets the expiry of its own shares. The OpenCloud and Nextcloud extensions keep using your saved values.
+- The default expiry and default download limit in the agent settings. Immich sets the expiry of its own shares. The remaining OpenCloud and Nextcloud agent settings keep using your saved values.
+- The outdated `sharebridge share` CLI command is now a stub that exits with status 1 until local file sharing is implemented.
 
 ### Fixed
 
+- Existing agent configs without `default_relay_only` (and installs with only `sessions.json`) keep Relay instead of silently switching to Direct.
+- Password-protected Immich albums can connect directly. They always used Relay before.
+- Adding or removing an Immich password on a shared album takes effect at the next sync instead of after a restart.
+- A direct connection goes only to the recipient who passed the access checks. Before, someone who opened the same link moments later could receive it instead, including your IP address.
 - Cancelling a browser download over Relay now tells the agent to stop sending the file or album.
 - The Nextcloud extension works when only the Nextcloud host is set. If you entered your Nextcloud host as the OpenCloud host, move it to the Nextcloud field or its links stay offline.
 - Agent settings that come from environment variables show as real values instead of looking like placeholder text.
@@ -129,7 +146,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Relay payloads are end-to-end encrypted between the browser and agent; the signaling server does not receive plaintext file or media contents.
 - Protected Immich passwords are validated by the agent and are not persisted by ShareBridge.
 
-[Unreleased]: https://github.com/camr0/ShareBridge/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/camr0/ShareBridge/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/camr0/ShareBridge/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/camr0/ShareBridge/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/camr0/ShareBridge/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/camr0/ShareBridge/releases/tag/v0.8.0

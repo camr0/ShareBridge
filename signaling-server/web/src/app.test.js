@@ -449,8 +449,7 @@ test('recipient challenges keep agent and per-share passwords separate', async (
   assert.match(field('password-error').textContent, /2 attempts/)
   assert.deepEqual(sent.pop(), { type: 'knock' })
 
-  await __test.handleAccessMessage({ type: 'password_required' })
-  assert.deepEqual(sent.pop(), { type: 'password_challenge' })
+  __test.setGallerySession({ galleryMode: true, sessionCode: 'immich-code', socket, immichPassword: true })
   await __test.handleAccessMessage(nonce)
   assert.equal(field('password-input').required, true)
   assert.equal(field('access-title').textContent, 'Two passwords required')
@@ -460,7 +459,7 @@ test('recipient challenges keep agent and per-share passwords separate', async (
   await __test.submitPassword()
   assert.deepEqual(sent.pop(), { type: 'password_submit', code: 'immich-code', password: 'album secret', agent_proof: proof })
   await __test.handleAccessMessage({ type: 'auth_fail', attempts_remaining: 4 })
-  assert.deepEqual(sent.pop(), { type: 'password_challenge' })
+  assert.deepEqual(sent.pop(), { type: 'knock' })
   await __test.handleAccessMessage({ type: 'nonce', value: 'example' })
   assert.equal(field('agent-password-label').hidden, true)
   field('password-input').value = 'album secret'
@@ -563,9 +562,7 @@ test('remembers a verified agent password key and reuses it on later challenges'
   assert.match(join.hmac, /^[0-9a-f]{64}$/)
 
   // Immich two-password unlock with a saved ShareBridge key asks only for the Immich password.
-  __test.setGallerySession({ galleryMode: true, sessionCode: 'immich-code', socket })
-  await __test.handleAccessMessage({ type: 'password_required' })
-  assert.deepEqual(sent.pop(), { type: 'password_challenge' })
+  __test.setGallerySession({ galleryMode: true, sessionCode: 'immich-code', socket, immichPassword: true })
   await __test.handleAccessMessage(nonce)
   assert.equal(field('agent-password-label').hidden, true)
   assert.equal(field('password-input').required, true)

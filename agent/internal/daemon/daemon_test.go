@@ -369,12 +369,16 @@ func newTestDaemon(t *testing.T) (*Daemon, *mockSignalingClient) {
 }
 
 type fakeImmichAuth struct {
+	onValidate  func()
 	gotPassword string
 	ok          bool
 	err         error
 }
 
 func (f *fakeImmichAuth) ValidatePassword(ctx context.Context, password string) (bool, error) {
+	if f.onValidate != nil {
+		f.onValidate()
+	}
 	f.gotPassword = password
 	return f.ok, f.err
 }
@@ -1374,7 +1378,7 @@ func TestHandleJoin_SendsAuthOKAfterHMACVerification(t *testing.T) {
 	mac.Write([]byte("abc123"))
 	joinedHMAC := hex.EncodeToString(mac.Sum(nil))
 
-	d.handleJoin("conn-1", "SHARE123", joinedHMAC, "", "")
+	d.authorize(signaling.Message{Type: "join", ConnID: "conn-1", Code: "SHARE123", HMAC: joinedHMAC})
 
 	// Check that auth_ok was sent with correct fields
 	if !sig.hasSentMessage("auth_ok", map[string]any{
@@ -1415,7 +1419,7 @@ func TestHandleJoin_RelayOnlySkipsDirectPeerCreation(t *testing.T) {
 	mac.Write([]byte("abc123"))
 	joinedHMAC := hex.EncodeToString(mac.Sum(nil))
 
-	d.handleJoin("conn-1", "SHARE123", joinedHMAC, "", "")
+	d.authorize(signaling.Message{Type: "join", ConnID: "conn-1", Code: "SHARE123", HMAC: joinedHMAC})
 	time.Sleep(100 * time.Millisecond)
 
 	if !sig.hasSentMessage("auth_ok", map[string]any{
@@ -1440,7 +1444,7 @@ func TestHandleJoin_ImmichUnprotectedRequiresNonceButSkipsHMAC(t *testing.T) {
 	}
 	d.nonces["conn1"] = nonceEntry{code: "IMMICHOPEN1", nonce: "abc123", expiresAt: time.Now().Add(time.Minute)}
 
-	d.handleJoin("conn1", "IMMICHOPEN1", "", "", "")
+	d.authorize(signaling.Message{Type: "join", ConnID: "conn1", Code: "IMMICHOPEN1"})
 
 	require.True(t, sig.sentContains(`"type":"auth_ok"`))
 	require.True(t, sig.sentContains(`"code":"IMMICHOPEN1"`))
@@ -1454,7 +1458,7 @@ func TestHandleJoin_ImmichProtectedRejectsNonceJoin(t *testing.T) {
 	}
 	d.nonces["conn1"] = nonceEntry{code: "IMMICHPROTECTED1", nonce: "abc123", expiresAt: time.Now().Add(time.Minute)}
 
-	d.handleJoin("conn1", "IMMICHPROTECTED1", "", "", "")
+	d.authorize(signaling.Message{Type: "join", ConnID: "conn1", Code: "IMMICHPROTECTED1"})
 
 	require.True(t, sig.sentContains(`"type":"auth_failed"`))
 	require.False(t, sig.sentContains(`"type":"auth_ok"`))
@@ -1464,12 +1468,13 @@ func TestHandlePasswordSubmit_ImmichValidatesWithClientBeforeAuthOK(t *testing.T
 	d, sig := newTestDaemon(t)
 	fake := &fakeImmichAuth{ok: true}
 	d.sessions["IMMICHPASS1"] = &Session{
-		Code: "IMMICHPASS1", ShareType: "immich", RelayOnly: true,
+		Code: "IMMICHPASS1", ShareType: "immich", IsPasswordProtected: true, RelayOnly: true,
 		immichClient: fake,
 		peers:        map[string]*peer.Peer{}, relayChannels: map[string]relayTransferChannel{},
 	}
+	d.nonces["conn1"] = nonceEntry{code: "IMMICHPASS1", nonce: "abc123", expiresAt: time.Now().Add(time.Minute)}
 
-	d.handlePasswordSubmit("conn1", "IMMICHPASS1", "secret", "", "")
+	d.authorize(signaling.Message{Type: "password_submit", ConnID: "conn1", Code: "IMMICHPASS1", Password: "secret"})
 
 	require.Equal(t, "secret", fake.gotPassword)
 	require.True(t, sig.sentContains(`"type":"auth_ok"`))
@@ -1478,12 +1483,13 @@ func TestHandlePasswordSubmit_ImmichValidatesWithClientBeforeAuthOK(t *testing.T
 func TestHandlePasswordSubmit_ImmichInvalidPasswordSendsAuthFail(t *testing.T) {
 	d, sig := newTestDaemon(t)
 	d.sessions["IMMICHPASS1"] = &Session{
-		Code: "IMMICHPASS1", ShareType: "immich", RelayOnly: true,
+		Code: "IMMICHPASS1", ShareType: "immich", IsPasswordProtected: true, RelayOnly: true,
 		immichClient: &fakeImmichAuth{ok: false},
 		peers:        map[string]*peer.Peer{}, relayChannels: map[string]relayTransferChannel{},
 	}
+	d.nonces["conn1"] = nonceEntry{code: "IMMICHPASS1", nonce: "abc123", expiresAt: time.Now().Add(time.Minute)}
 
-	d.handlePasswordSubmit("conn1", "IMMICHPASS1", "wrong", "", "")
+	d.authorize(signaling.Message{Type: "password_submit", ConnID: "conn1", Code: "IMMICHPASS1", Password: "wrong"})
 
 	require.True(t, sig.sentContains(`"type":"auth_fail"`))
 	require.False(t, sig.sentContains(`"type":"auth_ok"`))
@@ -1492,11 +1498,12 @@ func TestHandlePasswordSubmit_ImmichInvalidPasswordSendsAuthFail(t *testing.T) {
 func TestHandlePasswordSubmit_NonImmichSendsAuthFail(t *testing.T) {
 	d, sig := newTestDaemon(t)
 	d.sessions["WEBDAVPASS1"] = &Session{
-		Code: "WEBDAVPASS1", ShareType: "opencloud", RelayOnly: true,
+		Code: "WEBDAVPASS1", ShareType: "opencloud", Password: "secret", RelayOnly: true,
 		peers: map[string]*peer.Peer{}, relayChannels: map[string]relayTransferChannel{},
 	}
+	d.nonces["conn1"] = nonceEntry{code: "WEBDAVPASS1", nonce: "abc123", expiresAt: time.Now().Add(time.Minute)}
 
-	d.handlePasswordSubmit("conn1", "WEBDAVPASS1", "secret", "", "")
+	d.authorize(signaling.Message{Type: "password_submit", ConnID: "conn1", Code: "WEBDAVPASS1", Password: "secret"})
 
 	require.True(t, sig.sentContains(`"type":"auth_fail"`))
 	require.False(t, sig.sentContains(`"type":"auth_ok"`))
@@ -1750,6 +1757,11 @@ func TestLoadSessionsFromStoreWiresPersistedImmichSession(t *testing.T) {
 	require.True(t, sig.registeredCode("IMMICHPERSIST1"))
 }
 
+func admittedRelay(session *Session) signaling.Message {
+	session.allowRelay("guest")
+	return signaling.Message{Type: "relay_prepare", SID: "sid-123", Code: session.Code, ConnID: "guest", RelayJWT: "relay.jwt.token"}
+}
+
 // TestHandleRelayPrepare_StartsRelayTransferChannel tests that relay_prepare
 // starts a relay channel and adds it to the session.
 func TestHandleRelayPrepare_StartsRelayTransferChannel(t *testing.T) {
@@ -1771,6 +1783,7 @@ func TestHandleRelayPrepare_StartsRelayTransferChannel(t *testing.T) {
 	}
 	d.sessions["SHARE123"] = session
 
+	t.Cleanup(func() { d.closeSessionResources(session) })
 	started := make(chan struct{}, 1)
 	d.newRelayChannel = func(cfg relayChannelConfig) (relayTransferChannel, error) {
 		return &mockRelayChannel{
@@ -1781,7 +1794,11 @@ func TestHandleRelayPrepare_StartsRelayTransferChannel(t *testing.T) {
 		}, nil
 	}
 
+	d.nonces["guest"] = nonceEntry{code: session.Code, nonce: "abc", expiresAt: time.Now().Add(time.Minute)}
+	d.authorize(signaling.Message{Type: "join", Code: session.Code, ConnID: "guest"})
+	require.True(t, sig.sentContains(`"type":"auth_ok"`))
 	d.handleSignalingMessage(signaling.Message{
+		ConnID:   "guest",
 		Type:     "relay_prepare",
 		SID:      "sid-123",
 		Code:     "SHARE123",
@@ -1820,9 +1837,7 @@ func TestHandleRelayPrepare_RelayLaneManagerWaitsForTransportV2Handshake(t *test
 		return channel, nil
 	}
 
-	d.handleRelayPrepare(signaling.Message{
-		Type: "relay_prepare", SID: "sid-123", Code: session.Code, RelayJWT: "relay.jwt.token",
-	})
+	d.handleRelayPrepare(admittedRelay(session))
 
 	// The responder may claim the control lane, but application construction must
 	// not touch media or bulk until transport_hello version 2 succeeds.
@@ -1895,7 +1910,7 @@ func TestCreatePeerAbandonsNewPeerWhenSessionRemovedDuringCreation(t *testing.T)
 	}
 	done := make(chan struct{})
 	go func() {
-		d.createPeer("peer-123", session.Code)
+		d.createPeer("peer-123", session)
 		close(done)
 	}()
 	<-creationStarted
@@ -1911,6 +1926,19 @@ func TestCreatePeerAbandonsNewPeerWhenSessionRemovedDuringCreation(t *testing.T)
 	require.False(t, sig.sentContains(`"type":"offer"`))
 }
 
+func TestCreatePeerSkipsReplacedSession(t *testing.T) {
+	d, sig := newTestDaemon(t)
+	authorized := &Session{Code: "SHARE123", CreatedAt: time.Now()}
+	replacement := &Session{Code: "SHARE123", CreatedAt: time.Now(), IsPasswordProtected: true}
+	d.sessions[replacement.Code] = replacement
+
+	d.createPeer("peer-123", authorized)
+
+	require.Empty(t, authorized.peers)
+	require.Empty(t, replacement.peers)
+	require.False(t, sig.sentContains(`"type":"offer"`))
+}
+
 func TestCreatePeerDuplicateCloseCannotDeleteReplacement(t *testing.T) {
 	d, _ := newTestDaemon(t)
 	session := &Session{
@@ -1919,12 +1947,12 @@ func TestCreatePeerDuplicateCloseCannotDeleteReplacement(t *testing.T) {
 	}
 	d.sessions[session.Code] = session
 
-	d.createPeer("peer-123", session.Code)
+	d.createPeer("peer-123", session)
 	session.mu.Lock()
 	first := session.peers["peer-123"]
 	session.mu.Unlock()
 	require.NotNil(t, first)
-	d.createPeer("peer-123", session.Code)
+	d.createPeer("peer-123", session)
 	session.mu.Lock()
 	replacement := session.peers["peer-123"]
 	session.mu.Unlock()
@@ -1955,9 +1983,7 @@ func TestRelayPrepareAbandonsChannelWhenSessionRemovedDuringCreation(t *testing.
 	}
 	done := make(chan struct{})
 	go func() {
-		d.handleRelayPrepare(signaling.Message{
-			Type: "relay_prepare", SID: "sid-123", Code: session.Code, RelayJWT: "relay.jwt.token",
-		})
+		d.handleRelayPrepare(admittedRelay(session))
 		close(done)
 	}()
 	<-creationStarted
@@ -1984,16 +2010,14 @@ func TestNewTransportsAreRejectedAfterSessionResourcesBeginClosing(t *testing.T)
 			name: "direct",
 			run: func(d *Daemon, session *Session, _ *mockRelayChannel) {
 				d.newPeer = peer.New
-				d.createPeer("peer-123", session.Code)
+				d.createPeer("peer-123", session)
 			},
 		},
 		{
 			name: "relay",
 			run: func(d *Daemon, session *Session, channel *mockRelayChannel) {
 				d.newRelayChannel = func(relayChannelConfig) (relayTransferChannel, error) { return channel, nil }
-				d.handleRelayPrepare(signaling.Message{
-					Type: "relay_prepare", SID: "sid-123", Code: session.Code, RelayJWT: "relay.jwt.token",
-				})
+				d.handleRelayPrepare(admittedRelay(session))
 			},
 		},
 	} {
@@ -2032,9 +2056,7 @@ func TestRelayRequiredLaneCloseTearsSessionDownOnce(t *testing.T) {
 	d.sessions[session.Code] = session
 	channel := &mockRelayChannel{}
 	d.newRelayChannel = func(relayChannelConfig) (relayTransferChannel, error) { return channel, nil }
-	d.handleRelayPrepare(signaling.Message{
-		Type: "relay_prepare", SID: "sid-123", Code: session.Code, RelayJWT: "relay.jwt.token",
-	})
+	d.handleRelayPrepare(admittedRelay(session))
 
 	require.NotNil(t, channel.onClose)
 	channel.onClose()
@@ -2068,9 +2090,9 @@ func TestRelayStaleCloseDoesNotDeleteReplacementWithSameSID(t *testing.T) {
 		channels = channels[1:]
 		return channel, nil
 	}
-	message := signaling.Message{Type: "relay_prepare", SID: "sid-123", Code: session.Code, RelayJWT: "relay.jwt.token"}
-	d.handleRelayPrepare(message)
-	d.handleRelayPrepare(message)
+
+	d.handleRelayPrepare(admittedRelay(session))
+	d.handleRelayPrepare(admittedRelay(session))
 
 	oldChannel.onClose()
 
@@ -2104,14 +2126,14 @@ func TestRelayStaleFailedStartDoesNotDeleteReplacementWithSameSID(t *testing.T) 
 		channels = channels[1:]
 		return channel, nil
 	}
-	message := signaling.Message{Type: "relay_prepare", SID: "sid-123", Code: session.Code, RelayJWT: "relay.jwt.token"}
+
 	done := make(chan struct{})
 	go func() {
-		d.handleRelayPrepare(message)
+		d.handleRelayPrepare(admittedRelay(session))
 		close(done)
 	}()
 	<-startEntered
-	d.handleRelayPrepare(message)
+	d.handleRelayPrepare(admittedRelay(session))
 	close(releaseStart)
 	<-done
 
@@ -2152,9 +2174,7 @@ func TestRelayStaleHandshakeDoesNotActivateReplacementOrRemovedSession(t *testin
 			d.sessions[session.Code] = session
 			channel := &mockRelayChannel{}
 			d.newRelayChannel = func(relayChannelConfig) (relayTransferChannel, error) { return channel, nil }
-			d.handleRelayPrepare(signaling.Message{
-				Type: "relay_prepare", SID: "sid-123", Code: session.Code, RelayJWT: "relay.jwt.token",
-			})
+			d.handleRelayPrepare(admittedRelay(session))
 			test.stale(d, session, channel)
 
 			channel.endpoint(multilane.LaneControl).deliver(`{"type":"transport_hello","version":2}`)
@@ -2200,8 +2220,9 @@ func TestHandleRelayPrepare_RelayOnlySessionDoesNotCreateDirectPeer(t *testing.T
 		}, nil
 	}
 
-	// Send relay_prepare for relay-only session
+	session.allowRelay("guest")
 	d.handleSignalingMessage(signaling.Message{
+		ConnID:   "guest",
 		Type:     "relay_prepare",
 		SID:      "sid-relayonly",
 		Code:     "RELAYONLY123",
@@ -2262,9 +2283,9 @@ func TestSharedPasswordRequiredOnEveryJoin(t *testing.T) {
 			}
 			submit := func(p string) string {
 				if session.IsPasswordProtected {
-					d.handlePasswordSubmit("client", session.Code, "album pass", p, "")
+					d.authorize(signaling.Message{Type: "password_submit", ConnID: "client", Code: session.Code, Password: "album pass", AgentProof: p})
 				} else {
-					d.handleJoin("client", session.Code, fileProof, p, "")
+					d.authorize(signaling.Message{Type: "join", ConnID: "client", Code: session.Code, HMAC: fileProof, AgentProof: p})
 				}
 				msgs := sig.messagesSnapshot()
 				return msgs[len(msgs)-1]["type"].(string)
@@ -2275,7 +2296,7 @@ func TestSharedPasswordRequiredOnEveryJoin(t *testing.T) {
 			require.Empty(t, fake.gotPassword)
 			issue()
 			if session.Password != "" {
-				d.handleJoin("client", session.Code, "", proof, "")
+				d.authorize(signaling.Message{Type: "join", ConnID: "client", Code: session.Code, AgentProof: proof})
 				require.False(t, sig.sentContains(`"type":"auth_ok"`))
 				issue()
 			}
@@ -2320,8 +2341,9 @@ func TestRequiredAccountGatesEveryShareType(t *testing.T) {
 			require.Equal(t, true, sig.messagesSnapshot()[0]["account_required"])
 			msg := signaling.Message{Type: tc.submit, ConnID: "client", Code: session.Code, Password: "album pass"}
 			d.handleSignalingMessage(msg)
-			require.True(t, sig.hasSentMessage(tc.rejected, nil))
+			require.Eventually(t, func() bool { return sig.hasSentMessage(tc.rejected, nil) }, time.Second, time.Millisecond)
 			require.False(t, sig.hasSentMessage("auth_ok", nil))
+			d.handleKnock("client", session.Code)
 			msg.AccountVerified = true
 			d.handleSignalingMessage(msg)
 			require.Eventually(t, func() bool { return sig.hasSentMessage("auth_ok", nil) }, time.Second, time.Millisecond)
@@ -2523,4 +2545,15 @@ func TestRegisterRejectsExistingShareCodeForNewShare(t *testing.T) {
 	}
 	_, _, err := d.register(t.Context(), store.SessionEntry{ShareType: "opencloud"}, "")
 	require.ErrorContains(t, err, "existing share")
+}
+
+func TestPasswordAddedInImmichApplies(t *testing.T) {
+	const code = "IMMICHLOCK1"
+	d, _, poller := newImmichSyncTest(t, immich.SharedLink{Key: code, Type: "ALBUM"})
+	require.NoError(t, d.store.UpdateSession(code, func(entry *store.SessionEntry) { entry.Downloads = 7 }))
+	poller.shares[0].Password = "********"
+	require.NoError(t, d.syncImmichShares(t.Context()))
+	got := d.GetSession(code).Snapshot()
+	require.True(t, got.IsPasswordProtected)
+	require.Equal(t, 7, got.Downloads)
 }

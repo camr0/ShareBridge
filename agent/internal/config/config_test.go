@@ -280,60 +280,49 @@ func TestLoad_PartialFileWithEnvFill(t *testing.T) {
 	}
 }
 
-func TestNewManager_KeepsSavedConnectionMode(t *testing.T) {
+func TestNewManager_DefaultRelayOnly(t *testing.T) {
 	for name, tc := range map[string]struct {
-		saved string
-		want  bool
+		saved    string
+		sessions bool
+		want     bool
 	}{
-		"relay":                  {`{"config_version": 1, "default_relay_only": true}`, true},
-		"direct":                 {`{"config_version": 1, "default_relay_only": false}`, false},
-		"direct without version": {`{"default_relay_only": false}`, false},
+		"fresh install":          {},
+		"sessions only":          {sessions: true, want: true},
+		"missing mode":           {saved: `{}`, want: true},
+		"relay":                  {saved: `{"config_version": 1, "default_relay_only": true}`, want: true},
+		"direct":                 {saved: `{"config_version": 1, "default_relay_only": false}`},
+		"direct without version": {saved: `{"default_relay_only": false}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			homeDir := t.TempDir()
 			t.Setenv("HOME", homeDir)
-			configDir := filepath.Join(homeDir, ".sharebridge")
-			if err := os.MkdirAll(configDir, 0755); err != nil {
-				t.Fatal(err)
+			t.Setenv("SHAREBRIDGE_DATA_DIR", t.TempDir())
+			t.Setenv("SHAREBRIDGE_AGENT_API_KEY", "from-env")
+			if tc.saved != "" {
+				configDir := filepath.Join(homeDir, ".sharebridge")
+				if err := os.MkdirAll(configDir, 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(configDir, "config.json"), []byte(tc.saved), 0600); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if err := os.WriteFile(filepath.Join(configDir, "config.json"), []byte(tc.saved), 0600); err != nil {
-				t.Fatal(err)
-			}
-			mgr, err := NewManager()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := mgr.Get().DefaultRelayOnly; got != tc.want {
-				t.Fatalf("DefaultRelayOnly = %v, want %v", got, tc.want)
+			sessions := filepath.Join(os.Getenv("SHAREBRIDGE_DATA_DIR"), "sessions.json")
+			for start := range 2 {
+				if tc.sessions || start > 0 {
+					if err := os.WriteFile(sessions, []byte("{}"), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				mgr, err := NewManager()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := mgr.Get().DefaultRelayOnly; got != tc.want {
+					t.Fatalf("start %d: DefaultRelayOnly = %v, want %v", start+1, got, tc.want)
+				}
 			}
 		})
-	}
-}
-
-func TestNewManager_ExistingAgentWithoutConfigKeepsRelay(t *testing.T) {
-	for _, existing := range []bool{true, false} {
-		t.Setenv("HOME", t.TempDir())
-		t.Setenv("SHAREBRIDGE_DATA_DIR", t.TempDir())
-		t.Setenv("SHAREBRIDGE_AGENT_API_KEY", "from-env")
-		sessions := filepath.Join(os.Getenv("SHAREBRIDGE_DATA_DIR"), "sessions.json")
-		if existing {
-			if err := os.WriteFile(sessions, []byte("{}"), 0600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		// The second start must keep the first one's answer.
-		for range 2 {
-			mgr, err := NewManager()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := mgr.Get().DefaultRelayOnly; got != existing {
-				t.Fatalf("existing=%v: DefaultRelayOnly = %v", existing, got)
-			}
-			if err := os.WriteFile(sessions, []byte("{}"), 0600); err != nil {
-				t.Fatal(err)
-			}
-		}
 	}
 }
 
