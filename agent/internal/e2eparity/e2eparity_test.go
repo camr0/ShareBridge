@@ -335,9 +335,9 @@ func TestE2ERelayLoopback(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), e2eTimeout())
 	defer cancel()
 
-	staticPriv, err := ecdh.P256().GenerateKey(rand.Reader)
+	staticPriv, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
-		t.Fatalf("generate P-256 static key: %v", err)
+		t.Fatalf("generate X25519 static key: %v", err)
 	}
 	staticPubHex := hex.EncodeToString(staticPriv.PublicKey().Bytes())
 
@@ -419,7 +419,7 @@ func TestE2ERelayLoopback(t *testing.T) {
 	rc, err := relaychannel.NewSecureRelayChannel(relaychannel.SecureRelayConfig{
 		RelayURL:      wsRelayURL,
 		RelayJWT:      agentToken,
-		StaticPrivate: staticPriv,
+		StaticPrivate: staticPriv.Bytes(),
 	})
 	if err != nil {
 		t.Fatalf("NewSecureRelayChannel: %v", err)

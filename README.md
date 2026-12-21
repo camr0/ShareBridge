@@ -33,7 +33,23 @@ ShareBridge has three running components:
 - The signaling server coordinates sessions and accounts and provides an encrypted relay when a direct connection is unavailable.
 - The private agent discovers shares and reads data from OpenCloud or Immich on the owner's network.
 
-Direct mode sends data peer-to-peer over WebRTC. Relay mode sends payloads through the signaling server, but Noise encryption remains end-to-end between the browser and agent.
+Direct mode sends data peer-to-peer over WebRTC. Relay mode sends payloads through the signaling server, but they are encrypted end to end between the browser and agent with `Noise_NK_25519_AESGCM_SHA256`, so the server cannot read them. The browser checks the agent's public key during the handshake. That key must come from a trusted place; today the signaling server delivers it, so a compromised server could impersonate the agent ([#29](https://github.com/camr0/ShareBridge/issues/29)).
+
+## Supported browsers
+
+Relay needs WebCrypto X25519. Direct mode does not. These are the first versions with X25519, from [MDN browser compatibility data](https://github.com/mdn/browser-compat-data); we have only run Chrome and Node ourselves.
+
+| Browser | Minimum version | Released |
+|---|---|---|
+| Chrome, Android Chrome and Android WebView | 133 | Feb 2025 |
+| Edge | 133 | Feb 2025 |
+| Opera (Chromium 133) | 118 | Apr 2025 |
+| Firefox and Firefox for Android | 130 | Sep 2024 |
+| Safari on macOS | 17 | Sep 2023 |
+| Safari and every other browser on iPhone or iPad | iOS or iPadOS 17 (all iOS browsers use WebKit) | Sep 2023 |
+| Samsung Internet | 29 | Oct 2025 |
+
+A browser without X25519 shows an error asking you to update it. On Android, Chrome and WebView update through Google Play, so the Android version does not matter. On iPhone and iPad, update iOS.
 
 ## Repository layout
 

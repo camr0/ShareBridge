@@ -126,7 +126,7 @@ func TestRelayWS_ForwardsOpaqueFrameLargerThanDefaultReadLimit(t *testing.T) {
 	browserConn.SetReadLimit(128 * 1024)
 	browserConn.Write(ctx, websocket.MessageText, []byte(`{"token":"`+browserToken+`"}`))
 
-	largePayload := strings.Repeat("x", 64*1024)
+	largePayload := strings.Repeat("x", 5+65535)
 	if err := agentConn.Write(ctx, websocket.MessageBinary, []byte(largePayload)); err != nil {
 		t.Fatal(err)
 	}
@@ -140,6 +140,14 @@ func TestRelayWS_ForwardsOpaqueFrameLargerThanDefaultReadLimit(t *testing.T) {
 	}
 	if string(data) != largePayload {
 		t.Errorf("large relay payload corrupted: got %d bytes, want %d", len(data), len(largePayload))
+	}
+	if err := agentConn.Write(ctx, websocket.MessageBinary, []byte(largePayload+"x")); err != nil {
+		t.Fatal(err)
+	}
+	readCtx, cancelRead := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelRead()
+	if _, _, err := agentConn.Read(readCtx); websocket.CloseStatus(err) != websocket.StatusMessageTooBig {
+		t.Fatalf("oversized relay frame: %v", err)
 	}
 }
 

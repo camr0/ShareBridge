@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Changed
+
+- Relay encryption now uses the standard `Noise_NK_25519_AESGCM_SHA256` suite, which fixes a nonce reuse in the old handshake. The agent makes a new Relay key on first start, and the agent and web client must be updated together. Browsers need WebCrypto X25519 to use Relay.
+
 ## [0.10.0] - 2026-12-21
 
 ### Upgrade notes
