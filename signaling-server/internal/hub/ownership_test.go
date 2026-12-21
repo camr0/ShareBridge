@@ -76,5 +76,4 @@ func TestAgentReplacementRebindsOwnedBrowser(t *testing.T) {
 	code, ok := h.BrowserSessionForAgent("owner", current, "browser")
 	require.True(t, ok)
 	require.Equal(t, "share", code)
-	require.Same(t, current, h.pairs["share"].agentConn)
 }

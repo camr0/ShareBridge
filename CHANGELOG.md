@@ -38,6 +38,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- A direct connection goes only to the recipient who passed the access checks. Before, someone who opened the same link moments later could receive it instead, including your IP address.
 - Cancelling a browser download over Relay now tells the agent to stop sending the file or album.
 - The Nextcloud extension works when only the Nextcloud host is set. If you entered your Nextcloud host as the OpenCloud host, move it to the Nextcloud field or its links stay offline.
 - Agent settings that come from environment variables show as real values instead of looking like placeholder text.

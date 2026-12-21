@@ -11,8 +11,6 @@ import (
 )
 
 type pair struct {
-	apiKeyID    string
-	agentConn   *websocket.Conn
 	browserConn *websocket.Conn
 }
 
@@ -53,12 +51,7 @@ func (h *Hub) RegisterAgent(apiKey string, conn *websocket.Conn) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.agents[apiKey] = conn
-	// Rebind still-owned browsers atomically by replacing pair snapshots.
-	for code, p := range h.pairs {
-		if p.apiKeyID == apiKey && h.codes[code] == apiKey {
-			h.pairs[code] = &pair{apiKeyID: apiKey, agentConn: conn, browserConn: p.browserConn}
-		}
-	}
+	// Rebind still-owned browsers.
 	for connID, owner := range h.browserOwners {
 		if owner.apiKeyID == apiKey && h.codes[owner.sessionID] == apiKey {
 			owner.agentConn = conn
@@ -137,7 +130,7 @@ func (h *Hub) PairSession(sessionID, connID, apiKeyID string, browserConn *webso
 	if connID == "" || browserConn == nil {
 		return fmt.Errorf("browser identity required")
 	}
-	h.pairs[sessionID] = &pair{apiKeyID: apiKey, agentConn: agentConn, browserConn: browserConn}
+	h.pairs[sessionID] = &pair{browserConn: browserConn}
 	h.connBrowsers[connID] = browserConn
 	h.browserOwners[connID] = browserOwner{apiKeyID: apiKey, sessionID: sessionID, agentConn: agentConn}
 	h.ensureWriteMuLocked(browserConn)
@@ -162,27 +155,6 @@ func (h *Hub) SendToAgent(ctx context.Context, apiKey string, msg any) error {
 		return fmt.Errorf("agent not connected: %s", apiKey)
 	}
 	return h.send(ctx, conn, msg)
-}
-
-func (h *Hub) ForwardToAgent(ctx context.Context, sessionID string, msg any) error {
-	h.mu.RLock()
-	sessionPair, ok := h.pairs[sessionID]
-	h.mu.RUnlock()
-	if !ok {
-		return nil
-	}
-	return h.send(ctx, sessionPair.agentConn, msg)
-}
-
-func (h *Hub) ForwardToBrowser(ctx context.Context, apiKeyID string, agentConn *websocket.Conn, sessionID string, msg any) error {
-	h.mu.RLock()
-	sessionPair, ok := h.pairs[sessionID]
-	authorized := ok && h.agentOwnsSessionLocked(apiKeyID, agentConn, sessionID) && sessionPair.agentConn == agentConn
-	h.mu.RUnlock()
-	if !authorized {
-		return nil
-	}
-	return h.send(ctx, sessionPair.browserConn, msg)
 }
 
 func (h *Hub) SendDirect(ctx context.Context, conn *websocket.Conn, msg any) error {
