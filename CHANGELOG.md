@@ -7,6 +7,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-21
+
+### Upgrade notes
+
+- Update the signaling server/web client and agents together. The old P-256 Relay handshake cannot talk to `Noise_NK_25519_AESGCM_SHA256`.
+- Agents generate a new X25519 Relay static key on first start (`relay_x25519_private_hex`); old P-256 keys are ignored.
+- Relay mode requires WebCrypto X25519 in the browser (Chrome/Edge/Android WebView 133+, Opera 118+, Firefox 130+, Safari/iOS/iPadOS 17+, Samsung Internet 29+). Direct mode does not require X25519. See the [Supported browsers](README.md#supported-browsers) table for release dates.
+
 ### Changed
 
 - Relay encryption now uses the standard `Noise_NK_25519_AESGCM_SHA256` suite, which fixes a nonce reuse in the old handshake. The agent makes a new Relay key on first start, and the agent and web client must be updated together. Browsers need WebCrypto X25519 to use Relay.
@@ -146,7 +154,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Relay payloads are end-to-end encrypted between the browser and agent; the signaling server does not receive plaintext file or media contents.
 - Protected Immich passwords are validated by the agent and are not persisted by ShareBridge.
 
-[Unreleased]: https://github.com/camr0/ShareBridge/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/camr0/ShareBridge/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/camr0/ShareBridge/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/camr0/ShareBridge/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/camr0/ShareBridge/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/camr0/ShareBridge/compare/v0.8.0...v0.8.1
