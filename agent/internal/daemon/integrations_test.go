@@ -176,3 +176,40 @@ func TestStalledRecipientDoesNotBlockClosing(t *testing.T) {
 		t.Fatal("closing waited for a stalled recipient")
 	}
 }
+
+func TestSaveConfigTogglesWebTransportServer(t *testing.T) {
+	d, _ := newTestDaemon(t)
+	t.Cleanup(d.stopWebTransport)
+
+	t.Setenv("SB_ICE_INCLUDE_LOOPBACK", "1")
+	d.mu.Lock()
+	d.started = true
+	d.mu.Unlock()
+
+	d.startWebTransport()
+	d.mu.RLock()
+	initial := d.wtServer
+	d.mu.RUnlock()
+	if initial == nil {
+		t.Skip("direct WebTransport UDP listener unavailable")
+	}
+
+	disabled := false
+	cfg := *d.GetConfig()
+	cfg.DirectWebTransport = &disabled
+	require.NoError(t, d.SaveConfig(&cfg))
+	d.mu.RLock()
+	afterOff := d.wtServer
+	d.mu.RUnlock()
+	require.Nil(t, afterOff)
+
+	enabled := true
+	next := cfg
+	next.DirectWebTransport = &enabled
+	require.NoError(t, d.SaveConfig(&next))
+	d.mu.RLock()
+	afterOn := d.wtServer
+	d.mu.RUnlock()
+	require.NotNil(t, afterOn)
+	require.NotSame(t, initial, afterOn)
+}

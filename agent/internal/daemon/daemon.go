@@ -267,6 +267,7 @@ type Daemon struct {
 	restorePending bool
 
 	webServer          WebServer
+	started            bool
 	wtServer           *directwt.Server
 	meter              *traffic.Meter
 	history            *history.Store
@@ -335,20 +336,10 @@ func (d *Daemon) Start(ctx context.Context) <-chan error {
 	}
 	log.Printf("connected to signaling server at %s", d.GetConfig().SignalingURL)
 
-	// Start Tier-1 direct WebTransport (HTTP/3 QUIC) server best-effort.
-	if os.Getenv("SB_DIRECT_WT") != "0" {
-		if wtSrv, err := directwt.NewServer(directwt.ServerOptions{
-			IncludeLoopback: os.Getenv("SB_ICE_INCLUDE_LOOPBACK") == "1",
-		}); err != nil {
-			log.Printf("warning: direct WebTransport server unavailable: %v", err)
-		} else {
-			d.mu.Lock()
-			d.wtServer = wtSrv
-			d.mu.Unlock()
-			peer.SetDefaultWebTransportServer(wtSrv)
-			log.Printf("direct WebTransport server listening on %v", wtSrv.URLs())
-		}
-	}
+	d.mu.Lock()
+	d.started = true
+	d.mu.Unlock()
+	d.startWebTransport()
 
 	d.signaling.SetOnMessage(d.handleSignalingMessage)
 
@@ -390,6 +381,49 @@ func (d *Daemon) Stop() error {
 	}
 
 	d.mu.Lock()
+	d.started = false
+	d.mu.Unlock()
+	d.stopWebTransport()
+
+	if d.webServer != nil {
+		if err := d.webServer.Stop(); err != nil {
+			log.Printf("stop web server: %v", err)
+		}
+	}
+	return nil
+}
+
+func (d *Daemon) startWebTransport() {
+	if os.Getenv("SB_DIRECT_WT") == "0" {
+		return
+	}
+	d.mu.RLock()
+	shouldStart := d.started && d.wtServer == nil && d.config.DirectWebTransportEnabled()
+	d.mu.RUnlock()
+	if !shouldStart {
+		return
+	}
+	wtSrv, err := directwt.NewServer(directwt.ServerOptions{
+		IncludeLoopback: os.Getenv("SB_ICE_INCLUDE_LOOPBACK") == "1",
+	})
+	if err != nil {
+		log.Printf("warning: direct WebTransport server unavailable: %v", err)
+		return
+	}
+	d.mu.Lock()
+	if !d.started || d.wtServer != nil || !d.config.DirectWebTransportEnabled() {
+		d.mu.Unlock()
+		_ = wtSrv.Close()
+		return
+	}
+	d.wtServer = wtSrv
+	d.mu.Unlock()
+	peer.SetDefaultWebTransportServer(wtSrv)
+	log.Printf("direct WebTransport server listening on %v", wtSrv.URLs())
+}
+
+func (d *Daemon) stopWebTransport() {
+	d.mu.Lock()
 	wtSrv := d.wtServer
 	d.wtServer = nil
 	d.mu.Unlock()
@@ -399,13 +433,6 @@ func (d *Daemon) Stop() error {
 			log.Printf("stop direct WebTransport server: %v", err)
 		}
 	}
-
-	if d.webServer != nil {
-		if err := d.webServer.Stop(); err != nil {
-			log.Printf("stop web server: %v", err)
-		}
-	}
-	return nil
 }
 
 // CreateSession creates a new share session and registers it with the

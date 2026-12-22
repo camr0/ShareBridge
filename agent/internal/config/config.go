@@ -34,6 +34,7 @@ type Config struct {
 	DefaultExpiry       int    `json:"default_expiry"`        // hours, default: 24
 	DefaultMaxDownloads int    `json:"default_max_downloads"` // 0 = unlimited, default: 10
 	DefaultRelayOnly    bool   `json:"default_relay_only"`
+	DirectWebTransport  *bool  `json:"direct_webtransport,omitempty"`
 	HistoryEntries      int    `json:"history_entries"`
 	HistoryDays         int    `json:"history_days"`
 	UIPort              int    `json:"ui_port"`           // default: 7878
@@ -51,6 +52,12 @@ type Config struct {
 type Integration struct {
 	ID, Name, Host      string
 	Configured, Enabled bool
+}
+
+// DirectWebTransportEnabled reports whether direct WebTransport is enabled.
+// An unset value keeps the default (enabled).
+func (cfg *Config) DirectWebTransportEnabled() bool {
+	return cfg.DirectWebTransport == nil || *cfg.DirectWebTransport
 }
 
 // An unset switch keeps existing installations running.
@@ -80,6 +87,8 @@ type Manager struct {
 	// Saving a switch must preserve the settings underneath environment overrides.
 	savedImmichURL, savedImmichKey, savedImmichHost *string
 	savedImmichInterval                             *int
+	directWTFromEnv                                 bool
+	savedDirectWT                                   *bool
 }
 
 // NewManager creates a new config manager, loading from the config file.
@@ -238,6 +247,12 @@ func (m *Manager) load() (*Config, error) {
 	if v := os.Getenv("UI_ADDR"); v != "" {
 		cfg.UIAddr = v
 	}
+	if v := os.Getenv("SB_DIRECT_WT"); v != "" {
+		m.directWTFromEnv = true
+		m.savedDirectWT = cfg.DirectWebTransport
+		enabled := v != "0"
+		cfg.DirectWebTransport = &enabled
+	}
 
 	if cfg.SignalingURL == "" {
 		cfg.SignalingURL = "wss://sharebridge.app"
@@ -285,6 +300,9 @@ func (m *Manager) save(cfg Config) error {
 	}
 	if m.savedImmichInterval != nil {
 		cfg.ImmichPollInterval = *m.savedImmichInterval
+	}
+	if m.directWTFromEnv {
+		cfg.DirectWebTransport = m.savedDirectWT
 	}
 
 	// Marshal with indentation for readability

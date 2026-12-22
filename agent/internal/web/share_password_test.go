@@ -162,3 +162,44 @@ func TestGlobalAccessPassword(t *testing.T) {
 		t.Fatal("removal should affect only the global access password")
 	}
 }
+
+func TestDirectWebTransportSetting(t *testing.T) {
+	cfg := config.Config{SignalingURL: "wss://example.org", APIKey: "ocs_key"}
+	d, mux := newSettingsTest(t, &cfg)
+
+	inputRe := regexp.MustCompile(`<input[^>]*name="direct_webtransport"[^>]*>`)
+	html := settingsPage(t, mux)
+	if input := inputRe.FindString(html); !strings.Contains(input, "checked") || strings.Contains(input, " disabled") {
+		t.Fatalf("want checked, enabled switch by default, got %q", input)
+	}
+	if !strings.Contains(html, "faster downloads over LAN") {
+		t.Fatal("settings page missing WebTransport helper text")
+	}
+
+	if rec := putSettings(mux, url.Values{"direct_webtransport": {"maybe"}}, ""); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid value status %d, want 400", rec.Code)
+	}
+	if rec := putSettings(mux, url.Values{"direct_webtransport": {"false"}}, ""); rec.Code != http.StatusNoContent || d.cfg.DirectWebTransportEnabled() {
+		t.Fatalf("disable failed: status %d, enabled=%v", rec.Code, d.cfg.DirectWebTransportEnabled())
+	}
+	if input := inputRe.FindString(settingsPage(t, mux)); strings.Contains(input, "checked") {
+		t.Fatalf("switch should be unchecked after disabling, got %q", input)
+	}
+	if rec := putSettings(mux, url.Values{"direct_webtransport": {"true"}}, ""); rec.Code != http.StatusNoContent || !d.cfg.DirectWebTransportEnabled() {
+		t.Fatalf("enable failed: status %d, enabled=%v", rec.Code, d.cfg.DirectWebTransportEnabled())
+	}
+
+	t.Setenv("SB_DIRECT_WT", "0")
+	disabled := false
+	d.cfg.DirectWebTransport = &disabled
+	if rec := putSettings(mux, url.Values{"direct_webtransport": {"true"}}, ""); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "SB_DIRECT_WT") {
+		t.Fatalf("env-locked update status %d %q", rec.Code, rec.Body)
+	}
+	html = settingsPage(t, mux)
+	if input := inputRe.FindString(html); !strings.Contains(input, " disabled") || strings.Contains(input, "checked") {
+		t.Fatalf("want disabled unchecked switch when SB_DIRECT_WT=0, got %q", input)
+	}
+	if !strings.Contains(html, "Set by <code>SB_DIRECT_WT</code>") {
+		t.Fatal("settings page missing SB_DIRECT_WT lock notice")
+	}
+}

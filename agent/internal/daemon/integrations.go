@@ -24,6 +24,8 @@ func (d *Daemon) SaveConfig(cfg *config.Config) error {
 	d.mu.Lock()
 	old := d.config
 	d.config = cfg
+	started := d.started
+	wtChanged := old.DirectWebTransportEnabled() != cfg.DirectWebTransportEnabled()
 	immichChanged := old.Integration("immich") != cfg.Integration("immich") ||
 		old.ImmichURL != cfg.ImmichURL || old.ImmichAPIKey != cfg.ImmichAPIKey || old.ImmichAllowedHost != cfg.ImmichAllowedHost
 	if immichChanged || cfg.ImmichPollInterval != old.ImmichPollInterval {
@@ -44,6 +46,13 @@ func (d *Daemon) SaveConfig(cfg *config.Config) error {
 		}
 	}
 	d.mu.Unlock()
+	if started && wtChanged {
+		if cfg.DirectWebTransportEnabled() {
+			d.startWebTransport()
+		} else {
+			d.stopWebTransport()
+		}
+	}
 	d.history.SetLimits(historyLimits(cfg))
 	for _, session := range paused {
 		d.closeSessionResourcesWithError(session, "Sharing is paused.")

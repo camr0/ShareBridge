@@ -632,3 +632,61 @@ func TestImmichPausePreservesOverriddenSettings(t *testing.T) {
 		t.Fatal("lost saved settings or pause")
 	}
 }
+
+func TestDirectWebTransportSettingAndEnvOverride(t *testing.T) {
+	manager := newTempConfigManager(t)
+	if !manager.Get().DirectWebTransportEnabled() {
+		t.Fatal("DirectWebTransportEnabled = false, want true by default")
+	}
+
+	disabled := false
+	cfg := *manager.Get()
+	cfg.DirectWebTransport = &disabled
+	if err := manager.Save(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := NewManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Get().DirectWebTransportEnabled() {
+		t.Fatal("DirectWebTransportEnabled = true after saving false")
+	}
+
+	t.Setenv("SB_DIRECT_WT", "1")
+	override, err := NewManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !override.Get().DirectWebTransportEnabled() {
+		t.Fatal("SB_DIRECT_WT=1 should enable direct WebTransport")
+	}
+	other := *override.Get()
+	other.DefaultRelayOnly = true
+	if err := override.Save(&other); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("SB_DIRECT_WT", "")
+	after, err := NewManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Get().DirectWebTransportEnabled() {
+		t.Fatal("saving another setting while SB_DIRECT_WT is set overwrote the file value")
+	}
+
+	t.Setenv("SB_DIRECT_WT", "0")
+	enabled := true
+	other.DirectWebTransport = &enabled
+	if err := after.Save(&other); err != nil {
+		t.Fatal(err)
+	}
+	forcedOff, err := NewManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if forcedOff.Get().DirectWebTransportEnabled() {
+		t.Fatal("SB_DIRECT_WT=0 should disable direct WebTransport")
+	}
+}

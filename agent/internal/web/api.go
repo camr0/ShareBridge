@@ -157,8 +157,9 @@ var settingEnvVars = map[string]string{
 	"immich_api_key":  "IMMICH_API_KEY",
 	"signaling_url":   "SIGNALING_SERVER",
 	"api_key":         "SHAREBRIDGE_API_KEY",
-	"allowed_host":    "ALLOWED_SHAREBRIDGE_HOST",
-	"nc_allowed_host": "NC_ALLOWED_SHAREBRIDGE_HOST",
+	"allowed_host":        "ALLOWED_SHAREBRIDGE_HOST",
+	"nc_allowed_host":     "NC_ALLOWED_SHAREBRIDGE_HOST",
+	"direct_webtransport": "SB_DIRECT_WT",
 }
 
 // settingLockedBy returns the environment variable managing a setting, or "".
@@ -233,6 +234,12 @@ func applySetting(cfg *config.Config, key, value string) error {
 		cfg.NCAllowedHost = strings.TrimSpace(value)
 	case "default_relay_only":
 		cfg.DefaultRelayOnly, err = parseSwitch(value)
+	case "direct_webtransport":
+		enabled, parseErr := parseSwitch(value)
+		if parseErr != nil {
+			return parseErr
+		}
+		cfg.DirectWebTransport = &enabled
 	case "history_entries":
 		cfg.HistoryEntries, err = parseWithin(value, 10000)
 	case "history_days":

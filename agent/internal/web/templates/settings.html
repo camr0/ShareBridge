@@ -143,6 +143,17 @@
         {{template "text-setting" .ServerURL}}
         {{template "text-setting" .APIKey}}
     </div>
+    <form method="post" autocomplete="off" novalidate data-setting>
+        <label class="switch-row" for="direct-webtransport">
+            <span>
+                <span class="setting-head">{{if .DirectWTEnv}}<svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><rect x="4.5" y="10" width="15" height="11" rx="2"/><path d="M7.5 10V7a4.5 4.5 0 0 1 9 0v3M12 15v1"/></svg>{{end}}<strong id="direct-webtransport-name">WebTransport for Direct mode</strong> <small role="status"></small></span>
+                <small id="direct-webtransport-help">{{if .DirectWTEnv}}Set by <code>SB_DIRECT_WT</code>. {{end}}Enables faster downloads over LAN when supported by the browser. Falls back to WebRTC automatically.</small>
+            </span>
+            <input type="checkbox" role="switch" id="direct-webtransport" name="direct_webtransport"
+                {{if .DirectWTEnabled}}checked{{end}} {{if .DirectWTEnv}}disabled{{end}}
+                aria-labelledby="direct-webtransport-name" aria-describedby="direct-webtransport-help">
+        </label>
+    </form>
 </article>
 
 <article id="integrations">

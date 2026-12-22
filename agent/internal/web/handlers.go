@@ -24,7 +24,7 @@ type pageData struct {
 	ConfigPath    string
 	Config        config.Config
 
-	ImmichHostEnv, ImmichIntervalEnv, AgentKeyEnv bool
+	ImmichHostEnv, ImmichIntervalEnv, AgentKeyEnv, DirectWTEnv, DirectWTEnabled bool
 	ServerURL, APIKey                             textSetting
 	Integrations                                  []integrationRow
 }
@@ -98,6 +98,8 @@ func (ws *WebServer) settingsHandler(w http.ResponseWriter, r *http.Request) {
 		AgentKeyEnv:       os.Getenv("SHAREBRIDGE_AGENT_API_KEY") != "",
 		ImmichHostEnv:     os.Getenv("IMMICH_ALLOWED_HOST") != "",
 		ImmichIntervalEnv: os.Getenv("IMMICH_POLL_INTERVAL") != "",
+		DirectWTEnv:       settingLockedBy("direct_webtransport") != "",
+		DirectWTEnabled:   cfg.DirectWebTransportEnabled(),
 
 		ServerURL: textSetting{
 			Key: "signaling_url", Label: "Server URL", Value: cfg.SignalingURL, NeedsRestart: true,
