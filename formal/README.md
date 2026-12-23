@@ -81,9 +81,28 @@ Models share-wide `max_downloads` enforcement across concurrent browser connecti
 | `DownloadQuota_shared_only.cfg` / `ShareLimitNeverExceeded` | Counterexample | Even with a shared counter, checking at start (`manager.go:334`) and incrementing only on completion (`manager.go:460,931`) still allows concurrent downloads to exceed `MaxDownloads`. |
 | `DownloadQuota_safe.cfg` | Pass | Atomically reserving a slot on the share (`completed + inFlight < MaxDownloads`) and releasing it on cancel guarantees both `ShareLimitNeverExceeded` and `AdmittedNeverExceedsLimit`. |
 
+### 4. `MultilaneDRR.tla`
+
+Models bounded per-class byte accounting, FIFO admission waiters, cancellation, `Close()`/writer-error draining, and the control burst cap in `agent/internal/multilane/scheduler.go` (scaled caps and burst limit):
+
+| Config / Invariant | Result | Finding |
+| --- | --- | --- |
+| `MultilaneDRR_safe.cfg` | Pass | `BytesWithinCaps`, `BytesMatchAccounting`, `ControlBurstBounded`, `RequestConservation`, and `CleanOnTerminal` all hold across all reachable states. |
+| `MultilaneDRR_burst_mutant.cfg` / `ControlBurstBounded` | Counterexample | Negative-control mutant skipping `ControlBurstLimit` when data is waiting. |
+| `MultilaneDRR_leak_mutant.cfg` / `BytesMatchAccounting` | Counterexample | Negative-control mutant omitting byte decrement on queued cancel. |
+
+### 5. `RelayNoise.tla`
+
+Models Noise send/recv nonce ordering and close-vs-delivery races in `agent/internal/relaychannel/channel.go`:
+
+| Config / Invariant | Result | Finding |
+| --- | --- | --- |
+| `RelayNoise_current.cfg` / `StrictNonceOrder` | Pass | Single writer (`scheduler.pump()`) and single reader (`readLoop`) preserve strict monotonic nonce ordering with zero reuse. |
+| `RelayNoise_current.cfg` / `NoDeliveryAfterClose` | Counterexample | `Close()` (`channel.go:231-241`) calls `notifyClose()` without waiting for `readLoop`, and `relayEndpoint.deliver` (`channel.go:363-369`) does not check `c.closed` — so an already-decrypted message can be delivered after close callbacks fire. |
+| `RelayNoise_safe.cfg` | Pass | Guarding `deliver` on `!closed` eliminates post-close delivery. |
+
 ## Next extensions (from `TODO.md` & thread `e586f828`)
 
-- Secure-relay Noise nonce strict ordering & no delivery after close
-- Multilane DRR scheduler (queue byte caps, control progress, bulk non-starvation)
 - Bounded liveness properties (eventual relay completion under fairness, eventual `pendingRemoval` drain)
 - Browser rebinding and per-agent share-ownership routing in `hub.go`
+- Outer/inner DRR byte-deficit fairness across asymmetric frame sizes (e.g., 512 KiB interactive vs. 64 KiB bulk)
