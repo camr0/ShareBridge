@@ -9,8 +9,8 @@
     <small id="{{.Key}}-help">Set by <code>{{.EnvVar}}</code></small>
     {{else}}
     <div class="field-row">
-        <input type="{{if eq .Key "api_key" "immich_api_key"}}password{{else}}text{{end}}" id="{{.Key}}" name="{{.Key}}" value="{{.Value}}"
-            placeholder="{{.Placeholder}}" autocapitalize="off" spellcheck="false" aria-describedby="{{.Key}}-status{{if .Help}} {{.Key}}-help{{end}}">
+        <input type="{{if eq .Key "api_key" "immich_api_key"}}password{{else}}text{{end}}" id="{{.Key}}" name="{{.Key}}" value="{{if eq .Key "api_key" "immich_api_key"}}{{else}}{{.Value}}{{end}}"
+            placeholder="{{.Placeholder}}"{{if eq .Key "api_key" "immich_api_key"}} autocomplete="new-password"{{end}} autocapitalize="off" spellcheck="false" aria-describedby="{{.Key}}-status{{if .Help}} {{.Key}}-help{{end}}">
         {{if eq .Key "api_key" "immich_api_key"}}<button type="button" class="secondary" id="{{.Key}}-reveal" data-reveal="{{.Key}}" aria-labelledby="{{.Key}}-reveal {{.Key}}-label">Show</button>{{end}}
     </div>
     {{with .Help}}<small id="{{$.Key}}-help">{{.}}</small>{{end}}

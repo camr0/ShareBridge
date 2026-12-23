@@ -8,6 +8,7 @@ import (
 	"html/template"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -40,16 +41,99 @@ type daemonProvider interface {
 	History() *history.Store
 }
 
+const (
+	authMaxFailures = 10
+	authWindow      = 5 * time.Minute
+)
+
+type authAttempt struct {
+	failures int
+	resetAt  time.Time
+}
+
+type authRateLimiter struct {
+	mu       sync.Mutex
+	attempts map[string]authAttempt
+	now      func() time.Time
+}
+
+func newAuthRateLimiter() *authRateLimiter {
+	return &authRateLimiter{
+		attempts: make(map[string]authAttempt),
+		now:      time.Now,
+	}
+}
+
+func (l *authRateLimiter) allow(ip string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	entry, ok := l.attempts[ip]
+	if !ok || now.After(entry.resetAt) {
+		delete(l.attempts, ip)
+		return true
+	}
+	return entry.failures < authMaxFailures
+}
+
+func (l *authRateLimiter) fail(ip string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	entry, ok := l.attempts[ip]
+	if !ok || now.After(entry.resetAt) {
+		entry = authAttempt{resetAt: now.Add(authWindow)}
+	}
+	entry.failures++
+	l.attempts[ip] = entry
+}
+
+func (l *authRateLimiter) reset(ip string) {
+	l.mu.Lock()
+	delete(l.attempts, ip)
+	l.mu.Unlock()
+}
+
+func isLoopbackAddr(addr string) bool {
+	host := strings.TrimSpace(addr)
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
+}
+
+func isLoopbackHost(hostHeader string) bool {
+	host := strings.TrimSpace(hostHeader)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	} else {
+		host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
+	}
+	return isLoopbackAddr(host)
+}
+
+func clientIP(remoteAddr string) string {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		return remoteAddr
+	}
+	return host
+}
+
 // WebServer provides the HTTP server for the agent admin UI.
 type WebServer struct {
-	settingsMu sync.Mutex
-	daemon     daemonProvider
-	addr       string
-	port       int
-	password   string
-	server     *http.Server
-	layoutTmpl *template.Template
-	staticFS   http.FileSystem
+	settingsMu  sync.Mutex
+	daemon      daemonProvider
+	addr        string
+	port        int
+	password    string
+	authLimiter *authRateLimiter
+	server      *http.Server
+	layoutTmpl  *template.Template
+	staticFS    http.FileSystem
 }
 
 // NewWebServer creates a new web server instance.
@@ -63,12 +147,13 @@ func NewWebServer(d daemonProvider, addr string, port int, password string) (*We
 		return nil, fmt.Errorf("create static sub-filesystem: %w", err)
 	}
 	return &WebServer{
-		daemon:     d,
-		addr:       addr,
-		port:       port,
-		password:   password,
-		layoutTmpl: layoutTmpl,
-		staticFS:   http.FS(staticSubFS),
+		daemon:      d,
+		addr:        addr,
+		port:        port,
+		password:    password,
+		authLimiter: newAuthRateLimiter(),
+		layoutTmpl:  layoutTmpl,
+		staticFS:    http.FS(staticSubFS),
 	}, nil
 }
 
@@ -77,15 +162,22 @@ func (ws *WebServer) SetDaemon(d *daemon.Daemon) { ws.daemon = d }
 
 // Start registers routes and starts the HTTP server until ctx is cancelled or Stop is called.
 func (ws *WebServer) Start(ctx context.Context) error {
+	if !isLoopbackAddr(ws.addr) && ws.password == "" {
+		return fmt.Errorf("refusing to bind admin UI to non-loopback address %q without UI_PASSWORD", ws.addr)
+	}
+
 	mux := http.NewServeMux()
 	ws.registerRoutes(mux)
 
 	var handler http.Handler = mux
+	if isLoopbackAddr(ws.addr) {
+		handler = hostCheckMiddleware(handler)
+	}
 	if ws.password != "" {
 		handler = ws.authMiddleware(handler)
 	}
 
-	listenAddr := fmt.Sprintf("%s:%d", ws.addr, ws.port)
+	listenAddr := net.JoinHostPort(ws.addr, fmt.Sprintf("%d", ws.port))
 	ws.server = &http.Server{
 		Addr:         listenAddr,
 		Handler:      handler,
@@ -159,17 +251,39 @@ func (ws *WebServer) csrfMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+func hostCheckMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isLoopbackHost(r.Host) {
+			http.Error(w, "Forbidden - invalid Host header", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (ws *WebServer) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/static/") {
 			next.ServeHTTP(w, r)
 			return
 		}
+		ip := clientIP(r.RemoteAddr)
+		if ws.authLimiter != nil && !ws.authLimiter.allow(ip) {
+			w.Header().Set("Retry-After", fmt.Sprintf("%d", int(authWindow.Seconds())))
+			http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
+			return
+		}
 		_, password, ok := r.BasicAuth()
 		if !ok || subtle.ConstantTimeCompare([]byte(password), []byte(ws.password)) != 1 {
+			if ws.authLimiter != nil {
+				ws.authLimiter.fail(ip)
+			}
 			w.Header().Set("WWW-Authenticate", `Basic realm="ShareBridge Agent"`)
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
+		}
+		if ws.authLimiter != nil {
+			ws.authLimiter.reset(ip)
 		}
 		next.ServeHTTP(w, r)
 	})

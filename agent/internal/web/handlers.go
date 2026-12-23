@@ -103,8 +103,8 @@ func (ws *WebServer) settingsHandler(w http.ResponseWriter, r *http.Request) {
 			Placeholder: "wss://share.example.com",
 		},
 		APIKey: textSetting{
-			Key: "api_key", Label: "API key", Value: cfg.APIKey, NeedsRestart: true,
-			Placeholder: "ocs_...",
+			Key: "api_key", Label: "API key", NeedsRestart: true,
+			Placeholder: secretPlaceholder(cfg.APIKey, "ocs_..."),
 			Help:        "Create a key on the Account page of your ShareBridge signaling server. It is shown only once.",
 		},
 		Integrations: ws.integrationRows(&cfg),
@@ -124,6 +124,13 @@ func formatUptime(start time.Time) string {
 		return fmt.Sprintf("%dh %dm", hours, int(d.Minutes())%60)
 	}
 	return fmt.Sprintf("%dm", int(d.Minutes())%60)
+}
+
+func secretPlaceholder(current, emptyPlaceholder string) string {
+	if current != "" {
+		return "Saved — enter a new key to replace"
+	}
+	return emptyPlaceholder
 }
 
 func wsToHTTP(u string) string {
@@ -161,7 +168,7 @@ func (ws *WebServer) integrationRows(cfg *config.Config) []integrationRow {
 	rows := []integrationRow{
 		{Integration: cfg.Integration("immich"), Fields: []textSetting{
 			{Key: "immich_url", Label: "Server URL", Value: cfg.ImmichURL, Placeholder: "https://photos.example.com"},
-			{Key: "immich_api_key", Label: "API key", Value: cfg.ImmichAPIKey, Placeholder: "Immich API key"},
+			{Key: "immich_api_key", Label: "API key", Placeholder: secretPlaceholder(cfg.ImmichAPIKey, "Immich API key")},
 		}},
 	}
 	for index := range rows {

@@ -43,7 +43,9 @@ func TestImmichSettingsAndConnectionTest(t *testing.T) {
 	test("XMLHttpRequest", "", 400)
 	require.Equal(t, 400, putSettings(mux, url.Values{"immich_url": {server.URL}}, "").Code)
 	d.cfg.ImmichAllowedHost = ""
-	require.Contains(t, settingsPage(t, mux), key)
+	page := settingsPage(t, mux)
+	require.NotContains(t, page, key)
+	require.Contains(t, page, "Saved — enter a new key to replace")
 	t.Setenv("IMMICH_API_KEY", key)
 	t.Setenv("IMMICH_URL", server.URL)
 	require.NotContains(t, settingsPage(t, mux), key)
