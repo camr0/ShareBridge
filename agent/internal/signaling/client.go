@@ -258,7 +258,10 @@ func (c *Client) sendAndWait(ctx context.Context, expectedType, sendLabel, busyM
 	}()
 
 	conn := c.currentConn()
-	if err := c.Send(ctx, msg); err != nil {
+	if conn == nil {
+		return Message{}, fmt.Errorf("send %s: signaling client not connected", sendLabel)
+	}
+	if err := writeJSON(ctx, conn, msg); err != nil {
 		return Message{}, fmt.Errorf("send %s: %w", sendLabel, err)
 	}
 
@@ -274,10 +277,8 @@ func (c *Client) sendAndWait(ctx context.Context, expectedType, sendLabel, busyM
 	case <-ctx.Done():
 		// Close the socket used for this request so a delayed reply cannot
 		// satisfy a subsequent request on the same connection.
-		if conn != nil {
-			c.clearConnIf(conn)
-			conn.CloseNow()
-		}
+		c.clearConnIf(conn)
+		conn.CloseNow()
 		return Message{}, ctx.Err()
 	}
 }
@@ -307,7 +308,10 @@ func (c *Client) RegisterShareWithOptions(ctx context.Context, opts RegisterShar
 	if err != nil {
 		return "", false, err
 	}
-	if opts.PreferredCode != "" && resp.Code != "" && resp.Code != opts.PreferredCode {
+	if resp.Code == "" {
+		return "", false, errors.New("signaling server returned empty share code")
+	}
+	if opts.PreferredCode != "" && resp.Code != opts.PreferredCode {
 		return "", false, fmt.Errorf("signaling server answered register for share %s instead of %s", resp.Code, opts.PreferredCode)
 	}
 	return resp.Code, resp.Reconnected, nil

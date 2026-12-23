@@ -720,21 +720,32 @@ func TestSendAndWait_ClosesConnOnTimeoutToPreventStaleReply(t *testing.T) {
 	listenErr := make(chan error, 1)
 	go func() { listenErr <- client.Listen(context.Background()) }()
 
-	firstCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	firstCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_, _, err := client.RegisterShareWithOptions(firstCtx, RegisterShareOptions{
-		ShareURL:      "immich://SAME0001",
-		PreferredCode: "SAME0001",
-		ShareType:     "immich",
-	})
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("first RegisterShareWithOptions err = %v, want context.DeadlineExceeded", err)
-	}
+	firstErrCh := make(chan error, 1)
+	go func() {
+		_, _, err := client.RegisterShareWithOptions(firstCtx, RegisterShareOptions{
+			ShareURL:      "immich://SAME0001",
+			PreferredCode: "SAME0001",
+			ShareType:     "immich",
+		})
+		firstErrCh <- err
+	}()
 
 	select {
 	case <-firstReqReceived:
-	case <-time.After(time.Second):
+	case <-time.After(2 * time.Second):
 		t.Fatal("server never received first register_share")
+	}
+
+	cancel()
+	select {
+	case err := <-firstErrCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("first RegisterShareWithOptions err = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("first RegisterShareWithOptions did not return after cancel")
 	}
 
 	// Listen must exit because sendAndWait closed the socket on timeout.
@@ -749,7 +760,7 @@ func TestSendAndWait_ClosesConnOnTimeoutToPreventStaleReply(t *testing.T) {
 
 	// A follow-up same-code request on the client must fail as not connected
 	// instead of consuming a delayed reply from the timed-out request.
-	_, _, err = client.RegisterShareWithOptions(context.Background(), RegisterShareOptions{
+	_, _, err := client.RegisterShareWithOptions(context.Background(), RegisterShareOptions{
 		ShareURL:      "immich://SAME0001",
 		PreferredCode: "SAME0001",
 		ShareType:     "immich",
