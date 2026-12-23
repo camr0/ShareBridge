@@ -14,15 +14,18 @@ else
   JAVA="java"
 fi
 
-# Locate tla2tools.jar.
+# Locate and resolve tla2tools.jar to an absolute path before changing directories.
 if [[ -n "${TLA2TOOLS_JAR:-}" && -f "$TLA2TOOLS_JAR" ]]; then
-  JAR="$TLA2TOOLS_JAR"
+  JAR="$(cd "$(dirname "$TLA2TOOLS_JAR")" && pwd)/$(basename "$TLA2TOOLS_JAR")"
 elif [[ -f "$HOME/.local/share/tla/tla2tools.jar" ]]; then
   JAR="$HOME/.local/share/tla/tla2tools.jar"
 else
   echo "error: tla2tools.jar not found. Set TLA2TOOLS_JAR or download it to ~/.local/share/tla/tla2tools.jar" >&2
   exit 1
 fi
+
+TMP_ROOT="$(mktemp -d)"
+trap 'rm -rf "$TMP_ROOT"' EXIT
 
 run_tlc() {
   local label="$1"
@@ -31,20 +34,22 @@ run_tlc() {
   local expect="$4" # pass | fail
   local expect_inv="${5:-}"
   local workdir
-  workdir="$(mktemp -d)"
+  workdir="$(mktemp -d "$TMP_ROOT/run.XXXXXX")"
+
+  # Copy spec beside meta so TLC can never emit _TTrace_ files into the checkout.
+  cp "$SCRIPT_DIR/$spec" "$workdir/$spec"
 
   set +e
   local out
   out="$(
     cd "$workdir"
     "$JAVA" -XX:+UseParallelGC -cp "$JAR" tlc2.TLC \
-      -deadlock -cleanup -metadir "$workdir/meta" \
+      -deadlock -noGenerateSpecTE -cleanup -metadir "$workdir/meta" \
       -config "$cfg" \
-      "$SCRIPT_DIR/$spec" 2>&1
+      "$workdir/$spec" 2>&1
   )"
   local rc=$?
   set -e
-  rm -rf "$workdir"
 
   local summary
   summary="$(printf '%s\n' "$out" | { grep -E 'Error: Invariant|Model checking completed|states generated' || true; } | tr '\n' ' ' | sed 's/  */ /g')"
@@ -59,8 +64,10 @@ run_tlc() {
     return 0
   fi
 
-  if [[ $rc -eq 0 ]]; then
-    echo "[FAIL] $label (expected invariant violation, but passed): $summary" >&2
+  # TLC exits 12 specifically for safety / invariant violations.
+  if [[ $rc -ne 12 ]]; then
+    echo "[FAIL] $label (expected invariant violation exit 12, got exit $rc): $summary" >&2
+    printf '%s\n' "$out" >&2
     return 1
   fi
   if [[ -n "$expect_inv" ]] && ! printf '%s\n' "$out" | grep -q "Invariant $expect_inv is violated"; then
@@ -77,19 +84,20 @@ run_tlc_single_inv() {
   local base_cfg="$3"
   local inv="$4"
   local expect="$5"
-  local tmpdir tmpcfg
-  tmpdir="$(mktemp -d)"
-  tmpcfg="$tmpdir/check.cfg"
-  awk -v inv="$inv" '
-    /^INVARIANTS/ { print; print "    TypeOK"; print "    " inv; skip=1; next }
+  local tmpcfg="$TMP_ROOT/single_$(basename "$base_cfg")"
+  local count
+  count="$(awk -v inv="$inv" '
+    /^INVARIANTS/ { found++; print; print "    TypeOK"; print "    " inv; skip=1; next }
     skip && NF==0 { skip=0 }
     skip { next }
     { print }
-  ' "$SCRIPT_DIR/$base_cfg" > "$tmpcfg"
+    END { print found > "/dev/stderr" }
+  ' "$SCRIPT_DIR/$base_cfg" 2>&1 > "$tmpcfg")"
+  if [[ "$count" != "1" ]]; then
+    echo "error: expected exactly 1 INVARIANTS block in $base_cfg, found ${count:-0}" >&2
+    return 1
+  fi
   run_tlc "$label" "$spec" "$tmpcfg" "$expect" "$inv"
-  local rc=$?
-  rm -rf "$tmpdir"
-  return $rc
 }
 
 if [[ $# -eq 2 ]]; then
@@ -101,19 +109,21 @@ echo "Running ShareBridge TLA+ / TLC checks..."
 echo ""
 
 # RelayFallback
-run_tlc_single_inv "RelayFallback bug1 (7s < 10s)"   "RelayFallback.tla" "RelayFallback_bug1.cfg"    "FallbackNeverExpires"            "fail"
-run_tlc_single_inv "RelayFallback current (select)"  "RelayFallback.tla" "RelayFallback_current.cfg" "NoActiveSessionKilledByTimeout"  "fail"
-run_tlc_single_inv "RelayFallback current (jti)"     "RelayFallback.tla" "RelayFallback_current.cfg" "NoForeignJTIBound"               "fail"
-run_tlc_single_inv "RelayFallback current (replay)"  "RelayFallback.tla" "RelayFallback_current.cfg" "NoJTIForgottenBeforeExpiry"      "fail"
-run_tlc_single_inv "RelayFallback current (cleanup)" "RelayFallback.tla" "RelayFallback_current.cfg" "NoStalePendingAfterDirect"       "fail"
-run_tlc            "RelayFallback safe"              "RelayFallback.tla" "$SCRIPT_DIR/RelayFallback_safe.cfg" "pass"
+run_tlc_single_inv "RelayFallback bug1 (7s < 10s)"          "RelayFallback.tla" "RelayFallback_bug1.cfg"    "FallbackNeverExpires"            "fail"
+run_tlc_single_inv "RelayFallback current (select race)"    "RelayFallback.tla" "RelayFallback_current.cfg" "NoActiveSessionKilledByTimeout"  "fail"
+run_tlc_single_inv "RelayFallback current (foreign JTI)"    "RelayFallback.tla" "RelayFallback_current.cfg" "NoForeignJTIBound"               "fail"
+run_tlc_single_inv "RelayFallback current (JTI replay)"     "RelayFallback.tla" "RelayFallback_current.cfg" "NoJTIRecycledWhileUnexpired"     "fail"
+run_tlc_single_inv "RelayFallback current (direct cleanup)" "RelayFallback.tla" "RelayFallback_current.cfg" "NoStalePendingAfterDirect"       "fail"
+run_tlc            "RelayFallback safe"                     "RelayFallback.tla" "$SCRIPT_DIR/RelayFallback_safe.cfg" "pass"
 
 echo ""
 
 # SignalingLifecycle
-run_tlc_single_inv "SignalingLifecycle current (stale ack)"   "SignalingLifecycle.tla" "SignalingLifecycle_current.cfg"    "NoMismatchedRegisterAck" "fail"
-run_tlc_single_inv "SignalingLifecycle multiagent (Bug 2)"    "SignalingLifecycle.tla" "SignalingLifecycle_multiagent.cfg" "NoSilentDisplacement"    "fail"
-run_tlc            "SignalingLifecycle safe"                  "SignalingLifecycle.tla" "$SCRIPT_DIR/SignalingLifecycle_safe.cfg" "pass"
+run_tlc_single_inv "SignalingLifecycle current (client mismatch)"   "SignalingLifecycle.tla" "SignalingLifecycle_current.cfg"    "NoWrongCodeReturnedByClient"  "fail"
+run_tlc_single_inv "SignalingLifecycle current (daemon mismatch)"   "SignalingLifecycle.tla" "SignalingLifecycle_current.cfg"    "NoWrongCodeAcceptedByDaemon"  "pass"
+run_tlc_single_inv "SignalingLifecycle current (same-code stale)"   "SignalingLifecycle.tla" "SignalingLifecycle_current.cfg"    "NoSameCodeStaleAck"           "fail"
+run_tlc_single_inv "SignalingLifecycle multiagent (Bug 2)"          "SignalingLifecycle.tla" "SignalingLifecycle_multiagent.cfg" "NoSilentDisplacement"         "fail"
+run_tlc            "SignalingLifecycle safe"                        "SignalingLifecycle.tla" "$SCRIPT_DIR/SignalingLifecycle_safe.cfg" "pass"
 
 echo ""
 echo "All TLC checks matched expectations."
