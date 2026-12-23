@@ -1,6 +1,7 @@
 package cloudwebdav
 
 import (
+	"context"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -59,7 +60,7 @@ func (c *Client) BaseURL() string { return c.baseURL }
 func New(shareType, shareURL string, allowedHosts []string, password string) (*Client, error) {
 	u, err := url.Parse(shareURL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid URL: %w", err)
+		return nil, errors.New("invalid share URL")
 	}
 	if u.Host == "" || !slices.Contains(allowedHosts, u.Host) {
 		return nil, fmt.Errorf("host %q not in allowed list", u.Host)
@@ -117,14 +118,28 @@ func (c *Client) sanitizeError(err error) error {
 		if inner != nil {
 			redacted := redactSecrets(inner.Error(), secrets)
 			if redacted != inner.Error() {
-				inner = errors.New(redacted)
+				switch {
+				case errors.Is(inner, context.DeadlineExceeded):
+					inner = context.DeadlineExceeded
+				case errors.Is(inner, context.Canceled):
+					inner = context.Canceled
+				default:
+					inner = errors.New(redacted)
+				}
 			}
 		}
-		return fmt.Errorf("%s %s: %w", urlErr.Op, safeURL, inner)
+		return &url.Error{Op: urlErr.Op, URL: safeURL, Err: inner}
 	}
 	redacted := redactSecrets(err.Error(), secrets)
 	if redacted != err.Error() {
-		return errors.New(redacted)
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			return context.DeadlineExceeded
+		case errors.Is(err, context.Canceled):
+			return context.Canceled
+		default:
+			return errors.New(redacted)
+		}
 	}
 	return err
 }
@@ -146,6 +161,7 @@ func redactSecrets(msg string, secrets []string) string {
 		}
 		msg = strings.ReplaceAll(msg, s, "REDACTED")
 		msg = strings.ReplaceAll(msg, url.QueryEscape(s), "REDACTED")
+		msg = strings.ReplaceAll(msg, url.PathEscape(s), "REDACTED")
 	}
 	return msg
 }
@@ -157,7 +173,7 @@ func (c *Client) propfind(subpath, depth string) (*multistatus, error) {
 	}
 	req, err := http.NewRequest("PROPFIND", requestURL, strings.NewReader(propfindBody))
 	if err != nil {
-		return nil, err
+		return nil, c.sanitizeError(err)
 	}
 	req.SetBasicAuth(c.token, c.password)
 	req.Header.Set("Depth", depth)
@@ -170,7 +186,7 @@ func (c *Client) propfind(subpath, depth string) (*multistatus, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusMultiStatus {
-		return nil, fmt.Errorf("PROPFIND returned %s", resp.Status)
+		return nil, fmt.Errorf("PROPFIND returned HTTP %d", resp.StatusCode)
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -178,7 +194,7 @@ func (c *Client) propfind(subpath, depth string) (*multistatus, error) {
 	}
 	var ms multistatus
 	if err := xml.Unmarshal(body, &ms); err != nil {
-		return nil, fmt.Errorf("parse XML: %w", err)
+		return nil, errors.New("parse XML failed")
 	}
 	return &ms, nil
 }
@@ -204,7 +220,7 @@ func (c *Client) GetFile(name string, w io.Writer) (int64, error) {
 	}
 	req, err := http.NewRequest("GET", requestURL, nil)
 	if err != nil {
-		return 0, err
+		return 0, c.sanitizeError(err)
 	}
 	req.SetBasicAuth(c.token, c.password)
 
@@ -214,7 +230,7 @@ func (c *Client) GetFile(name string, w io.Writer) (int64, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("GET returned %s", resp.Status)
+		return 0, fmt.Errorf("GET returned HTTP %d", resp.StatusCode)
 	}
 	return io.Copy(w, resp.Body)
 }
