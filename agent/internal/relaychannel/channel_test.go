@@ -256,6 +256,83 @@ func TestSecureRelayChannelOnCloseMayCallCloseReentrantly(t *testing.T) {
 	}
 }
 
+func TestSecureRelayEndpointDoesNotDeliverAfterClose(t *testing.T) {
+	channel, err := NewSecureRelayChannel(SecureRelayConfig{
+		RelayURL:      "ws://relay.test",
+		RelayJWT:      "token",
+		StaticPrivate: mustGenerateKey(),
+	})
+	if err != nil {
+		t.Fatalf("NewSecureRelayChannel: %v", err)
+	}
+
+	endpoint := channel.endpoints[multilane.LaneControl]
+	var delivered atomic.Int32
+	endpoint.SetOnMessage(func([]byte) {
+		delivered.Add(1)
+	})
+
+	endpoint.deliver([]byte("before"))
+	if got := delivered.Load(); got != 1 {
+		t.Fatalf("delivered before Close = %d, want 1", got)
+	}
+
+	if err := channel.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	endpoint.deliver([]byte("after-close"))
+	if got := delivered.Load(); got != 1 {
+		t.Fatalf("delivered after Close = %d, want 1", got)
+	}
+
+	// Concurrent Close and deliver must be race-free and deadlock-free.
+	raceChannel, err := NewSecureRelayChannel(SecureRelayConfig{
+		RelayURL:      "ws://relay.test",
+		RelayJWT:      "token",
+		StaticPrivate: mustGenerateKey(),
+	})
+	if err != nil {
+		t.Fatalf("NewSecureRelayChannel: %v", err)
+	}
+	raceEndpoint := raceChannel.endpoints[multilane.LaneControl]
+	var closed atomic.Bool
+	raceChannel.SetOnClose(func() {
+		closed.Store(true)
+	})
+	raceEndpoint.SetOnMessage(func([]byte) {
+		// Intentionally exercises handler execution alongside concurrent Close.
+	})
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 100; j++ {
+				raceEndpoint.deliver([]byte("msg"))
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_ = raceChannel.Close()
+	}()
+	wg.Wait()
+
+	if !closed.Load() {
+		t.Fatal("onClose was not called")
+	}
+	var afterRace atomic.Int32
+	raceEndpoint.SetOnMessage(func([]byte) {
+		afterRace.Add(1)
+	})
+	raceEndpoint.deliver([]byte("after-race-close"))
+	if got := afterRace.Load(); got != 0 {
+		t.Fatalf("delivered after concurrent Close = %d, want 0", got)
+	}
+}
+
 func TestSecureRelayChannel_HandshakeAndRoundTrip(t *testing.T) {
 	serverStatic := mustGenerateKey()
 	relayServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

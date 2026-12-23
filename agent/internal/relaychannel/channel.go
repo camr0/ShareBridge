@@ -186,9 +186,15 @@ func (c *SecureRelayChannel) readLoop(ctx context.Context) {
 	}()
 
 	for {
+		if c.isClosed() {
+			return
+		}
 		typ, data, err := c.conn.Read(ctx)
 		if err != nil {
 			log.Printf("relaychannel: read loop ended: %v", err)
+			return
+		}
+		if c.isClosed() {
 			return
 		}
 		frame, err := decodeNoiseFrame(typ, data, false)
@@ -292,6 +298,13 @@ func (c *SecureRelayChannel) abortTransport() {
 	c.notifyClose()
 }
 
+func (c *SecureRelayChannel) isClosed() bool {
+	c.closeMu.Lock()
+	closed := c.closed
+	c.closeMu.Unlock()
+	return closed
+}
+
 func (c *SecureRelayChannel) notifyClose() {
 	var callbacks []func()
 	c.closeOnce.Do(func() {
@@ -353,9 +366,10 @@ func (e *relayEndpoint) deliver(payload []byte) {
 	e.mu.RLock()
 	handler := e.onMessage
 	e.mu.RUnlock()
-	if handler != nil {
-		handler(append([]byte(nil), payload...))
+	if handler == nil || (e.owner != nil && e.owner.isClosed()) {
+		return
 	}
+	handler(append([]byte(nil), payload...))
 }
 
 func classForLane(lane multilane.Lane) multilane.TrafficClass {
