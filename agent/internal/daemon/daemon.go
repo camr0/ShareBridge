@@ -214,6 +214,7 @@ type Session struct {
 	ExpiresAt           time.Time
 	MaxDownloads        int
 	Downloads           int  // guarded by mu
+	inFlightDownloads   int  // guarded by mu
 	Views               int  // guarded by mu
 	RelayOnly           bool // guarded by mu
 	CreatedAt           time.Time
@@ -228,6 +229,44 @@ type Session struct {
 	closing       bool
 	modeUnsettled bool // the signaling server may hold another mode than RelayOnly
 	mu            sync.Mutex
+}
+
+// CanDownload reports whether the share has remaining download quota.
+func (s *Session) CanDownload() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.MaxDownloads <= 0 || s.Downloads+s.inFlightDownloads < s.MaxDownloads
+}
+
+// ReserveDownload atomically reserves one download slot if quota allows.
+func (s *Session) ReserveDownload() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.MaxDownloads > 0 && s.Downloads+s.inFlightDownloads >= s.MaxDownloads {
+		return false
+	}
+	s.inFlightDownloads++
+	return true
+}
+
+// CompleteDownload commits a reserved download slot and returns the new completed count.
+func (s *Session) CompleteDownload() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.inFlightDownloads > 0 {
+		s.inFlightDownloads--
+	}
+	s.Downloads++
+	return s.Downloads
+}
+
+// ReleaseDownload frees a previously reserved download slot without incrementing completed downloads.
+func (s *Session) ReleaseDownload() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.inFlightDownloads > 0 {
+		s.inFlightDownloads--
+	}
 }
 
 // Snapshot returns a consistent copy of the share's metadata.
@@ -825,10 +864,7 @@ func (d *Daemon) activateTransferSession(session *Session, peerID string, route 
 		tm = transfer.NewManager(channels, session.webdavClient, session.MaxDownloads)
 	}
 
-	session.mu.Lock()
-	downloads := session.Downloads
-	session.mu.Unlock()
-	tm.SetDownloadCount(downloads)
+	tm.SetDownloadQuota(session)
 
 	tm.OnDownloadEnded = d.openShare(session, peerID, route)
 	tm.OnPayloadSent = func(n int) { d.meter.Add(route, n) }
@@ -840,10 +876,7 @@ func (d *Daemon) activateTransferSession(session *Session, peerID string, route 
 		d.sendSignal(msg)
 	}
 	tm.OnDownloadComplete = func(bytesTransferred int64) {
-		session.mu.Lock()
-		session.Downloads++
-		newCount := session.Downloads
-		session.mu.Unlock()
+		newCount := session.Snapshot().Downloads
 
 		if _, err := d.store.IncrementDownloads(session.Code); err != nil {
 			log.Printf("warning: could not persist download count: %v", err)

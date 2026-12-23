@@ -1,0 +1,352 @@
+package transfer
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"sharebridge/agent/internal/cloudwebdav"
+)
+
+type testDownloadQuota struct {
+	mu           sync.Mutex
+	maxDownloads int
+	completed    int
+	inFlight     int
+}
+
+func (q *testDownloadQuota) CanDownload() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.maxDownloads <= 0 || q.completed+q.inFlight < q.maxDownloads
+}
+
+func (q *testDownloadQuota) ReserveDownload() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.maxDownloads > 0 && q.completed+q.inFlight >= q.maxDownloads {
+		return false
+	}
+	q.inFlight++
+	return true
+}
+
+func (q *testDownloadQuota) CompleteDownload() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.inFlight > 0 {
+		q.inFlight--
+	}
+	q.completed++
+	return q.completed
+}
+
+func (q *testDownloadQuota) ReleaseDownload() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.inFlight > 0 {
+		q.inFlight--
+	}
+}
+
+func (q *testDownloadQuota) snapshot() (completed, inFlight int) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.completed, q.inFlight
+}
+
+type blockingStorageBackend struct {
+	started chan struct{}
+	release chan struct{}
+	err     error
+	data    string
+}
+
+func (b *blockingStorageBackend) ListFiles(string) ([]cloudwebdav.FileInfo, error) {
+	return []cloudwebdav.FileInfo{
+		{Name: "file.bin", RequestPath: "file.bin", Size: int64(len(b.data)), ContentType: "application/octet-stream"},
+	}, nil
+}
+
+func (b *blockingStorageBackend) GetFile(_ string, w io.Writer) (int64, error) {
+	select {
+	case b.started <- struct{}{}:
+	default:
+	}
+	<-b.release
+	if b.err != nil {
+		return 0, b.err
+	}
+	n, err := w.Write([]byte(b.data))
+	return int64(n), err
+}
+
+func (b *blockingStorageBackend) GetSHA1(string) string { return "" }
+
+func TestDownloadReservation_DoubleReleaseAndDoubleCommitSafe(t *testing.T) {
+	q := &testDownloadQuota{maxDownloads: 1}
+	require.True(t, q.ReserveDownload())
+
+	res := &downloadReservation{
+		complete: q.CompleteDownload,
+		release:  q.ReleaseDownload,
+	}
+
+	// Double release only frees the single in-flight slot once.
+	res.Release()
+	res.Release()
+	completed, inFlight := q.snapshot()
+	require.Equal(t, 0, completed)
+	require.Equal(t, 0, inFlight)
+
+	// Commit after release is a no-op.
+	_, ok := res.Complete()
+	require.False(t, ok)
+	completed, inFlight = q.snapshot()
+	require.Equal(t, 0, completed)
+	require.Equal(t, 0, inFlight)
+
+	// Double commit only increments completed once; subsequent release is a no-op.
+	require.True(t, q.ReserveDownload())
+	res2 := &downloadReservation{
+		complete: q.CompleteDownload,
+		release:  q.ReleaseDownload,
+	}
+	n, ok := res2.Complete()
+	require.True(t, ok)
+	require.Equal(t, 1, n)
+	_, ok = res2.Complete()
+	require.False(t, ok)
+	res2.Release()
+
+	completed, inFlight = q.snapshot()
+	require.Equal(t, 1, completed)
+	require.Equal(t, 0, inFlight)
+}
+
+func TestDownloadQuota_ConcurrentStartsAdmitOnlyOne(t *testing.T) {
+	const contenders = 8
+	quota := &testDownloadQuota{maxDownloads: 1}
+	started := make(chan struct{}, contenders)
+	release := make(chan struct{})
+	backend := &blockingStorageBackend{started: started, release: release, data: "hello"}
+
+	managers := make([]*Manager, contenders)
+	channels := make([]*mockChannelSet, contenders)
+	var expiredCount atomic.Int32
+	var completedCount atomic.Int32
+
+	for i := 0; i < contenders; i++ {
+		cs := newMockChannelSet()
+		mgr := NewManager(cs, backend, 1)
+		mgr.SetDownloadQuota(quota)
+		mgr.OnSessionExpired = func() { expiredCount.Add(1) }
+		mgr.OnDownloadComplete = func(int64) { completedCount.Add(1) }
+		managers[i] = mgr
+		channels[i] = cs
+	}
+
+	req, _ := json.Marshal(map[string]string{
+		"type":       "file_request",
+		"path":       "file.bin",
+		"request_id": "req-1",
+	})
+
+	var wg sync.WaitGroup
+	startGate := make(chan struct{})
+	for _, mgr := range managers {
+		wg.Add(1)
+		go func(m *Manager) {
+			defer wg.Done()
+			<-startGate
+			m.HandleMessage(req)
+		}(mgr)
+	}
+	close(startGate)
+	wg.Wait()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected one transfer to start")
+	}
+
+	// While the winner is in flight, exactly one slot is held.
+	completed, inFlight := quota.snapshot()
+	require.Equal(t, 0, completed)
+	require.Equal(t, 1, inFlight)
+
+	close(release)
+
+	require.Eventually(t, func() bool {
+		c, inf := quota.snapshot()
+		return c == 1 && inf == 0 && completedCount.Load() == 1
+	}, 2*time.Second, 5*time.Millisecond)
+
+	require.Equal(t, int32(contenders-1), expiredCount.Load())
+	var headers int
+	for _, cs := range channels {
+		if cs.control.getTextByType("file_header") != "" {
+			headers++
+		}
+	}
+	require.Equal(t, 1, headers)
+}
+
+func TestDownloadQuota_ReleaseOnFailureAllowsNextDownload(t *testing.T) {
+	quota := &testDownloadQuota{maxDownloads: 1}
+	failBackend := &blockingStorageBackend{
+		started: make(chan struct{}, 1),
+		release: make(chan struct{}),
+		err:     io.ErrUnexpectedEOF,
+		data:    "hello",
+	}
+	close(failBackend.release)
+
+	cs1 := newMockChannelSet()
+	mgr1 := NewManager(cs1, failBackend, 1)
+	mgr1.SetDownloadQuota(quota)
+
+	req, _ := json.Marshal(map[string]string{
+		"type": "file_request",
+		"path": "file.bin",
+	})
+	mgr1.HandleMessage(req)
+
+	require.Eventually(t, func() bool {
+		c, inf := quota.snapshot()
+		return c == 0 && inf == 0 && !mgr1.bulkTransfer.Load()
+	}, 2*time.Second, 5*time.Millisecond)
+
+	okBackend := &blockingStorageBackend{
+		started: make(chan struct{}, 1),
+		release: make(chan struct{}),
+		data:    "hello",
+	}
+	close(okBackend.release)
+
+	cs2 := newMockChannelSet()
+	mgr2 := NewManager(cs2, okBackend, 1)
+	mgr2.SetDownloadQuota(quota)
+	var completed atomic.Int32
+	mgr2.OnDownloadComplete = func(int64) { completed.Add(1) }
+
+	mgr2.HandleMessage(req)
+	require.Eventually(t, func() bool {
+		c, inf := quota.snapshot()
+		return c == 1 && inf == 0 && completed.Load() == 1
+	}, 2*time.Second, 5*time.Millisecond)
+}
+
+func TestDownloadQuota_StandaloneManagerEnforcesConcurrentLimit(t *testing.T) {
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	backend := &blockingStorageBackend{started: started, release: release, data: "ok"}
+	cs := newMockChannelSet()
+	mgr := NewManager(cs, backend, 1)
+
+	req1, _ := json.Marshal(map[string]string{"type": "file_request", "path": "file.bin", "request_id": "r1"})
+	req2, _ := json.Marshal(map[string]string{"type": "file_request", "path": "file.bin", "request_id": "r2"})
+
+	mgr.HandleMessage(req1)
+	<-started
+	mgr.HandleMessage(req2)
+
+	close(release)
+	require.Eventually(t, func() bool {
+		return mgr.downloads.Load() == 1 && !mgr.bulkTransfer.Load()
+	}, 2*time.Second, 5*time.Millisecond)
+
+	// Next request after completion must be rejected by local quota.
+	var expired atomic.Bool
+	mgr.OnSessionExpired = func() { expired.Store(true) }
+	mgr.HandleMessage(req2)
+	require.True(t, expired.Load())
+	require.True(t, strings.Contains(cs.control.getLastTextMessage(), "share has reached its download limit"))
+}
+
+type mockQuotaAlbumBackend struct {
+	started chan struct{}
+	release chan struct{}
+	err     error
+}
+
+func (b *mockQuotaAlbumBackend) ListGallery(context.Context) (Gallery, error) {
+	return Gallery{AlbumName: "Album"}, nil
+}
+func (b *mockQuotaAlbumBackend) GetThumbnail(context.Context, string, io.Writer) (int64, error) {
+	return 0, nil
+}
+func (b *mockQuotaAlbumBackend) GetAssetInfo(context.Context, string) (string, int64, string, error) {
+	return "a.jpg", 4, "image/jpeg", nil
+}
+func (b *mockQuotaAlbumBackend) GetAsset(context.Context, string, string, io.Writer) (int64, error) {
+	return 0, nil
+}
+func (b *mockQuotaAlbumBackend) GetAssetRange(context.Context, string, string, int64, io.Writer) (int64, error) {
+	return 0, nil
+}
+func (b *mockQuotaAlbumBackend) HeadVideoPlayback(context.Context, string) (int64, error) {
+	return 0, nil
+}
+func (b *mockQuotaAlbumBackend) GetAlbumDownload(context.Context) (AlbumDownload, error) {
+	return AlbumDownload{
+		AlbumName: "Album",
+		Archives:  []AlbumArchive{{AssetIDs: []string{"1"}, EstimatedSize: 4}},
+	}, nil
+}
+func (b *mockQuotaAlbumBackend) StreamAlbumArchive(_ context.Context, _ []string, w io.Writer) (int64, error) {
+	select {
+	case b.started <- struct{}{}:
+	default:
+	}
+	<-b.release
+	if b.err != nil {
+		return 0, b.err
+	}
+	n, err := w.Write([]byte("zip!"))
+	return int64(n), err
+}
+
+func TestDownloadQuota_AlbumDownloadRejectsConcurrentAndReleasesOnFailure(t *testing.T) {
+	quota := &testDownloadQuota{maxDownloads: 1}
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	backend := &mockQuotaAlbumBackend{started: started, release: release, err: io.ErrUnexpectedEOF}
+
+	cs1 := newMockChannelSet()
+	mgr1 := NewGalleryManager(cs1, backend, 1)
+	mgr1.SetDownloadQuota(quota)
+
+	cs2 := newMockChannelSet()
+	mgr2 := NewGalleryManager(cs2, backend, 1)
+	mgr2.SetDownloadQuota(quota)
+	var expired2 atomic.Bool
+	mgr2.OnSessionExpired = func() { expired2.Store(true) }
+
+	req, _ := json.Marshal(map[string]string{
+		"type":       "album_download_request",
+		"request_id": "album-1",
+	})
+
+	mgr1.HandleMessage(req)
+	<-started
+
+	// Second browser trying to download album while first is in flight is rejected.
+	mgr2.HandleMessage(req)
+	require.True(t, expired2.Load())
+	require.Contains(t, cs2.control.getLastTextMessage(), "share has reached its download limit")
+
+	// First fails; quota slot is released.
+	close(release)
+	require.Eventually(t, func() bool {
+		c, inf := quota.snapshot()
+		return c == 0 && inf == 0 && !mgr1.bulkTransfer.Load()
+	}, 2*time.Second, 5*time.Millisecond)
+}
