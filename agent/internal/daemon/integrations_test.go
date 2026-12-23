@@ -12,58 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"sharebridge/agent/internal/immich"
 	"sharebridge/agent/internal/multilane"
-	"sharebridge/agent/internal/store"
 )
-
-func TestWebDAVPauseAcrossRestart(t *testing.T) {
-	for _, id := range []string{"nextcloud", "opencloud"} {
-		t.Run(id, func(t *testing.T) {
-			d, sig := newTestDaemon(t)
-			host := id + ".example.com"
-			entry := store.SessionEntry{
-				Code: "sample", ShareType: id, ShareURL: "https://" + host + "/s/album",
-				Password: "saved", FileID: "file", RelayOnly: true, Views: 5,
-				Downloads: 2, MaxDownloads: 10, CreatedAt: time.Now().Add(-time.Hour),
-			}
-			require.NoError(t, d.store.SaveSession(entry))
-			save := func(enabled bool) {
-				cfg := *d.GetConfig()
-				if id == "nextcloud" {
-					cfg.NCAllowedHost = host
-					cfg.NextcloudEnabled = &enabled
-				} else {
-					cfg.AllowedHost = host
-					cfg.OpenCloudEnabled = &enabled
-				}
-				require.NoError(t, d.SaveConfig(&cfg))
-			}
-			save(true)
-			session := d.GetSession(entry.Code)
-			require.NotNil(t, session)
-			session.modeUnsettled = true
-			closed := false
-			session.relayChannels["test"] = &mockRelayChannel{closeFn: func() error { closed = true; return nil }}
-			sig.unregisterErr = errors.New("offline")
-			save(false)
-			require.True(t, closed)
-			require.Empty(t, d.ListSessions())
-			require.Equal(t, entry, *d.store.GetSession(entry.Code))
-			sig.unregisterErr = nil
-			d.settleModes(t.Context())
-			d.loadSessionsFromStore(t.Context())
-			require.Empty(t, d.ListSessions())
-			require.Empty(t, d.pendingRemoval)
-			sig.registerShare = func(context.Context, string, string, bool, string) (string, bool, error) {
-				return "", false, errors.New("offline")
-			}
-			save(true)
-			require.Nil(t, d.GetSession(entry.Code))
-			sig.registerShare = nil
-			d.settleModes(t.Context())
-			require.Equal(t, entry, d.GetSession(entry.Code).Snapshot())
-		})
-	}
-}
 
 func TestStaleImmichPollCannotChangeResumedShares(t *testing.T) {
 	link := immich.SharedLink{Key: "sample", Type: "ALBUM"}

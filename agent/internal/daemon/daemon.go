@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4"
-	"sharebridge/agent/internal/cloudwebdav"
 	"sharebridge/agent/internal/config"
 	"sharebridge/agent/internal/history"
 	"sharebridge/agent/internal/immich"
@@ -222,7 +221,6 @@ type Session struct {
 	relayAdmissions map[string]time.Time // connID -> expiry
 
 	immichClient  immichAuthenticator
-	webdavClient  *cloudwebdav.Client
 	peers         map[string]*peer.Peer           // peerID -> Peer
 	relayChannels map[string]relayTransferChannel // sid -> relay channel
 	closing       bool
@@ -387,75 +385,12 @@ func (d *Daemon) Stop() error {
 }
 
 // CreateSession creates a new share session and registers it with the
-// signaling server. The shareType must be explicitly provided by the caller
-// ("opencloud", "nextcloud", or "immich").
+// signaling server. Only manual "immich" shares are supported.
 func (d *Daemon) CreateSession(ctx context.Context, shareURL, shareType, password string, expiryDuration time.Duration, maxDownloads int, relayOnly bool) (string, error) {
 	if shareType == "immich" {
 		return d.createManualImmichSession(ctx, shareURL)
 	}
-
-	cfg := d.GetConfig()
-	integration := cfg.Integration(shareType)
-	if !integration.Enabled {
-		return "", validationError{message: "Integration is off or not configured."}
-	}
-	webdavClient, err := cloudwebdav.New(shareType, shareURL, []string{integration.Host}, password)
-	if err != nil {
-		return "", fmt.Errorf("create WebDAV client: %w", err)
-	}
-
-	fileID, err := webdavClient.GetRootFileID()
-	if err != nil {
-		log.Printf("warning: could not extract fileID for %s: %v", shareURL, err)
-		fileID = ""
-	}
-
-	relayStaticPub, err := d.relayStaticPubHex()
-	if err != nil {
-		return "", err
-	}
-
-	if err := d.lockShares(ctx); err != nil {
-		return "", err
-	}
-	defer d.unlockShares()
-	if d.GetConfig() != cfg {
-		return "", validationError{message: "Settings changed. Try again."}
-	}
-	code, reconnected, err := d.register(ctx, store.SessionEntry{
-		ShareURL: shareURL, ShareType: shareType, RelayOnly: relayOnly,
-	}, relayStaticPub)
-	if err != nil {
-		return "", fmt.Errorf("register share: %w", err)
-	}
-
-	now := time.Now()
-	session := &Session{
-		Code:         code,
-		ShareURL:     shareURL,
-		ShareType:    shareType,
-		FileID:       fileID,
-		Password:     password,
-		ExpiresAt:    now.Add(expiryDuration),
-		MaxDownloads: maxDownloads,
-		RelayOnly:    relayOnly,
-		CreatedAt:    now,
-		webdavClient: webdavClient,
-		peers:        make(map[string]*peer.Peer),
-	}
-
-	if err := d.store.SaveSession(session.Snapshot()); err != nil {
-		_ = d.unregisterShare(ctx, code)
-		return "", fmt.Errorf("save share: %w", err)
-	}
-	d.addSession(session, true)
-
-	if reconnected {
-		log.Printf("session reclaimed - code: %s", code)
-	} else {
-		log.Printf("session created - code: %s", code)
-	}
-	return code, nil
+	return "", validationError{message: "Integration is off or not configured."}
 }
 
 func (d *Daemon) createManualImmichSession(ctx context.Context, shareURL string) (string, error) {
@@ -813,17 +748,18 @@ func (d *Daemon) wireDirectTransferSession(session *Session, peerID string, chan
 
 func (d *Daemon) activateTransferSession(session *Session, peerID string, route traffic.Route, channels multilane.ChannelSet) {
 	var tm *transfer.Manager
-	if session.ShareType == "immich" {
-		galleryBackend, ok := session.immichClient.(transfer.GalleryBackend)
-		if !ok {
-			log.Printf("Immich session %s has no gallery transfer backend", session.Code)
-			_ = channels.Close()
-			return
-		}
-		tm = transfer.NewGalleryManager(channels, galleryBackend, session.MaxDownloads)
-	} else {
-		tm = transfer.NewManager(channels, session.webdavClient, session.MaxDownloads)
+	if session.ShareType != "immich" {
+		log.Printf("session %s uses unsupported share type %q", session.Code, session.ShareType)
+		_ = channels.Close()
+		return
 	}
+	galleryBackend, ok := session.immichClient.(transfer.GalleryBackend)
+	if !ok {
+		log.Printf("Immich session %s has no gallery transfer backend", session.Code)
+		_ = channels.Close()
+		return
+	}
+	tm = transfer.NewGalleryManager(channels, galleryBackend, session.MaxDownloads)
 
 	session.mu.Lock()
 	downloads := session.Downloads
@@ -1170,12 +1106,6 @@ func (d *Daemon) loadSessionsFromStore(ctx context.Context) {
 func (d *Daemon) restoreSessions(ctx context.Context, startup bool) {
 	d.restorePending = false
 	entries := d.store.ListSessions(true)
-
-	relayStaticPub, err := d.relayStaticPubHex()
-	if err != nil {
-		log.Printf("warning: %v", err)
-	}
-
 	cfg := d.GetConfig()
 
 	for _, entry := range entries {
@@ -1184,63 +1114,15 @@ func (d *Daemon) restoreSessions(ctx context.Context, startup bool) {
 			continue
 		}
 
-		integration := cfg.Integration(entry.ShareType)
-		if !integration.Enabled {
+		// Queue disabled or removed integrations (such as legacy OpenCloud/Nextcloud
+		// shares) so stale signaling registrations are cleaned up on startup.
+		if !cfg.Integration(entry.ShareType).Enabled {
 			if startup {
 				d.pendingRemoval[entry.Code] = true
 			}
 			continue
 		}
-		// Only a fresh poll can tell whether an album was removed during a pause.
-		if d.GetSession(entry.Code) != nil || entry.ShareType == "immich" {
-			continue
-		}
-		if ctx.Err() != nil {
-			d.restorePending = true
-			break
-		}
-
-		session := &Session{
-			Name:                entry.Name,
-			ShareURL:            entry.ShareURL,
-			ShareType:           entry.ShareType,
-			FileID:              entry.FileID,
-			Password:            entry.Password,
-			IsPasswordProtected: entry.IsPasswordProtected,
-			ExpiresAt:           entry.ExpiresAt,
-			MaxDownloads:        entry.MaxDownloads,
-			Downloads:           entry.Downloads,
-			Views:               entry.Views,
-			RelayOnly:           entry.RelayOnly,
-			CreatedAt:           entry.CreatedAt,
-			peers:               make(map[string]*peer.Peer),
-			relayChannels:       make(map[string]relayTransferChannel),
-		}
-
-		webdavClient, err := cloudwebdav.New(entry.ShareType, entry.ShareURL, []string{integration.Host}, entry.Password)
-		if err != nil {
-			log.Printf("warning: could not create WebDAV client for %s: %v", entry.Code, err)
-			continue
-		}
-		code, reconnected, err := d.register(ctx, entry, relayStaticPub)
-		if err != nil {
-			d.restorePending = true
-			log.Printf("warning: could not re-register session %s: %v", entry.Code, err)
-			if errors.Is(err, context.DeadlineExceeded) {
-				d.pendingRemoval[entry.Code] = true
-				break
-			}
-			continue
-		}
-		session.webdavClient = webdavClient
-		session.Code = code
-		d.addSession(session, !startup)
-
-		state := "loaded"
-		if reconnected {
-			state = "reconnected"
-		}
-		log.Printf("%s session %s - code: %s", entry.ShareType, state, code)
+		// Only a fresh poll can tell whether an Immich album was removed during a pause.
 	}
 
 	if startup {
@@ -1291,12 +1173,7 @@ func (d *Daemon) runImmichPoller(ctx context.Context) {
 
 func (d *Daemon) IntegrationStatus(id string) string {
 	if id != "immich" {
-		for _, entry := range d.store.ListSessions(true) {
-			if entry.ShareType == id && d.GetSession(entry.Code) == nil {
-				return "Some links are unavailable. Check the host and signaling."
-			}
-		}
-		return "On"
+		return ""
 	}
 	d.mu.RLock()
 	defer d.mu.RUnlock()

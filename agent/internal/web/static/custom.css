@@ -144,8 +144,7 @@ footer.container a:hover { color: var(--text); }
   flex-shrink: 0;
 }
 .badge-direct { color: var(--ok); background: var(--ok-bg); border-color: var(--ok-line); }
-.badge-relay, .badge-deprecated { color: var(--warn); background: var(--warn-bg); border-color: var(--warn-line); }
-.badge-deprecated { font-size: 11px; letter-spacing: .01em; text-transform: none; }
+.badge-relay { color: var(--warn); background: var(--warn-bg); border-color: var(--warn-line); }
 
 /* Buttons */
 button, [type="submit"], [type="button"], [type="reset"], [role="button"] {
@@ -326,10 +325,6 @@ main details summary::after { flex: none; margin-left: auto; }
 #immich .switch-row { padding-top: 0; }
 .integration > small { display: block; margin-top: 8px; }
 .connection-test { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; }
-#integrations summary { margin-bottom: 12px; }
-.agent-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; padding: 11px 0; border-top: 1px solid var(--line-soft); }
-.agent-row strong { width: 110px; }
-.agent-row button { margin-left: auto !important; }
 
 .about { padding: 8px 23px 24px; }
 .about h2 { margin-bottom: 14px; font-size: 15px; }

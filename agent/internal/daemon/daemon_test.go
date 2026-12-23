@@ -462,52 +462,15 @@ func TestNewWithSignaling(t *testing.T) {
 	}
 }
 
-// TestCreateSession tests session creation.
-func TestCreateSession(t *testing.T) {
-	cfg := &config.Config{
-		SignalingURL: "ws://localhost:8080",
-		APIKey:       "test-api-key",
-		AllowedHost:  "opencloud.example.com",
-	}
-	cfgMgr := &mockConfigManager{cfg: cfg}
-	st := newMockStore()
-	sigClient := newMockSignalingClient(cfg.SignalingURL, cfg.APIKey, st.GetAgentID())
-
-	d, err := NewWithSignaling(cfgMgr, st, sigClient)
-	if err != nil {
-		t.Fatalf("NewWithSignaling() error: %v", err)
-	}
-
-	ctx := context.Background()
-	code, err := d.CreateSession(ctx, "https://opencloud.example.com/s/abc123", "opencloud", "", 24*time.Hour, 10, false)
-	if err != nil {
-		t.Fatalf("CreateSession() error: %v", err)
-	}
-
-	if code == "" {
-		t.Errorf("expected non-empty code")
-	}
-
-	// Verify session was added to in-memory map
-	session := d.GetSession(code)
-	if session == nil {
-		t.Fatalf("session not found in daemon")
-	}
-
-	if session.ShareURL != "https://opencloud.example.com/s/abc123" {
-		t.Errorf("ShareURL mismatch")
-	}
-	if session.MaxDownloads != 10 {
-		t.Errorf("MaxDownloads mismatch")
-	}
-	if session.RelayOnly != false {
-		t.Errorf("RelayOnly should be false")
-	}
-
-	// Verify session was persisted to store
-	storeSession := st.GetSession(code)
-	if storeSession == nil {
-		t.Errorf("session not persisted to store")
+// TestCreateSessionRejectsDeprecatedShareTypes verifies that removed integrations
+// cannot create new sessions.
+func TestCreateSessionRejectsDeprecatedShareTypes(t *testing.T) {
+	d, _ := newTestDaemon(t)
+	for _, shareType := range []string{"opencloud", "nextcloud"} {
+		_, err := d.CreateSession(context.Background(), "https://cloud.example.com/s/abc123", shareType, "", 24*time.Hour, 10, false)
+		if err == nil {
+			t.Errorf("CreateSession(%q) expected error, got nil", shareType)
+		}
 	}
 }
 
@@ -587,35 +550,11 @@ func TestCreateSessionManualImmichReturnsExistingSessionWithoutReregistering(t *
 	require.Empty(t, sig.registeredSnapshot())
 }
 
-// TestCreateSessionWithInvalidHost tests session creation with invalid host.
-func TestCreateSessionWithInvalidHost(t *testing.T) {
-	cfg := &config.Config{
-		SignalingURL: "ws://localhost:8080",
-		APIKey:       "test-api-key",
-		AllowedHost:  "opencloud.example.com",
-	}
-	cfgMgr := &mockConfigManager{cfg: cfg}
-	st := newMockStore()
-	sigClient := newMockSignalingClient(cfg.SignalingURL, cfg.APIKey, st.GetAgentID())
-
-	d, err := NewWithSignaling(cfgMgr, st, sigClient)
-	if err != nil {
-		t.Fatalf("NewWithSignaling() error: %v", err)
-	}
-
-	ctx := context.Background()
-	_, err = d.CreateSession(ctx, "https://evil.example.com/s/abc123", "opencloud", "", 24*time.Hour, 10, false)
-	if err == nil {
-		t.Errorf("expected error for invalid host")
-	}
-}
-
 // TestRevokeSession tests session revocation.
 func TestRevokeSession(t *testing.T) {
 	cfg := &config.Config{
 		SignalingURL: "ws://localhost:8080",
 		APIKey:       "test-api-key",
-		AllowedHost:  "opencloud.example.com",
 	}
 	cfgMgr := &mockConfigManager{cfg: cfg}
 	st := newMockStore()
@@ -626,11 +565,19 @@ func TestRevokeSession(t *testing.T) {
 		t.Fatalf("NewWithSignaling() error: %v", err)
 	}
 
-	ctx := context.Background()
-	code, err := d.CreateSession(ctx, "https://opencloud.example.com/s/abc123", "opencloud", "", 24*time.Hour, 10, false)
-	if err != nil {
-		t.Fatalf("CreateSession() error: %v", err)
+	const code = "revoke-code"
+	session := &Session{
+		Code:      code,
+		ShareURL:  "immich://revoke-code",
+		ShareType: "immich",
+		ExpiresAt: time.Now().Add(24 * time.Hour),
+		CreatedAt: time.Now(),
+		peers:     make(map[string]*peer.Peer),
 	}
+	if err := st.SaveSession(session.Snapshot()); err != nil {
+		t.Fatalf("SaveSession() error: %v", err)
+	}
+	d.addSession(session, false)
 
 	// Verify session exists
 	if d.GetSession(code) == nil {
@@ -683,7 +630,6 @@ func TestListSessions(t *testing.T) {
 	cfg := &config.Config{
 		SignalingURL: "ws://localhost:8080",
 		APIKey:       "test-api-key",
-		AllowedHost:  "opencloud.example.com",
 	}
 	cfgMgr := &mockConfigManager{cfg: cfg}
 	st := newMockStore()
@@ -694,15 +640,9 @@ func TestListSessions(t *testing.T) {
 		t.Fatalf("NewWithSignaling() error: %v", err)
 	}
 
-	ctx := context.Background()
-	code1, err := d.CreateSession(ctx, "https://opencloud.example.com/s/abc123", "opencloud", "", 24*time.Hour, 10, false)
-	if err != nil {
-		t.Fatalf("CreateSession() error: %v", err)
-	}
-	code2, err := d.CreateSession(ctx, "https://opencloud.example.com/s/def456", "opencloud", "", 24*time.Hour, 5, true)
-	if err != nil {
-		t.Fatalf("CreateSession() error: %v", err)
-	}
+	const code1, code2 = "code-1", "code-2"
+	d.addSession(&Session{Code: code1, ShareType: "immich", CreatedAt: time.Now(), peers: make(map[string]*peer.Peer)}, false)
+	d.addSession(&Session{Code: code2, ShareType: "immich", CreatedAt: time.Now(), peers: make(map[string]*peer.Peer)}, false)
 
 	sessions := d.ListSessions()
 	if len(sessions) != 2 {
@@ -730,7 +670,6 @@ func TestPruneExpiredSessions(t *testing.T) {
 	cfg := &config.Config{
 		SignalingURL: "ws://localhost:8080",
 		APIKey:       "test-api-key",
-		AllowedHost:  "opencloud.example.com",
 	}
 	cfgMgr := &mockConfigManager{cfg: cfg}
 	st := newMockStore()
@@ -876,7 +815,6 @@ func TestOnSessionCallbacks(t *testing.T) {
 	cfg := &config.Config{
 		SignalingURL: "ws://localhost:8080",
 		APIKey:       "test-api-key",
-		AllowedHost:  "opencloud.example.com",
 	}
 	cfgMgr := &mockConfigManager{cfg: cfg}
 	st := newMockStore()
@@ -897,11 +835,18 @@ func TestOnSessionCallbacks(t *testing.T) {
 		removedCode = code
 	}
 
-	ctx := context.Background()
-	code, err := d.CreateSession(ctx, "https://opencloud.example.com/s/abc123", "opencloud", "", 24*time.Hour, 10, false)
-	if err != nil {
-		t.Fatalf("CreateSession() error: %v", err)
+	const code = "callback-code"
+	session := &Session{
+		Code:      code,
+		ShareType: "immich",
+		ExpiresAt: time.Now().Add(24 * time.Hour),
+		CreatedAt: time.Now(),
+		peers:     make(map[string]*peer.Peer),
 	}
+	if err := st.SaveSession(session.Snapshot()); err != nil {
+		t.Fatalf("SaveSession() error: %v", err)
+	}
+	d.addSession(session, true)
 
 	if addedSession == nil {
 		t.Errorf("OnSessionAdded callback not called")
@@ -939,17 +884,16 @@ func TestSessionDownloads(t *testing.T) {
 	}
 }
 
-// TestLoadSessionsFromStore tests loading persisted sessions.
-func TestLoadSessionsFromStore(t *testing.T) {
+// TestLoadSessionsFromStore_SkipsRemovedIntegrations verifies that persisted
+// OpenCloud/Nextcloud sessions are not restored and are queued for removal.
+func TestLoadSessionsFromStore_SkipsRemovedIntegrations(t *testing.T) {
 	cfg := &config.Config{
 		SignalingURL: "ws://localhost:8080",
 		APIKey:       "test-api-key",
-		AllowedHost:  "opencloud.example.com",
 	}
 	cfgMgr := &mockConfigManager{cfg: cfg}
 	st := newMockStore()
 
-	// Pre-populate store with a session
 	st.SaveSession(store.SessionEntry{
 		Code:         "persisted-code",
 		ShareURL:     "https://opencloud.example.com/s/persisted",
@@ -962,26 +906,19 @@ func TestLoadSessionsFromStore(t *testing.T) {
 	})
 
 	sigClient := newMockSignalingClient(cfg.SignalingURL, cfg.APIKey, st.GetAgentID())
-	sigClient.registerShare = func(ctx context.Context, shareURL, preferredCode string, relayOnly bool, relayStaticPub string) (string, bool, error) {
-		return preferredCode, true, nil
-	}
 
 	d, err := NewWithSignaling(cfgMgr, st, sigClient)
 	if err != nil {
 		t.Fatalf("NewWithSignaling() error: %v", err)
 	}
 
-	ctx := context.Background()
-	d.loadSessionsFromStore(ctx)
+	d.loadSessionsFromStore(context.Background())
 
-	// Verify session was loaded
-	session := d.GetSession("persisted-code")
-	if session == nil {
-		t.Fatalf("persisted session not loaded")
+	if d.GetSession("persisted-code") != nil {
+		t.Fatalf("deprecated opencloud session should not be restored")
 	}
-
-	if session.Downloads != 3 {
-		t.Errorf("Downloads mismatch: got %d, expected 3", session.Downloads)
+	if !sigClient.unregisteredCode("persisted-code") {
+		t.Errorf("expected stale signaling registration to be unregistered on startup")
 	}
 }
 
@@ -990,7 +927,6 @@ func TestLoadSessionsFromStoreFiltersExpired(t *testing.T) {
 	cfg := &config.Config{
 		SignalingURL: "ws://localhost:8080",
 		APIKey:       "test-api-key",
-		AllowedHost:  "opencloud.example.com",
 	}
 	cfgMgr := &mockConfigManager{cfg: cfg}
 	st := newMockStore()
@@ -1020,54 +956,12 @@ func TestLoadSessionsFromStoreFiltersExpired(t *testing.T) {
 	}
 }
 
-// TestLoadSessionsFromStore_PreservesFileID tests that FileID is loaded from store.
-func TestLoadSessionsFromStore_PreservesFileID(t *testing.T) {
-	cfg := &config.Config{
-		SignalingURL: "ws://localhost:8080",
-		APIKey:       "test-api-key",
-		AllowedHost:  "opencloud.example.com",
-	}
-	cfgMgr := &mockConfigManager{cfg: cfg}
-	st := newMockStore()
-
-	st.SaveSession(store.SessionEntry{
-		Code:         "file-code",
-		ShareURL:     "https://opencloud.example.com/s/abc123",
-		ShareType:    "opencloud",
-		FileID:       "storage-1$foo!bar",
-		ExpiresAt:    time.Now().Add(24 * time.Hour),
-		MaxDownloads: 10,
-		CreatedAt:    time.Now().Add(-1 * time.Hour),
-	})
-
-	sigClient := newMockSignalingClient(cfg.SignalingURL, cfg.APIKey, st.GetAgentID())
-	sigClient.registerShare = func(ctx context.Context, shareURL, preferredCode string, relayOnly bool, relayStaticPub string) (string, bool, error) {
-		return preferredCode, true, nil
-	}
-
-	d, err := NewWithSignaling(cfgMgr, st, sigClient)
-	if err != nil {
-		t.Fatalf("NewWithSignaling() error: %v", err)
-	}
-
-	d.loadSessionsFromStore(context.Background())
-
-	session := d.GetSession("file-code")
-	if session == nil {
-		t.Fatal("session not found after loadSessionsFromStore")
-	}
-	if session.FileID != "storage-1$foo!bar" {
-		t.Errorf("FileID = %q, want storage-1$foo!bar", session.FileID)
-	}
-}
-
 // TestLoadSessionsFromStore_LegacyMissingShareType skips legacy sessions that
 // were persisted before ShareType existed.
 func TestLoadSessionsFromStore_LegacyMissingShareType(t *testing.T) {
 	cfg := &config.Config{
 		SignalingURL: "ws://localhost:8080",
 		APIKey:       "test-api-key",
-		AllowedHost:  "opencloud.example.com",
 	}
 	cfgMgr := &mockConfigManager{cfg: cfg}
 	st := newMockStore()
@@ -1161,9 +1055,11 @@ func TestHasTURN(t *testing.T) {
 // the relay static private key and derives the public key.
 func TestDaemonGetsRelayStaticKey(t *testing.T) {
 	cfg := &config.Config{
-		SignalingURL: "ws://localhost:8080",
-		APIKey:       "test-api-key",
-		AllowedHost:  "opencloud.example.com",
+		SignalingURL:      "ws://localhost:8080",
+		APIKey:            "test-api-key",
+		ImmichURL:         "http://immich.lan:2283",
+		ImmichAllowedHost: "immich.lan:2283",
+		ImmichAPIKey:      "api",
 	}
 	cfgMgr := &mockConfigManager{cfg: cfg}
 	st := newMockStore()
@@ -1197,9 +1093,14 @@ func TestDaemonGetsRelayStaticKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithSignaling() error: %v", err)
 	}
+	d.newImmichPoller = func() (immichPoller, error) {
+		return &fakeImmichPoller{shares: []immich.SharedLink{
+			{Key: "test-code", Type: "ALBUM"},
+		}}, nil
+	}
 
 	ctx := context.Background()
-	code, err := d.CreateSession(ctx, "https://opencloud.example.com/s/abc123", "opencloud", "", 24*time.Hour, 10, false)
+	code, err := d.CreateSession(ctx, "immich://test-code", "immich", "", 24*time.Hour, 10, false)
 	if err != nil {
 		t.Fatalf("CreateSession() error: %v", err)
 	}
@@ -1825,7 +1726,8 @@ func TestHandleRelayPrepare_RelayLaneManagerWaitsForTransportV2Handshake(t *test
 	d, _ := newTestDaemon(t)
 	session := &Session{
 		Code:          "SHARE123",
-		ShareType:     "opencloud",
+		ShareType:     "immich",
+		immichClient:  &fakeGallery{},
 		CreatedAt:     time.Now(),
 		peers:         make(map[string]*peer.Peer),
 		relayChannels: make(map[string]relayTransferChannel),
@@ -1852,15 +1754,14 @@ func TestHandleRelayPrepare_RelayLaneManagerWaitsForTransportV2Handshake(t *test
 	require.Equal(t, 1, channel.hits(multilane.LaneBulk))
 	controlText := strings.Join(channel.endpoint(multilane.LaneControl).texts(), "\n")
 	require.Contains(t, controlText, `"type":"transport_ready"`)
-	require.Contains(t, controlText, `"type":"hello"`)
-	// File-only OpenCloud/Nextcloud sessions keep media ready but idle.
-	require.Empty(t, channel.endpoint(multilane.LaneMedia).texts())
-	require.Empty(t, channel.endpoint(multilane.LaneMedia).sentClass)
+	require.Eventually(t, func() bool {
+		return strings.Contains(strings.Join(channel.endpoint(multilane.LaneControl).texts(), "\n"), `"type":"thumbnail_list"`)
+	}, 2*time.Second, 5*time.Millisecond)
 }
 
 func TestDirectLaneManagerCreatedOnlyAfterChannelSetReady(t *testing.T) {
 	d, _ := newTestDaemon(t)
-	session := &Session{Code: "SHARE123", ShareType: "opencloud", CreatedAt: time.Now()}
+	session := &Session{Code: "SHARE123", ShareType: "immich", immichClient: &fakeGallery{}, CreatedAt: time.Now()}
 	channels := &mockRelayChannel{}
 
 	d.wireDirectTransferSession(session, "peer-123", channels, func() bool { return true })
@@ -1875,12 +1776,14 @@ func TestDirectLaneManagerCreatedOnlyAfterChannelSetReady(t *testing.T) {
 	require.Equal(t, 1, channels.hits(multilane.LaneControl))
 	require.Equal(t, 1, channels.hits(multilane.LaneMedia))
 	require.Equal(t, 1, channels.hits(multilane.LaneBulk))
-	require.Contains(t, strings.Join(channels.endpoint(multilane.LaneControl).texts(), "\n"), `"type":"hello"`)
+	require.Eventually(t, func() bool {
+		return strings.Contains(strings.Join(channels.endpoint(multilane.LaneControl).texts(), "\n"), `"type":"thumbnail_list"`)
+	}, 2*time.Second, 5*time.Millisecond)
 }
 
 func TestDirectStaleReadyDoesNotActivateTransferManager(t *testing.T) {
 	d, _ := newTestDaemon(t)
-	session := &Session{Code: "SHARE123", ShareType: "opencloud", CreatedAt: time.Now()}
+	session := &Session{Code: "SHARE123", ShareType: "immich", immichClient: &fakeGallery{}, CreatedAt: time.Now()}
 	channels := &mockRelayChannel{}
 	d.wireDirectTransferSession(session, "peer-123", channels, func() bool { return false })
 

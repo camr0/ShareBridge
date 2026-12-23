@@ -29,8 +29,6 @@ type daemonProvider interface {
 	ListSessions() []*daemon.Session
 	GetSession(code string) *daemon.Session
 	GetConfig() *config.Config
-	CreateSession(ctx context.Context, shareURL, shareType, password string, expiry time.Duration, maxDownloads int, relayOnly bool) (string, error)
-	RevokeSession(code string) error
 	SetRelayOnly(ctx context.Context, code string, relayOnly bool) error
 	HasTURN() bool
 	IsConnected() bool
@@ -146,17 +144,6 @@ func (ws *WebServer) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/relay-quota", ws.relayQuotaHandler)
 	mux.HandleFunc("GET /api/quota-inline", ws.quotaInlineHandler)
 	mux.HandleFunc("GET /api/traffic-widget", ws.trafficWidgetHandler)
-
-	v1 := func(h http.HandlerFunc) http.HandlerFunc {
-		return ws.corsMiddleware(ws.apiKeyMiddleware(h))
-	}
-	mux.HandleFunc("GET /api/v1/shares", v1(ws.v1ListSharesHandler))
-	mux.HandleFunc("POST /api/v1/shares", v1(ws.v1CreateShareHandler))
-	mux.HandleFunc("DELETE /api/v1/shares/{code}", v1(ws.v1RevokeShareHandler))
-	mux.HandleFunc("GET /api/v1/settings", v1(ws.v1SettingsHandler))
-	mux.HandleFunc("OPTIONS /api/v1/{path...}", ws.corsMiddleware(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
 }
 
 // csrfMiddleware verifies HX-Request or X-Requested-With on non-GET/HEAD requests.
@@ -186,56 +173,4 @@ func (ws *WebServer) authMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-func (ws *WebServer) corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if !ws.requireDaemonV1(w) {
-			return
-		}
-		cfg := ws.daemon.GetConfig()
-		origin := r.Header.Get("Origin")
-		allowedOrigin := ""
-		for _, id := range []string{"opencloud", "nextcloud"} {
-			integration := cfg.Integration(id)
-			if !integration.Enabled {
-				continue
-			}
-			candidate := "https://" + integration.Host
-			if allowedOrigin == "" || origin == candidate {
-				allowedOrigin = candidate
-			}
-		}
-		if allowedOrigin == "" {
-			writeV1Error(w, http.StatusServiceUnavailable, "No extension is enabled", "MISCONFIGURED")
-			return
-		}
-		if origin != "" && allowedOrigin != origin {
-			writeV1Error(w, http.StatusForbidden, "Origin is not allowed", "FORBIDDEN")
-			return
-		}
-		w.Header().Add("Vary", "Origin")
-		w.Header().Set("Access-Control-Allow-Origin", allowedOrigin)
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-API-Key")
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		next(w, r)
-	}
-}
-
-func (ws *WebServer) apiKeyMiddleware(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if !ws.requireDaemonV1(w) {
-			return
-		}
-		provided := r.Header.Get("X-API-Key")
-		if provided == "" || subtle.ConstantTimeCompare([]byte(provided), []byte(ws.daemon.GetConfig().AgentAPIKey)) != 1 {
-			writeV1Error(w, http.StatusUnauthorized, "Invalid API key", "UNAUTHORIZED")
-			return
-		}
-		next(w, r)
-	}
 }

@@ -155,7 +155,7 @@
         <form method="post" data-setting>
             <label class="switch-row">
                 <span>
-                    <span class="setting-head"><strong id="{{.ID}}-name">{{.Name}}</strong>{{if ne .ID "immich"}}<span class="badge badge-deprecated">Deprecated</span>{{end}}<small role="status"></small></span>
+                    <span class="setting-head"><strong id="{{.ID}}-name">{{.Name}}</strong><small role="status"></small></span>
                     <small id="{{.ID}}-state">{{.Status}}</small>
                 </span>
                 <input type="checkbox" role="switch" name="{{.ID}}_enabled" {{if .Enabled}}checked{{end}} {{if not .Configured}}disabled{{end}}
@@ -178,20 +178,6 @@
         {{end}}
     </div>
     {{end}}
-    <details>
-        <summary>Extension connection details</summary>
-        <div class="agent-row"><strong>Agent URL</strong><code>http://localhost:{{.Config.UIPort}}</code></div>
-        <div class="agent-row">
-            <strong>Agent API key</strong>
-            {{if .AgentKeyEnv}}
-            <small>Set by <code>SHAREBRIDGE_AGENT_API_KEY</code></small>
-            {{else}}
-            <code id="agent-api-key">{{.Config.AgentAPIKey}}</code>
-            <small role="status"></small>
-            <button type="button" class="secondary" data-copy="agent-api-key" aria-label="Copy agent API key">Copy</button>
-            {{end}}
-        </div>
-    </details>
 </article>
 
 <section class="about">

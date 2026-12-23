@@ -24,9 +24,9 @@ type pageData struct {
 	ConfigPath    string
 	Config        config.Config
 
-	ImmichHostEnv, ImmichIntervalEnv, AgentKeyEnv bool
-	ServerURL, APIKey                             textSetting
-	Integrations                                  []integrationRow
+	ImmichHostEnv, ImmichIntervalEnv bool
+	ServerURL, APIKey                textSetting
+	Integrations                     []integrationRow
 }
 
 // textSetting is a typed-in setting with its own Save button.
@@ -95,7 +95,6 @@ func (ws *WebServer) settingsHandler(w http.ResponseWriter, r *http.Request) {
 		GoVersion:  runtime.Version(),
 		ConfigPath: configPath,
 
-		AgentKeyEnv:       os.Getenv("SHAREBRIDGE_AGENT_API_KEY") != "",
 		ImmichHostEnv:     os.Getenv("IMMICH_ALLOWED_HOST") != "",
 		ImmichIntervalEnv: os.Getenv("IMMICH_POLL_INTERVAL") != "",
 
@@ -164,8 +163,6 @@ func (ws *WebServer) integrationRows(cfg *config.Config) []integrationRow {
 			{Key: "immich_url", Label: "Server URL", Value: cfg.ImmichURL, Placeholder: "https://photos.example.com"},
 			{Key: "immich_api_key", Label: "API key", Value: cfg.ImmichAPIKey, Placeholder: "Immich API key"},
 		}},
-		{Integration: cfg.Integration("nextcloud"), Fields: []textSetting{{Key: "nc_allowed_host", Label: "Allowed host", Value: cfg.NCAllowedHost, Placeholder: "nextcloud.example.com"}}},
-		{Integration: cfg.Integration("opencloud"), Fields: []textSetting{{Key: "allowed_host", Label: "Allowed host", Value: cfg.AllowedHost, Placeholder: "opencloud.example.com"}}},
 	}
 	for index := range rows {
 		row := &rows[index]

@@ -1,8 +1,6 @@
 package config
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -18,38 +16,30 @@ const currentConfigVersion = 1
 // Config holds all agent configuration settings.
 // JSON tags use snake_case for file persistence.
 type Config struct {
-	ConfigVersion       int    `json:"config_version"`
-	SignalingURL        string `json:"signaling_url"`
-	APIKey              string `json:"api_key,omitempty"`
-	AllowedHost         string `json:"allowed_host,omitempty"`    // OpenCloud hostname for CORS
-	NCAllowedHost       string `json:"nc_allowed_host,omitempty"` // Nextcloud hostname for CORS
-	AgentAPIKey         string `json:"agent_api_key,omitempty"`   // auth key for /api/v1/ JSON endpoints
-	ImmichEnabled       *bool  `json:"immich_enabled,omitempty"`
-	NextcloudEnabled    *bool  `json:"nextcloud_enabled,omitempty"`
-	OpenCloudEnabled    *bool  `json:"opencloud_enabled,omitempty"`
-	ImmichURL           string `json:"immich_url,omitempty"`
-	ImmichAllowedHost   string `json:"immich_allowed_host,omitempty"`
-	ImmichAPIKey        string `json:"immich_api_key,omitempty"`
-	ImmichPollInterval  int    `json:"immich_poll_interval,omitempty"`
-	DefaultExpiry       int    `json:"default_expiry"`        // hours, default: 24
-	DefaultMaxDownloads int    `json:"default_max_downloads"` // 0 = unlimited, default: 10
-	DefaultRelayOnly    bool   `json:"default_relay_only"`
-	HistoryEntries      int    `json:"history_entries"`
-	HistoryDays         int    `json:"history_days"`
-	UIPort              int    `json:"ui_port"`           // default: 7878
-	UIAddr              string `json:"ui_addr,omitempty"` // default: 0.0.0.0
-	SharePassword       string `json:"share_password,omitempty"`
-	RequireAccount      bool   `json:"require_account,omitempty"` // recipients must sign in with a verified account
-	UIPassword          string `json:"ui_password,omitempty"`
+	ConfigVersion      int    `json:"config_version"`
+	SignalingURL       string `json:"signaling_url"`
+	APIKey             string `json:"api_key,omitempty"`
+	ImmichEnabled      *bool  `json:"immich_enabled,omitempty"`
+	ImmichURL          string `json:"immich_url,omitempty"`
+	ImmichAllowedHost  string `json:"immich_allowed_host,omitempty"`
+	ImmichAPIKey       string `json:"immich_api_key,omitempty"`
+	ImmichPollInterval int    `json:"immich_poll_interval,omitempty"`
+	DefaultRelayOnly   bool   `json:"default_relay_only"`
+	HistoryEntries     int    `json:"history_entries"`
+	HistoryDays        int    `json:"history_days"`
+	UIPort             int    `json:"ui_port"`           // default: 7878
+	UIAddr             string `json:"ui_addr,omitempty"` // default: 0.0.0.0
+	SharePassword      string `json:"share_password,omitempty"`
+	RequireAccount     bool   `json:"require_account,omitempty"` // recipients must sign in with a verified account
+	UIPassword         string `json:"ui_password,omitempty"`
 
 	// Legacy fields for backward compatibility
 	SignalingServer string `json:"-"` // Deprecated: use SignalingURL
 	Password        string `json:"-"` // Deprecated: use UIPassword
-	MaxDownloads    int    `json:"-"` // Deprecated: use DefaultMaxDownloads
 }
 
 type Integration struct {
-	ID, Name, Host      string
+	ID, Name            string
 	Configured, Enabled bool
 }
 
@@ -57,16 +47,9 @@ type Integration struct {
 func (cfg *Config) Integration(id string) Integration {
 	item := Integration{ID: id}
 	var enabled *bool
-	switch id {
-	case "immich":
+	if id == "immich" {
 		item.Name, enabled = "Immich", cfg.ImmichEnabled
 		item.Configured = cfg.ImmichURL != "" && cfg.ImmichAPIKey != ""
-	case "nextcloud":
-		item.Name, item.Host, enabled = "Nextcloud", cfg.NCAllowedHost, cfg.NextcloudEnabled
-		item.Configured = item.Host != ""
-	case "opencloud":
-		item.Name, item.Host, enabled = "OpenCloud", cfg.AllowedHost, cfg.OpenCloudEnabled
-		item.Configured = item.Host != ""
 	}
 	item.Enabled = item.Configured && (enabled == nil || *enabled)
 	return item
@@ -74,9 +57,8 @@ func (cfg *Config) Integration(id string) Integration {
 
 // Manager handles configuration persistence.
 type Manager struct {
-	filePath           string
-	config             *Config
-	agentAPIKeyFromEnv bool // if true, don't persist AgentAPIKey to disk
+	filePath string
+	config   *Config
 	// Saving a switch must preserve the settings underneath environment overrides.
 	savedImmichURL, savedImmichKey, savedImmichHost *string
 	savedImmichInterval                             *int
@@ -113,15 +95,6 @@ func NewManager() (*Manager, error) {
 		cfg.DefaultRelayOnly = statErr == nil
 	}
 
-	// Auto-generate AgentAPIKey if not set (first run or env override not provided)
-	if m.config.AgentAPIKey == "" {
-		key, err := generateAgentAPIKey()
-		if err != nil {
-			return nil, fmt.Errorf("generate agent API key: %w", err)
-		}
-		m.config.AgentAPIKey = key
-		needsSave = true
-	}
 	if needsSave {
 		if err := m.save(*m.config); err != nil {
 			log.Printf("warning: could not persist updated agent config: %v", err)
@@ -162,9 +135,7 @@ func (m *Manager) Save(cfg *Config) error {
 func (m *Manager) load() (*Config, error) {
 	// Set defaults for fields where 0 is a valid value (so file can override with 0)
 	cfg := &Config{
-		ConfigVersion:       currentConfigVersion,
-		DefaultExpiry:       24,
-		DefaultMaxDownloads: 10,
+		ConfigVersion: currentConfigVersion,
 		// UIPort: leave as 0, use env fallback with default
 	}
 
@@ -202,16 +173,6 @@ func (m *Manager) load() (*Config, error) {
 	}
 	if v := os.Getenv("SHAREBRIDGE_API_KEY"); v != "" {
 		cfg.APIKey = v
-	}
-	if v := os.Getenv("ALLOWED_SHAREBRIDGE_HOST"); v != "" {
-		cfg.AllowedHost = v
-	}
-	if v := os.Getenv("NC_ALLOWED_SHAREBRIDGE_HOST"); v != "" {
-		cfg.NCAllowedHost = v
-	}
-	if v := os.Getenv("SHAREBRIDGE_AGENT_API_KEY"); v != "" {
-		cfg.AgentAPIKey = v
-		m.agentAPIKeyFromEnv = true
 	}
 	if v := os.Getenv("IMMICH_URL"); v != "" {
 		m.savedImmichURL = new(cfg.ImmichURL)
@@ -270,10 +231,6 @@ func (m *Manager) save(cfg Config) error {
 		return err
 	}
 
-	// Don't persist AgentAPIKey if it came from env var (allows temporary overrides)
-	if m.agentAPIKeyFromEnv {
-		cfg.AgentAPIKey = ""
-	}
 	if m.savedImmichURL != nil {
 		cfg.ImmichURL = *m.savedImmichURL
 	}
@@ -312,7 +269,6 @@ func Load() *Config {
 		return &Config{
 			SignalingURL: getEnv("SIGNALING_SERVER", "wss://sharebridge.app"),
 			APIKey:       getEnv("SHAREBRIDGE_API_KEY", ""),
-			AllowedHost:  getEnv("ALLOWED_SHAREBRIDGE_HOST", ""),
 			UIPort:       getEnvInt("UI_PORT", 7878),
 			UIPassword:   getEnv("UI_PASSWORD", ""),
 		}
@@ -339,14 +295,4 @@ func getEnvInt(key string, def int) int {
 		return def
 	}
 	return i
-}
-
-// generateAgentAPIKey produces a "sb_agent_" prefixed 32-hex-character key
-// using 16 cryptographically random bytes.
-func generateAgentAPIKey() (string, error) {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("crypto/rand read: %w", err)
-	}
-	return "sb_agent_" + hex.EncodeToString(b), nil
 }
