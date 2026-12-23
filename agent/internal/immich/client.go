@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -171,7 +172,7 @@ const maxHTTPErrorBody = 4 * 1024
 func New(cfg Config) (*Client, error) {
 	baseURL, err := url.Parse(cfg.BaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid base URL: %w", err)
+		return nil, errors.New("invalid Immich server URL")
 	}
 	if (baseURL.Scheme != "http" && baseURL.Scheme != "https") || baseURL.Hostname() == "" || baseURL.User != nil || baseURL.RawQuery != "" || baseURL.Fragment != "" {
 		return nil, fmt.Errorf("invalid Immich server URL")
@@ -243,9 +244,9 @@ func (c *Client) ValidatePassword(ctx context.Context, password string) (bool, e
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return false, err
+		return false, c.sanitizeError(err, password)
 	}
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req, password)
 	if err != nil {
 		return false, err
 	}
@@ -393,7 +394,7 @@ func (c *Client) DownloadArchive(ctx context.Context, assetIDs []string, w io.Wr
 	}
 	req.Header.Set("Accept", "application/octet-stream")
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return 0, err
 	}
@@ -520,15 +521,15 @@ func (c *Client) GetVideoPlaybackRange(ctx context.Context, id string, startOffs
 func (c *Client) HeadVideoPlayback(ctx context.Context, id string) (int64, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, c.assetURL(id, "/video/playback").String(), nil)
 	if err != nil {
-		return 0, err
+		return 0, c.sanitizeError(err)
 	}
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return 0, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("HEAD /video/playback returned %s", resp.Status)
+		return 0, fmt.Errorf("HEAD /video/playback returned HTTP %d", resp.StatusCode)
 	}
 	return resp.ContentLength, nil
 }
@@ -536,12 +537,12 @@ func (c *Client) HeadVideoPlayback(ctx context.Context, id string) (int64, error
 func (c *Client) getAsset(ctx context.Context, rawURL string, startOffset int64, w io.Writer) (int64, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return 0, err
+		return 0, c.sanitizeError(err)
 	}
 	if startOffset > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", startOffset))
 	}
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return 0, err
 	}
@@ -575,7 +576,7 @@ func (c *Client) newRequest(ctx context.Context, method, path string, withShareP
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.resolvePath(path, withShareParams).String(), bodyReader)
 	if err != nil {
-		return nil, err
+		return nil, c.sanitizeError(err)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -591,8 +592,83 @@ func (c *Client) doJSONRequest(ctx context.Context, method, path string, withSha
 	return c.doJSONStatus(req, status, out)
 }
 
-func (c *Client) doJSONStatus(req *http.Request, status int, out any) error {
+func (c *Client) do(req *http.Request, extraSecrets ...string) (*http.Response, error) {
 	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, c.sanitizeError(err, extraSecrets...)
+	}
+	return resp, nil
+}
+
+func (c *Client) sanitizeError(err error, extraSecrets ...string) error {
+	if err == nil {
+		return nil
+	}
+	c.passwordMu.Lock()
+	password := c.password
+	c.passwordMu.Unlock()
+
+	secrets := make([]string, 0, 3+len(extraSecrets))
+	secrets = append(secrets, c.apiKey, c.shareKey, password)
+	secrets = append(secrets, extraSecrets...)
+
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		safeURL := redactSecrets(redactURLQuery(urlErr.URL), secrets)
+		inner := urlErr.Err
+		if inner != nil {
+			redacted := redactSecrets(inner.Error(), secrets)
+			if redacted != inner.Error() {
+				switch {
+				case errors.Is(inner, context.DeadlineExceeded):
+					inner = context.DeadlineExceeded
+				case errors.Is(inner, context.Canceled):
+					inner = context.Canceled
+				default:
+					inner = errors.New(redacted)
+				}
+			}
+		}
+		return &url.Error{Op: urlErr.Op, URL: safeURL, Err: inner}
+	}
+	redacted := redactSecrets(err.Error(), secrets)
+	if redacted != err.Error() {
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			return context.DeadlineExceeded
+		case errors.Is(err, context.Canceled):
+			return context.Canceled
+		default:
+			return errors.New(redacted)
+		}
+	}
+	return err
+}
+
+func redactURLQuery(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "[redacted]"
+	}
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
+}
+
+func redactSecrets(msg string, secrets []string) string {
+	for _, s := range secrets {
+		if s == "" {
+			continue
+		}
+		msg = strings.ReplaceAll(msg, s, "REDACTED")
+		msg = strings.ReplaceAll(msg, url.QueryEscape(s), "REDACTED")
+		msg = strings.ReplaceAll(msg, url.PathEscape(s), "REDACTED")
+	}
+	return msg
+}
+
+func (c *Client) doJSONStatus(req *http.Request, status int, out any) error {
+	resp, err := c.do(req)
 	if err != nil {
 		return err
 	}
@@ -601,14 +677,14 @@ func (c *Client) doJSONStatus(req *http.Request, status int, out any) error {
 		return responseStatusError(req, resp)
 	}
 	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-		return fmt.Errorf("decode response: %w", err)
+		return errors.New("decode response failed")
 	}
 	return nil
 }
 
 func responseStatusError(req *http.Request, resp *http.Response) error {
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxHTTPErrorBody))
-	return fmt.Errorf("%s %s returned %s: %s", req.Method, req.URL.Path, resp.Status, strings.TrimSpace(string(body)))
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxHTTPErrorBody))
+	return fmt.Errorf("%s %s returned HTTP %d", req.Method, req.URL.Path, resp.StatusCode)
 }
 
 func (c *Client) addSharedLinkParams(u *url.URL) {
