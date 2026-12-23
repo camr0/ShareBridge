@@ -126,4 +126,11 @@ run_tlc_single_inv "SignalingLifecycle multiagent (Bug 2)"          "SignalingLi
 run_tlc            "SignalingLifecycle safe"                        "SignalingLifecycle.tla" "$SCRIPT_DIR/SignalingLifecycle_safe.cfg" "pass"
 
 echo ""
+
+# DownloadQuota
+run_tlc_single_inv "DownloadQuota current (snapshot copy)"          "DownloadQuota.tla" "DownloadQuota_current.cfg"     "ShareLimitNeverExceeded" "fail"
+run_tlc_single_inv "DownloadQuota shared-only (check-then-add)"     "DownloadQuota.tla" "DownloadQuota_shared_only.cfg" "ShareLimitNeverExceeded" "fail"
+run_tlc            "DownloadQuota safe (atomic reserve)"            "DownloadQuota.tla" "$SCRIPT_DIR/DownloadQuota_safe.cfg" "pass"
+
+echo ""
 echo "All TLC checks matched expectations."

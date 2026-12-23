@@ -71,9 +71,19 @@ Models both `client.go` and `daemon.go` validation layers, operation-specific ti
 | `SignalingLifecycle_multiagent.cfg` / `NoSilentDisplacement` | Counterexample | Bug 2: a second agent connecting with the same `api_key` silently overwrites `hub.agents[apiKey]` (`signaling-server/internal/hub/hub.go:50-61`) after the first agent already holds an **acknowledged** share. |
 | `SignalingLifecycle_safe.cfg` | Pass | Single-agent safety (`MaxEpochs = 3`, `TimeoutPolicy = "all_ops"`, `CheckClientCode = TRUE`, `CheckDaemonCode = TRUE`). `NoLostPendingRemoval` checks preservation of removal tracking / current-epoch in-flight requests, not eventual retry liveness. *(Multi-agent displacement is intentionally tested separately in `SignalingLifecycle_multiagent.cfg`.)* |
 
-## Next extensions (from `TODO.md`)
+### 3. `DownloadQuota.tla`
 
+Models share-wide `max_downloads` enforcement across concurrent browser connections (`agent/internal/daemon/daemon.go:823-850`, `agent/internal/transfer/manager.go:333-342,460,931,1367-1369`):
+
+| Config / Invariant | Result | Finding |
+| --- | --- | --- |
+| `DownloadQuota_current.cfg` / `ShareLimitNeverExceeded` | Counterexample | Each connection copies `session.Downloads` on connect (`daemon.go:829-831`), so two concurrent connections on a `max_downloads = 1` share both pass and complete. |
+| `DownloadQuota_shared_only.cfg` / `ShareLimitNeverExceeded` | Counterexample | Even with a shared counter, checking at start (`manager.go:334`) and incrementing only on completion (`manager.go:460,931`) still allows concurrent downloads to exceed `MaxDownloads`. |
+| `DownloadQuota_safe.cfg` | Pass | Atomically reserving a slot on the share (`completed + inFlight < MaxDownloads`) and releasing it on cancel guarantees both `ShareLimitNeverExceeded` and `AdmittedNeverExceedsLimit`. |
+
+## Next extensions (from `TODO.md` & thread `e586f828`)
+
+- Secure-relay Noise nonce strict ordering & no delivery after close
+- Multilane DRR scheduler (queue byte caps, control progress, bulk non-starvation)
 - Bounded liveness properties (eventual relay completion under fairness, eventual `pendingRemoval` drain)
 - Browser rebinding and per-agent share-ownership routing in `hub.go`
-- Lane backpressure and multi-stripe failure/reordering
-- Download quota accounting and revocation drain
