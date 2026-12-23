@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -199,12 +200,21 @@ func (c *Client) Close() {
 
 // Connect dials the signaling server with API key auth and sends hello.
 func (c *Client) Connect(ctx context.Context) error {
-	// WebSocket URL with api_key query param
-	params := url.Values{}
-	params.Set("api_key", c.apiKey)
-	wsURL := c.serverURL + "/ws/agent?" + params.Encode()
+	wsURL := c.serverURL + "/ws/agent"
+	opts := &websocket.DialOptions{
+		HTTPClient: &http.Client{
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+	}
+	if c.apiKey != "" {
+		opts.HTTPHeader = http.Header{
+			"Authorization": {"Bearer " + c.apiKey},
+		}
+	}
 
-	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	conn, _, err := websocket.Dial(ctx, wsURL, opts)
 	if err != nil {
 		return fmt.Errorf("dial signaling server: %w", sanitizeDialError(err, c.apiKey))
 	}

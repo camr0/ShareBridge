@@ -300,12 +300,19 @@ type quotaResponse struct {
 }
 
 func (ws *WebServer) fetchQuotaFromSignalingServer(ctx context.Context, cfg *config.Config) (*quotaResponse, error) {
-	quotaURL := wsToHTTP(cfg.SignalingURL) + "/api/account/quota?api_key=" + cfg.APIKey
+	quotaURL := wsToHTTP(cfg.SignalingURL) + "/api/account/quota"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, quotaURL, nil)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}

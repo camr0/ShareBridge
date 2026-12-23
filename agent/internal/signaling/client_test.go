@@ -296,6 +296,67 @@ func TestConnect_SanitizesAPIKeyInDialError(t *testing.T) {
 	}
 }
 
+func TestConnect_SendsBearerHeaderNotQueryParam(t *testing.T) {
+	const sentinel = "sk_header_sentinel_999"
+	gotAuth := make(chan string, 1)
+	gotQuery := make(chan string, 1)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth <- r.Header.Get("Authorization")
+		gotQuery <- r.URL.RawQuery
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Errorf("Accept: %v", err)
+			return
+		}
+		defer conn.CloseNow()
+		_, _, _ = conn.Read(r.Context())
+	}))
+	defer server.Close()
+
+	client := New("ws"+strings.TrimPrefix(server.URL, "http"), sentinel, "agent-1")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := client.Connect(ctx); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	client.Close()
+
+	if auth := <-gotAuth; auth != "Bearer "+sentinel {
+		t.Fatalf("Authorization header = %q, want %q", auth, "Bearer "+sentinel)
+	}
+	if query := <-gotQuery; strings.Contains(query, "api_key") || strings.Contains(query, sentinel) {
+		t.Fatalf("query string leaked api_key: %q", query)
+	}
+}
+
+func TestConnect_RejectsRedirect(t *testing.T) {
+	const sentinel = "sk_redirect_sentinel_777"
+	var targetHit atomic.Bool
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHit.Store(true)
+		http.Error(w, "unexpected redirect", http.StatusTeapot)
+	}))
+	defer target.Close()
+
+	redirecter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/ws/agent", http.StatusTemporaryRedirect)
+	}))
+	defer redirecter.Close()
+
+	client := New("ws"+strings.TrimPrefix(redirecter.URL, "http"), sentinel, "agent-1")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := client.Connect(ctx)
+	if err == nil {
+		t.Fatal("expected Connect to fail on redirect")
+	}
+	if targetHit.Load() {
+		t.Fatal("Connect followed redirect and could leak Authorization header")
+	}
+}
+
 func TestRegisterShare_IncludesRelayStaticPub(t *testing.T) {
 	var payload map[string]any
 
