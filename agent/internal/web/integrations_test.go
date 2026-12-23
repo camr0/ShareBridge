@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -54,24 +53,4 @@ func TestImmichSettingsAndConnectionTest(t *testing.T) {
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/settings/integrations", nil))
 	require.NotContains(t, rec.Body.String(), key)
-}
-
-func TestExtensionOriginsAndDisabledShareTypes(t *testing.T) {
-	cfg := &config.Config{NCAllowedHost: "nc.example.com", AgentAPIKey: "sample"}
-	_, mux := newSettingsTest(t, cfg)
-	request := func(method, origin, kind string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(method, "/api/v1/shares", strings.NewReader(fmt.Sprintf(`{"share_url":"https://nc.example.com/s/file","share_type":%q}`, kind)))
-		req.Header.Set("Origin", "https://"+origin)
-		req.Header.Set("X-API-Key", "sample")
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, req)
-		return rec
-	}
-	require.Equal(t, 204, request("OPTIONS", cfg.NCAllowedHost, "").Code)
-	cfg.AllowedHost = "oc.example.com"
-	off := false
-	cfg.OpenCloudEnabled = &off
-	require.Equal(t, 403, request("OPTIONS", cfg.AllowedHost, "").Code)
-	require.Equal(t, 400, request("POST", cfg.NCAllowedHost, "opencloud").Code)
-	require.Equal(t, 201, request("POST", cfg.NCAllowedHost, "nextcloud").Code)
 }

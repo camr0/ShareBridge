@@ -7,6 +7,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Removed
+
+- The deprecated OpenCloud and Nextcloud agent settings (`allowed_host`, `nc_allowed_host`, `opencloud_enabled`, `nextcloud_enabled`, `agent_api_key`, `default_expiry`, `default_max_downloads`, and their corresponding `ALLOWED_SHAREBRIDGE_HOST`, `NC_ALLOWED_SHAREBRIDGE_HOST`, and `SHAREBRIDGE_AGENT_API_KEY` environment variables). Existing `config.json` files with those keys still load cleanly.
+- The **Extension connection details** section and deprecated OpenCloud/Nextcloud cards from the agent Settings UI.
+- The `/api/v1` extension REST endpoints (`GET/POST /api/v1/shares`, `DELETE /api/v1/shares/{code}`, `GET /api/v1/settings`, and `OPTIONS /api/v1/*`) and their CORS/API-key middleware.
+- OpenCloud/Nextcloud session creation and restoration in the daemon; leftover entries in `sessions.json` are skipped on startup and their stale signaling registrations are unregistered. (`agent/internal/cloudwebdav/` is kept because `cloudwebdav.FileInfo` is still used by the transfer layer and tests.)
+
 ## [0.11.0] - 2026-12-21
 
 ### Upgrade notes

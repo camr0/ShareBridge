@@ -10,11 +10,8 @@ import (
 	"sharebridge/agent/internal/traffic"
 )
 
-func (m *mockDaemonV1) Traffic() traffic.Snapshot         { return traffic.Snapshot{} }
-func (m *mockDaemonMiddleware) Traffic() traffic.Snapshot { return traffic.Snapshot{} }
-
 type trafficDaemon struct {
-	mockDaemonMiddleware
+	*mockDaemon
 	snapshot traffic.Snapshot
 }
 
@@ -36,7 +33,7 @@ func TestTrafficWidget(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ws := &WebServer{
-				daemon:   &trafficDaemon{mockDaemonMiddleware{cfg: &config.Config{}}, tc.snapshot},
+				daemon:   &trafficDaemon{newMockDaemon(&config.Config{}), tc.snapshot},
 				staticFS: http.Dir("."),
 			}
 			mux := http.NewServeMux()
