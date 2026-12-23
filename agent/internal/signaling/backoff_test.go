@@ -86,3 +86,22 @@ func TestBackoff_Reset(t *testing.T) {
 		t.Errorf("Post-reset backoff duration %v outside expected range [%v, %v]", d, min, max)
 	}
 }
+
+func TestBackoff_NoOverflowOverManyAttempts(t *testing.T) {
+	b := NewBackoff()
+	minCapped := time.Duration(float64(maxBackoff) * (1 - jitter))
+	maxCapped := time.Duration(float64(maxBackoff) * (1 + jitter))
+
+	for i := 0; i < 200; i++ {
+		d := b.Next()
+		if d <= 0 {
+			t.Fatalf("attempt %d returned non-positive backoff duration: %v", i, d)
+		}
+		if d > maxCapped {
+			t.Fatalf("attempt %d returned backoff %v > max %v", i, d, maxCapped)
+		}
+		if i >= 5 && d < minCapped {
+			t.Fatalf("attempt %d returned backoff %v < capped min %v", i, d, minCapped)
+		}
+	}
+}

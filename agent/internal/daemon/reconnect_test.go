@@ -252,27 +252,31 @@ func TestRunSignalingLoop_ResetsBackoffAfterStableConnection(t *testing.T) {
 	var sig *reconnectingSignalingMock
 	sig = &reconnectingSignalingMock{
 		connectFn: func(ctx context.Context, attempt int) error {
-			// Fail attempt 2 so attempt 3 happens after backoff grew.
+			// Fail attempt 2 so backoff accumulates before the unauthenticated connection.
 			if attempt == 2 {
 				return errors.New("dial failed")
 			}
 			return nil
 		},
 		listenFn: func(ctx context.Context, attempt int) error {
-			if attempt == 1 {
-				// Stay up past stableAfter WITHOUT welcome — should NOT reset backoff.
+			switch attempt {
+			case 1:
+				// Immediate drop — starts backoff at attempt 0 (~1s).
+				return io.EOF
+			case 2:
+				// Stay up past stableAfter WITHOUT welcome — must NOT reset backoff.
 				time.Sleep(15 * time.Millisecond)
 				return io.EOF
-			}
-			if attempt == 2 {
-				// Authenticate and stay up past stableAfter — SHOULD reset backoff before next drop.
+			case 3:
+				// Authenticate and stay up past stableAfter — MUST reset backoff before next drop.
 				sig.emit(signaling.Message{Type: "welcome"})
 				time.Sleep(15 * time.Millisecond)
 				return io.EOF
+			default:
+				close(done)
+				<-ctx.Done()
+				return ctx.Err()
 			}
-			close(done)
-			<-ctx.Done()
-			return ctx.Err()
 		},
 	}
 
@@ -296,14 +300,15 @@ func TestRunSignalingLoop_ResetsBackoffAfterStableConnection(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for third listen attempt")
+		t.Fatal("timed out waiting for fourth listen attempt")
 	}
 
 	delaysMu.Lock()
 	defer delaysMu.Unlock()
-	require.Len(t, delays, 3)
+	require.Len(t, delays, 4)
 	require.Greater(t, delays[1], delays[0], "second delay should back off after failed connect")
-	require.LessOrEqual(t, delays[2], 1200*time.Millisecond, "third delay should reset after stable connection")
+	require.GreaterOrEqual(t, delays[2], 3200*time.Millisecond, "unauthenticated connection must not reset backoff")
+	require.LessOrEqual(t, delays[3], 1200*time.Millisecond, "authenticated stable connection should reset backoff")
 }
 
 func TestRunSignalingLoop_StopsDuringBackoffOnCancel(t *testing.T) {

@@ -94,9 +94,13 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 	case <-ctx.Done():
 		log.Println("shutting down...")
 	case err := <-errChan:
-		log.Printf("daemon error: %v", err)
-		runErr = err
-		cancel()
+		if ctx.Err() != nil {
+			log.Println("shutting down...")
+		} else {
+			log.Printf("daemon error: %v", err)
+			runErr = err
+			cancel()
+		}
 	}
 
 	if err := d.Stop(); err != nil {

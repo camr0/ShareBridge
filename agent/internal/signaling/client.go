@@ -3,8 +3,10 @@ package signaling
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -75,11 +77,11 @@ type Client struct {
 	pingInterval time.Duration
 	pingTimeout  time.Duration
 
-	// pendingReg receives the share_registered (or error) response for the
-	// RegisterShare call currently in flight. nil when no registration pending.
-	// All WebSocket reads go through Listen, so RegisterShare must not call
-	// conn.Read directly while Listen is running.
+	// pendingReg receives the response for the share operation currently in flight.
+	// nil when no operation is pending. All WebSocket reads go through Listen, so
+	// RegisterShare/UnregisterShare must not call conn.Read directly.
 	pendingReg   chan regResponse
+	pendingType  string
 	pendingRegMu sync.Mutex
 }
 
@@ -123,16 +125,75 @@ func writeJSON(ctx context.Context, conn *websocket.Conn, msg any) error {
 	return conn.Write(ctx, websocket.MessageText, data)
 }
 
+func redactAPIKey(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "[redacted]"
+	}
+	q := u.Query()
+	if q.Has("api_key") {
+		q.Set("api_key", "REDACTED")
+		u.RawQuery = q.Encode()
+	}
+	return u.String()
+}
+
+func redactSecretText(msg, secret string) string {
+	if secret == "" {
+		return msg
+	}
+	msg = strings.ReplaceAll(msg, secret, "REDACTED")
+	msg = strings.ReplaceAll(msg, url.QueryEscape(secret), "REDACTED")
+	return msg
+}
+
+func sanitizeDialError(err error, apiKey string) error {
+	if err == nil {
+		return nil
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		inner := urlErr.Err
+		if apiKey != "" && inner != nil {
+			redacted := redactSecretText(inner.Error(), apiKey)
+			if redacted != inner.Error() {
+				inner = errors.New(redacted)
+			}
+		}
+		return fmt.Errorf("%s %s: %w", urlErr.Op, redactAPIKey(urlErr.URL), inner)
+	}
+	if apiKey != "" {
+		redacted := redactSecretText(err.Error(), apiKey)
+		if redacted != err.Error() {
+			return errors.New(redacted)
+		}
+	}
+	return err
+}
+
 func (c *Client) failPendingReg(err error) {
 	c.pendingRegMu.Lock()
 	ch := c.pendingReg
 	c.pendingReg = nil
+	c.pendingType = ""
 	c.pendingRegMu.Unlock()
 	if ch != nil {
 		select {
 		case ch <- regResponse{err: fmt.Errorf("connection closed: %w", err)}:
 		default:
 		}
+	}
+}
+
+// Close closes the active WebSocket connection, if any, so Listen exits and
+// callers can reconnect cleanly.
+func (c *Client) Close() {
+	c.mu.Lock()
+	conn := c.conn
+	c.conn = nil
+	c.mu.Unlock()
+	if conn != nil {
+		conn.CloseNow()
 	}
 }
 
@@ -145,7 +206,7 @@ func (c *Client) Connect(ctx context.Context) error {
 
 	conn, _, err := websocket.Dial(ctx, wsURL, nil)
 	if err != nil {
-		return fmt.Errorf("dial signaling server: %w", err)
+		return fmt.Errorf("dial signaling server: %w", sanitizeDialError(err, c.apiKey))
 	}
 
 	// Send hello before publishing conn so it is always the first frame sent.
@@ -177,23 +238,44 @@ func (c *Client) RegisterShare(ctx context.Context, shareURL, preferredCode stri
 	})
 }
 
-func (c *Client) RegisterShareWithOptions(ctx context.Context, opts RegisterShareOptions) (string, bool, error) {
+func (c *Client) sendAndWait(ctx context.Context, expectedType, sendLabel, busyMsg string, msg any) (Message, error) {
 	responseCh := make(chan regResponse, 1)
 	c.pendingRegMu.Lock()
 	if c.pendingReg != nil {
 		c.pendingRegMu.Unlock()
-		return "", false, fmt.Errorf("registration already in progress")
+		return Message{}, errors.New(busyMsg)
 	}
 	c.pendingReg = responseCh
+	c.pendingType = expectedType
 	c.pendingRegMu.Unlock()
 	defer func() {
 		c.pendingRegMu.Lock()
 		if c.pendingReg == responseCh {
 			c.pendingReg = nil
+			c.pendingType = ""
 		}
 		c.pendingRegMu.Unlock()
 	}()
 
+	if err := c.Send(ctx, msg); err != nil {
+		return Message{}, fmt.Errorf("send %s: %w", sendLabel, err)
+	}
+
+	select {
+	case resp := <-responseCh:
+		if resp.err != nil {
+			return Message{}, resp.err
+		}
+		if resp.msg.Type == "error" {
+			return Message{}, fmt.Errorf("server error: %s", resp.msg.Err)
+		}
+		return resp.msg, nil
+	case <-ctx.Done():
+		return Message{}, ctx.Err()
+	}
+}
+
+func (c *Client) RegisterShareWithOptions(ctx context.Context, opts RegisterShareOptions) (string, bool, error) {
 	msg := map[string]any{
 		"type":       "register_share",
 		"share_url":  opts.ShareURL,
@@ -214,26 +296,25 @@ func (c *Client) RegisterShareWithOptions(ctx context.Context, opts RegisterShar
 	if opts.RelayStaticPub != "" {
 		msg["relay_static_pub"] = opts.RelayStaticPub
 	}
-	if err := c.Send(ctx, msg); err != nil {
-		return "", false, fmt.Errorf("send register_share: %w", err)
+	resp, err := c.sendAndWait(ctx, "share_registered", "register_share", "registration already in progress", msg)
+	if err != nil {
+		return "", false, err
 	}
-
-	select {
-	case resp := <-responseCh:
-		if resp.err != nil {
-			return "", false, resp.err
-		}
-		if resp.msg.Type == "error" {
-			return "", false, fmt.Errorf("server error: %s", resp.msg.Err)
-		}
-		return resp.msg.Code, resp.msg.Reconnected, nil
-	case <-ctx.Done():
-		return "", false, ctx.Err()
-	}
+	return resp.Code, resp.Reconnected, nil
 }
 
 func (c *Client) UnregisterShare(ctx context.Context, code string) error {
-	return c.Send(ctx, map[string]string{"type": "unregister_share", "code": code})
+	resp, err := c.sendAndWait(ctx, "share_unregistered", "unregister_share", "signaling request already in progress", map[string]string{
+		"type": "unregister_share",
+		"code": code,
+	})
+	if err != nil {
+		return err
+	}
+	if resp.Code != "" && resp.Code != code {
+		return fmt.Errorf("signaling server answered unregister for share %s instead of %s", resp.Code, code)
+	}
+	return nil
 }
 
 // DownloadComplete notifies server of completed download.
@@ -341,12 +422,14 @@ func (c *Client) Listen(ctx context.Context) error {
 			c.mu.Unlock()
 		}
 
-		// Route registration responses to RegisterShare if one is in flight.
-		if msg.Type == "share_registered" || msg.Type == "error" {
+		// Route responses to the in-flight RegisterShare or UnregisterShare call.
+		if msg.Type == "share_registered" || msg.Type == "share_unregistered" || msg.Type == "error" {
 			c.pendingRegMu.Lock()
-			ch := c.pendingReg
-			if ch != nil {
+			var ch chan regResponse
+			if c.pendingReg != nil && (msg.Type == "error" || msg.Type == c.pendingType) {
+				ch = c.pendingReg
 				c.pendingReg = nil
+				c.pendingType = ""
 			}
 			c.pendingRegMu.Unlock()
 			if ch != nil {

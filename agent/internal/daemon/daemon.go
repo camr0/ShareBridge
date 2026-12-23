@@ -1138,6 +1138,14 @@ func (d *Daemon) reregisterSessions(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
+			// A timeout leaves the server reply ambiguous; reset the socket so the
+			// next reconnect starts cleanly instead of cascading mismatched replies.
+			if errors.Is(err, context.DeadlineExceeded) {
+				if closer, ok := d.signaling.(interface{ Close() }); ok {
+					closer.Close()
+				}
+				return
+			}
 			continue
 		}
 		session.mu.Lock()
@@ -1536,6 +1544,8 @@ func (d *Daemon) registerImmichShare(ctx context.Context, link immich.SharedLink
 }
 
 func (d *Daemon) unregisterShare(ctx context.Context, code string) error {
+	ctx, cancel := context.WithTimeout(ctx, registerTimeout)
+	defer cancel()
 	if unreg, ok := d.signaling.(shareUnregistrar); ok {
 		return unreg.UnregisterShare(ctx, code)
 	}

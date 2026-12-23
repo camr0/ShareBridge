@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -234,11 +235,64 @@ func TestUnregisterShare_SendsMessage(t *testing.T) {
 	defer server.Close()
 
 	client := New(strings.Replace(server.URL, "http://", "ws://", 1), "api", "agent")
-	if err := client.Connect(context.Background()); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := client.Connect(ctx); err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
-	if err := client.UnregisterShare(context.Background(), "IMMICHDEL1"); err != nil {
+	go client.Listen(ctx)
+	if err := client.UnregisterShare(ctx, "IMMICHDEL1"); err != nil {
 		t.Fatalf("UnregisterShare: %v", err)
+	}
+}
+
+func TestUnregisterShare_ReturnsServerError(t *testing.T) {
+	server := newRegisterShareTestServer(t, func(t *testing.T, raw []byte) []byte {
+		return []byte(`{"type":"error","message":"database error"}`)
+	})
+	defer server.Close()
+
+	client := New(strings.Replace(server.URL, "http://", "ws://", 1), "api", "agent")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := client.Connect(ctx); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	go client.Listen(ctx)
+	err := client.UnregisterShare(ctx, "IMMICHDEL1")
+	if err == nil || !strings.Contains(err.Error(), "database error") {
+		t.Fatalf("UnregisterShare error = %v, want server error containing database error", err)
+	}
+}
+
+func TestConnect_SanitizesAPIKeyInDialError(t *testing.T) {
+	const sentinel = "sk_super_secret_sentinel_123"
+	raw := &url.Error{
+		Op:  "Get",
+		URL: "wss://sharebridge.test/ws/agent?api_key=" + sentinel,
+		Err: context.DeadlineExceeded,
+	}
+	sanitized := sanitizeDialError(raw, sentinel)
+	if strings.Contains(sanitized.Error(), sentinel) {
+		t.Fatalf("sanitized error leaked API key: %v", sanitized)
+	}
+	if !errors.Is(sanitized, context.DeadlineExceeded) {
+		t.Fatalf("sanitized error lost wrapped cause: %v", sanitized)
+	}
+
+	// End-to-end dial failure against an immediately canceled context.
+	client := New("ws://127.0.0.1:1", sentinel, "agent-1")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := client.Connect(ctx)
+	if err == nil {
+		t.Fatal("expected Connect to fail with canceled context")
+	}
+	if strings.Contains(err.Error(), sentinel) {
+		t.Fatalf("Connect error leaked API key: %v", err)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Connect error lost context.Canceled cause: %v", err)
 	}
 }
 
@@ -517,6 +571,7 @@ func TestListen_ClosesOnPingFailure(t *testing.T) {
 func TestConnect_ReconnectsSafely(t *testing.T) {
 	var connCount atomic.Int32
 	dropFirst := make(chan struct{})
+	release := make(chan struct{})
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := connCount.Add(1)
@@ -554,9 +609,10 @@ func TestConnect_ReconnectsSafely(t *testing.T) {
 		if json.Unmarshal(regBytes, &reg) == nil && reg["type"] == "register_share" {
 			_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"share_registered","code":"RECONN01","reconnected":true}`))
 		}
-		<-ctx.Done()
+		<-release
 	}))
 	defer server.Close()
+	defer close(release)
 
 	client := New("ws"+strings.TrimPrefix(server.URL, "http"), "key", "agent-1")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
