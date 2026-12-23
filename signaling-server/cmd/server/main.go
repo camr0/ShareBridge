@@ -45,6 +45,7 @@ func main() {
 		app.OnRecordAuthWithOAuth2Request().BindFunc(handler.GuardOAuth2Linking)
 
 		router := se.Router
+		router.BindFunc(middleware.RedactAPIKeyQuery)
 		router.BindFunc(noIndexExceptHomepage)
 		router.BindFunc(allowOAuthPopup)
 		apiKeyAuth := middleware.APIKeyAuth(app)

@@ -10,13 +10,46 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// APIKeyAuth extracts and validates API key from query parameter.
+// RedactAPIKeyQuery redacts any legacy api_key query parameter after request
+// handling completes so PocketBase's activity logger never records raw keys.
+func RedactAPIKeyQuery(e *core.RequestEvent) error {
+	defer redactAPIKeyInRequest(e.Request)
+	return e.Next()
+}
+
+func redactAPIKeyInRequest(r *http.Request) {
+	if r == nil || r.URL == nil || r.URL.RawQuery == "" {
+		return
+	}
+	q := r.URL.Query()
+	if !q.Has("api_key") {
+		return
+	}
+	q.Set("api_key", "REDACTED")
+	r.URL.RawQuery = q.Encode()
+	r.RequestURI = r.URL.RequestURI()
+}
+
+func extractAPIKey(r *http.Request) string {
+	if auth := strings.TrimSpace(r.Header.Get("Authorization")); auth != "" {
+		scheme, token, ok := strings.Cut(auth, " ")
+		if ok && strings.EqualFold(scheme, "bearer") {
+			return strings.TrimSpace(token)
+		}
+		return ""
+	}
+	return r.URL.Query().Get("api_key")
+}
+
+// APIKeyAuth extracts and validates an API key from the Authorization Bearer
+// header, falling back to the legacy api_key query parameter for older agents.
 // The API key format is: <record_id>.<secret>
 // Returns 401 if the key is missing, invalid, inactive, or the bcrypt comparison fails.
 func APIKeyAuth(app core.App) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			apiKeyFull := r.URL.Query().Get("api_key")
+			apiKeyFull := extractAPIKey(r)
+			redactAPIKeyInRequest(r)
 			if apiKeyFull == "" {
 				http.Error(w, `{"error":"api_key required"}`, http.StatusUnauthorized)
 				return
