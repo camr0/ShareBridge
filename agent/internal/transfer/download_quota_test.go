@@ -27,6 +27,12 @@ func (q *testDownloadQuota) CanDownload() bool {
 	return q.maxDownloads <= 0 || q.completed+q.inFlight < q.maxDownloads
 }
 
+func (q *testDownloadQuota) QuotaExhausted() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.maxDownloads > 0 && q.completed >= q.maxDownloads
+}
+
 func (q *testDownloadQuota) ReserveDownload() bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -189,7 +195,7 @@ func TestDownloadQuota_ConcurrentStartsAdmitOnlyOne(t *testing.T) {
 		return c == 1 && inf == 0 && completedCount.Load() == 1
 	}, 2*time.Second, 5*time.Millisecond)
 
-	require.Equal(t, int32(contenders-1), expiredCount.Load())
+	require.Equal(t, int32(0), expiredCount.Load())
 	var headers int
 	for _, cs := range channels {
 		if cs.control.getTextByType("file_header") != "" {
@@ -255,7 +261,11 @@ func TestDownloadQuota_StandaloneManagerEnforcesConcurrentLimit(t *testing.T) {
 	req2, _ := json.Marshal(map[string]string{"type": "file_request", "path": "file.bin", "request_id": "r2"})
 
 	mgr.HandleMessage(req1)
-	<-started
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for first download to start")
+	}
 	mgr.HandleMessage(req2)
 
 	close(release)
@@ -336,12 +346,17 @@ func TestDownloadQuota_AlbumDownloadRejectsConcurrentAndReleasesOnFailure(t *tes
 	})
 
 	mgr1.HandleMessage(req)
-	<-started
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for album download to start")
+	}
 
-	// Second browser trying to download album while first is in flight is rejected.
+	// Second browser trying to download album while first is in flight is rejected
+	// as temporarily in use (not permanently expired).
 	mgr2.HandleMessage(req)
-	require.True(t, expired2.Load())
-	require.Contains(t, cs2.control.getLastTextMessage(), "share has reached its download limit")
+	require.False(t, expired2.Load())
+	require.Contains(t, cs2.control.getLastTextMessage(), "currently in use")
 
 	// First fails; quota slot is released.
 	close(release)
@@ -349,4 +364,83 @@ func TestDownloadQuota_AlbumDownloadRejectsConcurrentAndReleasesOnFailure(t *tes
 		c, inf := quota.snapshot()
 		return c == 0 && inf == 0 && !mgr1.bulkTransfer.Load()
 	}, 2*time.Second, 5*time.Millisecond)
+}
+
+type preflightBlockingBackend struct {
+	listStarted chan struct{}
+	listRelease chan struct{}
+	getCalled   atomic.Bool
+}
+
+func (b *preflightBlockingBackend) ListFiles(string) ([]cloudwebdav.FileInfo, error) {
+	select {
+	case b.listStarted <- struct{}{}:
+	default:
+	}
+	<-b.listRelease
+	return []cloudwebdav.FileInfo{
+		{Name: "file.bin", RequestPath: "file.bin", Size: 2, ContentType: "application/octet-stream"},
+	}, nil
+}
+
+func (b *preflightBlockingBackend) GetFile(_ string, w io.Writer) (int64, error) {
+	b.getCalled.Store(true)
+	n, err := w.Write([]byte("ok"))
+	return int64(n), err
+}
+
+func (b *preflightBlockingBackend) GetSHA1(string) string { return "sha" }
+
+func TestDownloadQuota_DisconnectDuringPreflightReleasesReservation(t *testing.T) {
+	quota := &testDownloadQuota{maxDownloads: 1}
+	listStarted := make(chan struct{}, 1)
+	listRelease := make(chan struct{})
+	preflightBackend := &preflightBlockingBackend{listStarted: listStarted, listRelease: listRelease}
+
+	cs1 := newMockChannelSet()
+	mgr1 := NewManagerWithQuota(cs1, preflightBackend, 1, quota)
+
+	req, _ := json.Marshal(map[string]string{"type": "file_request", "path": "file.bin", "request_id": "r1"})
+	done1 := make(chan struct{})
+	go func() {
+		defer close(done1)
+		mgr1.HandleMessage(req)
+	}()
+
+	select {
+	case <-listStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for ListFiles to start")
+	}
+
+	// Disconnect while metadata preflight is still stalled.
+	mgr1.handleClose()
+	c, inf := quota.snapshot()
+	require.Equal(t, 0, c)
+	require.Equal(t, 0, inf)
+
+	// A second browser can reserve and complete immediately while peer 1 is still stuck.
+	cs2 := newMockChannelSet()
+	okStarted := make(chan struct{}, 1)
+	okRelease := make(chan struct{})
+	close(okRelease)
+	okBackend := &blockingStorageBackend{started: okStarted, release: okRelease, data: "ok"}
+	mgr2 := NewManagerWithQuota(cs2, okBackend, 1, quota)
+	mgr2.HandleMessage(req)
+	require.Eventually(t, func() bool {
+		c, inf := quota.snapshot()
+		return c == 1 && inf == 0
+	}, 2*time.Second, 5*time.Millisecond)
+
+	// Unblocking peer 1 must not start GetFile or corrupt quota.
+	close(listRelease)
+	select {
+	case <-done1:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for peer 1 HandleMessage to exit")
+	}
+	require.False(t, preflightBackend.getCalled.Load())
+	c, inf = quota.snapshot()
+	require.Equal(t, 1, c)
+	require.Equal(t, 0, inf)
 }

@@ -196,9 +196,16 @@ func TestShareWideDownloadQuota_TwoSimultaneousBrowsers_CompleteRejectsSecond(t 
 		t.Fatalf("expected peer-1 download to start; messages=%v", cs1.control.textMessages)
 	}
 
-	// While peer-1 is in flight, peer-2 must be rejected.
+	// While peer-1 is in flight, peer-2 must be rejected as temporarily in use
+	// (not permanently expired).
 	cs2.control.deliver(req)
-	require.True(t, cs2.control.hasText("share has reached its download limit"))
+	require.True(t, cs2.control.hasText("currently in use"))
+	sig.mu.Lock()
+	for _, msg := range sig.sendMessages {
+		require.False(t, msg["type"] == "session_expired" && msg["peer_id"] == "peer-2",
+			"must not emit session_expired while download is only in flight")
+	}
+	sig.mu.Unlock()
 
 	close(release)
 	require.Eventually(t, func() bool {

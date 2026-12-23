@@ -238,6 +238,13 @@ func (s *Session) CanDownload() bool {
 	return s.MaxDownloads <= 0 || s.Downloads+s.inFlightDownloads < s.MaxDownloads
 }
 
+// QuotaExhausted reports whether completed downloads have permanently reached MaxDownloads.
+func (s *Session) QuotaExhausted() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.MaxDownloads > 0 && s.Downloads >= s.MaxDownloads
+}
+
 // ReserveDownload atomically reserves one download slot if quota allows.
 func (s *Session) ReserveDownload() bool {
 	s.mu.Lock()
@@ -859,12 +866,10 @@ func (d *Daemon) activateTransferSession(session *Session, peerID string, route 
 			_ = channels.Close()
 			return
 		}
-		tm = transfer.NewGalleryManager(channels, galleryBackend, session.MaxDownloads)
+		tm = transfer.NewGalleryManagerWithQuota(channels, galleryBackend, session.MaxDownloads, session)
 	} else {
-		tm = transfer.NewManager(channels, session.webdavClient, session.MaxDownloads)
+		tm = transfer.NewManagerWithQuota(channels, session.webdavClient, session.MaxDownloads, session)
 	}
-
-	tm.SetDownloadQuota(session)
 
 	tm.OnDownloadEnded = d.openShare(session, peerID, route)
 	tm.OnPayloadSent = func(n int) { d.meter.Add(route, n) }

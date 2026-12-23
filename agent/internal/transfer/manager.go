@@ -105,6 +105,7 @@ type Download struct {
 // and multiple browser connections.
 type DownloadQuota interface {
 	CanDownload() bool
+	QuotaExhausted() bool
 	ReserveDownload() bool
 	CompleteDownload() int
 	ReleaseDownload()
@@ -174,6 +175,7 @@ type Manager struct {
 	mediaOperation          atomic.Uint64
 	bulkOperation           atomic.Uint64
 	bulkMu                  sync.Mutex
+	bulkClosed              bool
 	bulkCtx                 context.Context
 	bulkCancel              context.CancelFunc
 	bulkReservation         *downloadReservation
@@ -213,19 +215,32 @@ type albumArchiveAck struct {
 
 // NewManager creates a transfer manager with an optional download limit.
 func NewManager(channels multilane.ChannelSet, client StorageBackend, maxDownloads int) *Manager {
-	return newManager(channels, client, nil, maxDownloads)
+	return newManager(channels, client, nil, maxDownloads, nil)
+}
+
+// NewManagerWithQuota creates a transfer manager with a shared quota installed
+// before endpoint message handlers are attached.
+func NewManagerWithQuota(channels multilane.ChannelSet, client StorageBackend, maxDownloads int, quota DownloadQuota) *Manager {
+	return newManager(channels, client, nil, maxDownloads, quota)
 }
 
 func NewGalleryManager(channels multilane.ChannelSet, backend GalleryBackend, maxDownloads int) *Manager {
-	return newManager(channels, nil, backend, maxDownloads)
+	return newManager(channels, nil, backend, maxDownloads, nil)
 }
 
-func newManager(channels multilane.ChannelSet, client StorageBackend, gallery GalleryBackend, maxDownloads int) *Manager {
+// NewGalleryManagerWithQuota creates a gallery transfer manager with a shared
+// quota installed before endpoint message handlers are attached.
+func NewGalleryManagerWithQuota(channels multilane.ChannelSet, backend GalleryBackend, maxDownloads int, quota DownloadQuota) *Manager {
+	return newManager(channels, nil, backend, maxDownloads, quota)
+}
+
+func newManager(channels multilane.ChannelSet, client StorageBackend, gallery GalleryBackend, maxDownloads int, quota DownloadQuota) *Manager {
 	m := &Manager{
 		channels:        channels,
 		client:          client,
 		gallery:         gallery,
 		maxDownloads:    maxDownloads,
+		quota:           quota,
 		albumAckTimeout: 60 * time.Second,
 		thumbnailGrace:  defaultThumbnailGrace,
 	}
@@ -246,11 +261,16 @@ func newManager(channels multilane.ChannelSet, client StorageBackend, gallery Ga
 }
 
 func (m *Manager) handleClose() {
+	var res *downloadReservation
 	m.bulkMu.Lock()
+	m.bulkClosed = true
 	if m.bulkCancel != nil {
 		m.bulkCancel()
 	}
+	res = m.bulkReservation
+	m.bulkReservation = nil
 	m.bulkMu.Unlock()
+	res.Release()
 
 	m.stripes.mu.Lock()
 	active := m.stripes.activeTransfer
@@ -432,8 +452,34 @@ func (m *Manager) reserveDownload() (*downloadReservation, bool) {
 	}, true
 }
 
+func (m *Manager) isQuotaExhausted() bool {
+	if m.quota != nil {
+		return m.quota.QuotaExhausted()
+	}
+	return m.maxDownloads > 0 && int(m.downloads.Load()) >= m.maxDownloads
+}
+
+func (m *Manager) sendQuotaDenied(requestID string) {
+	if m.isQuotaExhausted() {
+		m.sendError("bulk", requestID, "share has reached its download limit")
+		if m.OnSessionExpired != nil {
+			m.OnSessionExpired()
+		}
+		return
+	}
+	m.sendError("bulk", requestID, "share download limit is currently in use, try again in a moment")
+}
+
 func (m *Manager) downloadLimitReached(requestID string) bool {
 	if m.canStartDownload() {
+		return false
+	}
+	m.sendQuotaDenied(requestID)
+	return true
+}
+
+func (m *Manager) quotaExhaustedReached(requestID string) bool {
+	if !m.isQuotaExhausted() {
 		return false
 	}
 	m.sendError("bulk", requestID, "share has reached its download limit")
@@ -443,17 +489,20 @@ func (m *Manager) downloadLimitReached(requestID string) bool {
 	return true
 }
 
+func (m *Manager) isBulkActive(operation uint64) bool {
+	m.bulkMu.Lock()
+	defer m.bulkMu.Unlock()
+	return !m.bulkClosed && m.bulkOperation.Load() == operation
+}
+
 func (m *Manager) reserveBulkDownload(operation uint64, requestID string) bool {
 	res, ok := m.reserveDownload()
 	if !ok {
-		m.sendError("bulk", requestID, "share has reached its download limit")
-		if m.OnSessionExpired != nil {
-			m.OnSessionExpired()
-		}
+		m.sendQuotaDenied(requestID)
 		return false
 	}
 	m.bulkMu.Lock()
-	if m.bulkOperation.Load() != operation {
+	if m.bulkClosed || m.bulkOperation.Load() != operation {
 		m.bulkMu.Unlock()
 		res.Release()
 		return false
@@ -868,7 +917,7 @@ func (m *Manager) sendThumbnailWithBackpressure(ctx context.Context, generation 
 }
 
 func (m *Manager) handleListRequest(subpath, requestID string) {
-	if m.downloadLimitReached(requestID) {
+	if m.quotaExhaustedReached(requestID) {
 		return
 	}
 	if m.client == nil {
@@ -913,6 +962,10 @@ func (m *Manager) handleFileRequest(filePath, requestID string) {
 		return
 	}
 	files, err := m.client.ListFiles(dir)
+	if !m.isBulkActive(operationID) {
+		m.releaseBulk(operationID)
+		return
+	}
 	if err != nil {
 		m.failBulk(operationID, requestID, "share unavailable")
 		return
@@ -934,6 +987,10 @@ func (m *Manager) handleFileRequest(filePath, requestID string) {
 	if sha1 == "" {
 		// Nextcloud public shares don't expose oc:checksums in PROPFIND; fall back to the NC extension endpoint.
 		sha1 = m.client.GetSHA1(filePath)
+		if !m.isBulkActive(operationID) {
+			m.releaseBulk(operationID)
+			return
+		}
 	}
 	if err := m.sendFileHeader(fileInfo.Name, fileInfo.Size, fileInfo.ContentType, sha1, requestID, operationID); err != nil {
 		m.releaseBulk(operationID)
@@ -981,6 +1038,10 @@ func (m *Manager) handleAssetRequest(id, quality, requestID string) {
 	}
 
 	assetName, assetSize, assetMimeType, err := m.gallery.GetAssetInfo(context.Background(), id)
+	if !m.isBulkActive(operationID) {
+		m.releaseBulk(operationID)
+		return
+	}
 	if err != nil {
 		m.failBulk(operationID, requestID, "asset info unavailable: "+err.Error())
 		log.Printf("transfer: GetAssetInfo failed id=%s: %v", id, err)
