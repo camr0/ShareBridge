@@ -37,6 +37,10 @@ const (
 	challengeLifetime = 10 * time.Minute
 	// Shorter than the dashboard's 10 s write timeout, so the dialog gets an answer.
 	modeChangeTimeout = 8 * time.Second
+	// A signaling connection must stay authenticated this long before reconnect backoff resets.
+	signalingStableThreshold = 10 * time.Second
+	// Per-attempt timeout for signaling reconnect dials.
+	signalingDialTimeout = 15 * time.Second
 )
 
 // ErrShareNotFound means the share was removed, for example by the Immich poller.
@@ -270,6 +274,7 @@ type Daemon struct {
 	visitors           visitorCache
 	startTime          time.Time
 	signalingConnected bool
+	authenticatedAt    time.Time
 	hasTURN            bool
 
 	nonces   map[string]nonceEntry // connID -> nonce
@@ -279,6 +284,8 @@ type Daemon struct {
 	newRelayChannel func(cfg relayChannelConfig) (relayTransferChannel, error)
 	newPeer         func(iceServers []webrtc.ICEServer, relayOnly bool) (*peer.Peer, error)
 	newImmichPoller func() (immichPoller, error)
+	waitReconnect   func(ctx context.Context, delay time.Duration) error
+	stableAfter     time.Duration
 
 	// Callbacks for external handling (e.g., web server refresh)
 	OnSessionAdded   func(session *Session)
@@ -344,7 +351,7 @@ func (d *Daemon) Start(ctx context.Context) <-chan error {
 
 	// Start listener before loadSessionsFromStore — Listen is the sole WS reader
 	// and feeds RegisterShare's response channel.
-	runBg("signaling listener", d.signaling.Listen)
+	go d.runSignalingLoop(ctx)
 
 	d.loadSessionsFromStore(ctx)
 
@@ -656,6 +663,7 @@ func (d *Daemon) finalizeRemovedSession(session *Session) {
 	}
 	if err := d.unregisterShare(context.Background(), session.Code); err != nil {
 		log.Printf("warning: could not unregister share %s: %v", session.Code, err)
+		d.pendingRemoval[session.Code] = true
 	}
 	if d.OnSessionRemoved != nil {
 		d.OnSessionRemoved(session.Code)
@@ -672,6 +680,7 @@ func (d *Daemon) handleSignalingMessage(msg signaling.Message) {
 		log.Println("agent authenticated with signaling server")
 		d.mu.Lock()
 		d.signalingConnected = true
+		d.authenticatedAt = time.Now()
 		d.hasTURN = hasTURNServer(d.signaling.GetICEServers())
 		d.mu.Unlock()
 	case "knock":
@@ -1007,6 +1016,147 @@ func (d *Daemon) handleRelayPrepare(msg signaling.Message) {
 		return
 	}
 	log.Printf("relay_prepare: relay channel started successfully for session %s sid=%s", msg.Code, msg.SID)
+}
+
+func waitWithContext(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (d *Daemon) markSignalingDisconnected() time.Time {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	authAt := d.authenticatedAt
+	d.signalingConnected = false
+	d.authenticatedAt = time.Time{}
+	return authAt
+}
+
+func (d *Daemon) runSignalingLoop(ctx context.Context) {
+	backoff := signaling.NewBackoff()
+	waitFn := d.waitReconnect
+	if waitFn == nil {
+		waitFn = waitWithContext
+	}
+	stableAfter := d.stableAfter
+	if stableAfter <= 0 {
+		stableAfter = signalingStableThreshold
+	}
+
+	reconnected := false
+
+	for {
+		var (
+			connCtx    context.Context
+			cancelConn context.CancelFunc
+			reregDone  chan struct{}
+		)
+		if reconnected {
+			connCtx, cancelConn = context.WithCancel(ctx)
+			reregDone = make(chan struct{})
+			go func() {
+				defer close(reregDone)
+				d.reregisterSessions(connCtx)
+			}()
+		}
+
+		err := d.signaling.Listen(ctx)
+
+		if cancelConn != nil {
+			cancelConn()
+			<-reregDone
+		}
+		authAt := d.markSignalingDisconnected()
+		if ctx.Err() != nil {
+			return
+		}
+
+		log.Printf("signaling disconnected: %v", err)
+		if !authAt.IsZero() && time.Since(authAt) >= stableAfter {
+			backoff.Reset()
+		}
+
+		for {
+			delay := backoff.Next()
+			log.Printf("reconnecting to signaling server in %s", delay.Round(time.Millisecond))
+			if waitErr := waitFn(ctx, delay); waitErr != nil {
+				return
+			}
+			dialCtx, dialCancel := context.WithTimeout(ctx, signalingDialTimeout)
+			err := d.signaling.Connect(dialCtx)
+			dialCancel()
+			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				log.Printf("signaling reconnect failed: %v", err)
+				continue
+			}
+			reconnected = true
+			log.Printf("reconnected to signaling server at %s", d.GetConfig().SignalingURL)
+			break
+		}
+	}
+}
+
+func (d *Daemon) reregisterSessions(ctx context.Context) {
+	if err := d.lockShares(ctx); err != nil {
+		return
+	}
+	defer d.unlockShares()
+
+	d.retryRemovals(ctx)
+
+	relayStaticPub, err := d.relayStaticPubHex()
+	if err != nil {
+		log.Printf("warning: %v", err)
+	}
+
+	for _, session := range d.ListSessions() {
+		if ctx.Err() != nil {
+			return
+		}
+		session.mu.Lock()
+		skip := session.closing || session.expired()
+		session.mu.Unlock()
+		if skip {
+			continue
+		}
+		entry := session.Snapshot()
+		code, _, err := d.register(ctx, entry, relayStaticPub)
+		if err != nil {
+			log.Printf("warning: could not re-register session %s after reconnect: %v", session.Code, err)
+			session.mu.Lock()
+			session.modeUnsettled = true
+			session.mu.Unlock()
+			if ctx.Err() != nil {
+				return
+			}
+			// A timeout leaves the server reply ambiguous; reset the socket so the
+			// next reconnect starts cleanly instead of cascading mismatched replies.
+			if errors.Is(err, context.DeadlineExceeded) {
+				if closer, ok := d.signaling.(interface{ Close() }); ok {
+					closer.Close()
+				}
+				return
+			}
+			continue
+		}
+		session.mu.Lock()
+		session.modeUnsettled = false
+		session.mu.Unlock()
+		log.Printf("session re-registered after reconnect - code: %s", code)
+	}
+
+	if d.restorePending {
+		d.restoreSessions(ctx, false)
+	}
 }
 
 func (d *Daemon) loadSessionsFromStore(ctx context.Context) {
@@ -1394,6 +1544,8 @@ func (d *Daemon) registerImmichShare(ctx context.Context, link immich.SharedLink
 }
 
 func (d *Daemon) unregisterShare(ctx context.Context, code string) error {
+	ctx, cancel := context.WithTimeout(ctx, registerTimeout)
+	defer cancel()
 	if unreg, ok := d.signaling.(shareUnregistrar); ok {
 		return unreg.UnregisterShare(ctx, code)
 	}

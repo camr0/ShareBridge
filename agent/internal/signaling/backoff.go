@@ -31,19 +31,20 @@ func (b *Backoff) Next() time.Duration {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	// Calculate exponential backoff: initial * factor^attempt
-	duration := time.Duration(float64(initialBackoff) * math.Pow(backoffFactor, float64(b.attempt)))
-
-	// Cap at max backoff
-	if duration > maxBackoff {
-		duration = maxBackoff
+// Calculate exponential backoff in float64 and cap before converting to
+	// time.Duration so high attempt counts cannot overflow int64.
+	maxFloat := float64(maxBackoff)
+	scaled := float64(initialBackoff) * math.Pow(backoffFactor, float64(b.attempt))
+	if math.IsInf(scaled, 1) || math.IsNaN(scaled) || scaled >= maxFloat {
+		scaled = maxFloat
+	} else {
+		b.attempt++
 	}
 
 	// Apply jitter: duration * (1 ± jitter)
 	jitterFactor := 1.0 + jitter*(2.0*rand.Float64()-1.0)
-	duration = time.Duration(float64(duration) * jitterFactor)
+	duration := time.Duration(scaled * jitterFactor)
 
-	b.attempt++
 	return duration
 }
 
