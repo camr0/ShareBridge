@@ -11,6 +11,7 @@ import (
 	"github.com/pocketbase/pocketbase"
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/hook"
 	"sharebridge/server/internal/config"
 	"sharebridge/server/internal/handler"
 	"sharebridge/server/internal/hub"
@@ -45,7 +46,11 @@ func main() {
 		app.OnRecordAuthWithOAuth2Request().BindFunc(handler.GuardOAuth2Linking)
 
 		router := se.Router
-		router.BindFunc(middleware.RedactAPIKeyQuery)
+		router.Bind(&hook.Handler[*core.RequestEvent]{
+			Id:       "redactAPIKeyQuery",
+			Priority: apis.DefaultActivityLoggerMiddlewarePriority + 1,
+			Func:     middleware.RedactAPIKeyQuery,
+		})
 		router.BindFunc(noIndexExceptHomepage)
 		router.BindFunc(allowOAuthPopup)
 		apiKeyAuth := middleware.APIKeyAuth(app)

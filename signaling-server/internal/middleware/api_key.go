@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/pocketbase/pocketbase/core"
@@ -21,7 +22,13 @@ func redactAPIKeyInRequest(r *http.Request) {
 	if r == nil || r.URL == nil || r.URL.RawQuery == "" {
 		return
 	}
-	q := r.URL.Query()
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		// Fail closed: malformed queries can hide an api_key parameter.
+		r.URL.RawQuery = ""
+		r.RequestURI = r.URL.RequestURI()
+		return
+	}
 	if !q.Has("api_key") {
 		return
 	}
@@ -31,8 +38,11 @@ func redactAPIKeyInRequest(r *http.Request) {
 }
 
 func extractAPIKey(r *http.Request) string {
-	if auth := strings.TrimSpace(r.Header.Get("Authorization")); auth != "" {
-		scheme, token, ok := strings.Cut(auth, " ")
+	if values := r.Header.Values("Authorization"); len(values) > 0 {
+		if len(values) != 1 {
+			return ""
+		}
+		scheme, token, ok := strings.Cut(strings.TrimSpace(values[0]), " ")
 		if ok && strings.EqualFold(scheme, "bearer") {
 			return strings.TrimSpace(token)
 		}

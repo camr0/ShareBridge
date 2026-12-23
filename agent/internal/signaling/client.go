@@ -201,12 +201,16 @@ func (c *Client) Close() {
 // Connect dials the signaling server with API key auth and sends hello.
 func (c *Client) Connect(ctx context.Context) error {
 	wsURL := c.serverURL + "/ws/agent"
-	var opts *websocket.DialOptions
-	if c.apiKey != "" {
-		opts = &websocket.DialOptions{
-			HTTPHeader: http.Header{
-				"Authorization": {"Bearer " + c.apiKey},
+	opts := &websocket.DialOptions{
+		HTTPClient: &http.Client{
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
 			},
+		},
+	}
+	if c.apiKey != "" {
+		opts.HTTPHeader = http.Header{
+			"Authorization": {"Bearer " + c.apiKey},
 		}
 	}
 

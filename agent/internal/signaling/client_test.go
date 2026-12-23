@@ -306,7 +306,8 @@ func TestConnect_SendsBearerHeaderNotQueryParam(t *testing.T) {
 		gotQuery <- r.URL.RawQuery
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
-			t.Fatalf("Accept: %v", err)
+			t.Errorf("Accept: %v", err)
+			return
 		}
 		defer conn.CloseNow()
 		_, _, _ = conn.Read(r.Context())
@@ -326,6 +327,33 @@ func TestConnect_SendsBearerHeaderNotQueryParam(t *testing.T) {
 	}
 	if query := <-gotQuery; strings.Contains(query, "api_key") || strings.Contains(query, sentinel) {
 		t.Fatalf("query string leaked api_key: %q", query)
+	}
+}
+
+func TestConnect_RejectsRedirect(t *testing.T) {
+	const sentinel = "sk_redirect_sentinel_777"
+	var targetHit atomic.Bool
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHit.Store(true)
+		http.Error(w, "unexpected redirect", http.StatusTeapot)
+	}))
+	defer target.Close()
+
+	redirecter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/ws/agent", http.StatusTemporaryRedirect)
+	}))
+	defer redirecter.Close()
+
+	client := New("ws"+strings.TrimPrefix(redirecter.URL, "http"), sentinel, "agent-1")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := client.Connect(ctx)
+	if err == nil {
+		t.Fatal("expected Connect to fail on redirect")
+	}
+	if targetHit.Load() {
+		t.Fatal("Connect followed redirect and could leak Authorization header")
 	}
 }
 
