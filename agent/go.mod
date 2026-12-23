@@ -8,7 +8,6 @@ require (
 	github.com/flynn/noise v1.1.0
 	github.com/pion/transport/v5 v5.1.7
 	github.com/pion/webrtc/v4 v4.2.30
-	github.com/quic-go/quic-go v0.66.0
 )
 
 require (

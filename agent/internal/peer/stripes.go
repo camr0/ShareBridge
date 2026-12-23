@@ -1,10 +1,8 @@
 package peer
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"sync"
@@ -12,23 +10,8 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4"
-	"sharebridge/agent/internal/directwt"
 	"sharebridge/agent/internal/multilane"
 )
-
-var defaultWebTransportServer atomic.Pointer[directwt.Server]
-
-// SetDefaultWebTransportServer configures the process-wide direct WebTransport
-// server used automatically by Peer instances created via peer.New when
-// !relayOnly and SB_DIRECT_WT != "0".
-func SetDefaultWebTransportServer(srv *directwt.Server) {
-	defaultWebTransportServer.Store(srv)
-}
-
-// ClearDefaultWebTransportServer clears the default server if it still matches srv.
-func ClearDefaultWebTransportServer(srv *directwt.Server) {
-	defaultWebTransportServer.CompareAndSwap(srv, nil)
-}
 
 // NewOptions allows tests and benchmarks to customize Peer creation (such as
 // including loopback candidates or rewriting SDP for a loopback network shim)
@@ -43,9 +26,6 @@ type NewOptions struct {
 	// OnAuxAnswer optionally rewrites an auxiliary stripe's SDP answer before
 	// SetRemoteDescription (used by hermetic shaped-loopback E2E tests).
 	OnAuxAnswer func(stripeID int, sdp string) (string, error)
-	// WebTransportServer optionally overrides the process-wide default
-	// direct WebTransport server for this peer.
-	WebTransportServer *directwt.Server
 }
 
 type auxStripe struct {
@@ -412,105 +392,5 @@ func (p *Peer) CloseAuxStripes() {
 	p.mu.Unlock()
 	for _, st := range stripes {
 		st.close()
-	}
-}
-
-// RegisterWebTransport registers a single-use token on the direct WebTransport
-// server for this peer and returns the offer advertised in direct_caps_ack.
-func (p *Peer) RegisterWebTransport(onReady func()) *multilane.DirectWebTransportOffer {
-	if p.wtServer == nil || p.relayOnly {
-		return nil
-	}
-	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
-		return nil
-	}
-	prevUnreg := p.wtUnregister
-	p.wtUnregister = nil
-	p.mu.Unlock()
-	if prevUnreg != nil {
-		prevUnreg()
-	}
-
-	info, unreg := p.wtServer.Register(func(sess *directwt.Session) {
-		p.mu.Lock()
-		if p.closed {
-			p.mu.Unlock()
-			_ = sess.Close()
-			return
-		}
-		old := p.wtSession
-		p.wtSession = sess
-		p.wtUnregister = nil
-		p.mu.Unlock()
-		if old != nil && old != sess {
-			_ = old.Close()
-		}
-		if onReady != nil {
-			onReady()
-		}
-	})
-
-	if len(info.URLs) == 0 || info.Token == "" {
-		unreg()
-		return nil
-	}
-
-	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
-		unreg()
-		return nil
-	}
-	if p.wtSession == nil {
-		p.wtUnregister = unreg
-	}
-	p.mu.Unlock()
-
-	return &multilane.DirectWebTransportOffer{
-		URLs:       append([]string(nil), info.URLs...),
-		CertSHA256: info.CertSHA256,
-		Token:      info.Token,
-	}
-}
-
-// HasWebTransport reports whether an authenticated direct WebTransport session
-// is currently open for this peer.
-func (p *Peer) HasWebTransport() bool {
-	p.mu.Lock()
-	sess := p.wtSession
-	closed := p.closed
-	p.mu.Unlock()
-	return !closed && sess != nil && sess.IsOpen()
-}
-
-// OpenWebTransportBulkStream opens a server-initiated WebTransport bulk stream
-// with ShareBridge's 10-byte bulk stream header for operationID.
-func (p *Peer) OpenWebTransportBulkStream(ctx context.Context, operationID uint64) (io.WriteCloser, error) {
-	p.mu.Lock()
-	sess := p.wtSession
-	closed := p.closed
-	p.mu.Unlock()
-	if closed || sess == nil || !sess.IsOpen() {
-		return nil, fmt.Errorf("webtransport session not available")
-	}
-	return sess.OpenBulkStream(ctx, operationID)
-}
-
-// CloseWebTransport cancels any pending token registration and closes any
-// active direct WebTransport session for this peer.
-func (p *Peer) CloseWebTransport() {
-	p.mu.Lock()
-	unreg := p.wtUnregister
-	p.wtUnregister = nil
-	sess := p.wtSession
-	p.wtSession = nil
-	p.mu.Unlock()
-	if unreg != nil {
-		unreg()
-	}
-	if sess != nil {
-		_ = sess.Close()
 	}
 }

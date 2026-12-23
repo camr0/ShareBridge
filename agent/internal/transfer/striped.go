@@ -1,7 +1,6 @@
 package transfer
 
 import (
-	"bufio"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -26,10 +25,8 @@ const (
 	stripeReorderWindow       = 32 * 1024 * 1024 // 32 MiB bounded reorder window
 	minStripeHighWater        = 64 * 1024        // 64 KiB floor so slow/shallow links never over-buffer
 	initialStripeHighWater    = 512 * 1024       // 512 KiB initial send-queue cap before rate is measured
-	singleStripeHighWater     = 2 * 1024 * 1024  // 2 MiB max for N=1
-	multiStripeHighWater      = 768 * 1024       // 768 KiB max per stripe for N>=2 (~3 MiB across 4 fast stripes)
-	bulkTransportWebTransport = int64(-2)        // sentinel totalChunks signaling direct WebTransport
-	wtWriteBufferSize         = 256 * 1024       // 256 KiB copy/write buffer for WT bulk streams
+	singleStripeHighWater  = 2 * 1024 * 1024 // 2 MiB max for N=1
+	multiStripeHighWater   = 768 * 1024      // 768 KiB max per stripe for N>=2 (~3 MiB across 4 fast stripes)
 )
 
 func encodeIndexedChunkFrame(operationID uint64, generation uint32, chunkIndex uint64, payload []byte) []byte {
@@ -101,126 +98,18 @@ func (m *Manager) isStripedEnabled() bool {
 }
 
 func (m *Manager) handleDirectCaps(stripedBulk bool, maxStripes int, ts float64) {
-	canStripe := m.stripeHost != nil && stripedBulk
-	if !canStripe && m.wtHost == nil {
+	if m.stripeHost == nil || !stripedBulk {
 		return
 	}
-	if canStripe {
-		if maxStripes <= 0 || maxStripes > defaultMaxDirectStripes {
-			maxStripes = defaultMaxDirectStripes
-		}
-		m.stripes.mu.Lock()
-		m.stripes.enabled = true
-		m.stripes.maxStripes = maxStripes
-		m.stripes.mu.Unlock()
+	if maxStripes <= 0 || maxStripes > defaultMaxDirectStripes {
+		maxStripes = defaultMaxDirectStripes
 	}
+	m.stripes.mu.Lock()
+	m.stripes.enabled = true
+	m.stripes.maxStripes = maxStripes
+	m.stripes.mu.Unlock()
 
-	var wtOffer *multilane.DirectWebTransportOffer
-	if m.wtHost != nil {
-		wtOffer = m.wtHost.RegisterWebTransport(func() {
-			_ = m.sendControl(ctrl{"type": "wt_ready"})
-		})
-	}
-	if !canStripe && wtOffer == nil {
-		return
-	}
-
-	ack := ctrl{"type": "direct_caps_ack", "bulk_cancel": true, "striped_bulk": canStripe, "ts": ts}
-	if wtOffer != nil {
-		ack["webtransport"] = wtOffer
-	}
-	_ = m.sendControl(ack)
-}
-
-// wtSentWriter reports bytes as the stream accepts them, below the buffering
-// that would otherwise count data that never left.
-type wtSentWriter struct {
-	io.Writer
-	onSent func(int)
-}
-
-func (w wtSentWriter) Write(p []byte) (int, error) {
-	n, err := w.Writer.Write(p)
-	w.onSent(n)
-	return n, err
-}
-
-type wtCountingWriter struct {
-	raw      io.Writer
-	bw       *bufio.Writer
-	total    int64
-	writeErr error
-}
-
-func (w *wtCountingWriter) Write(p []byte) (int, error) {
-	n, err := w.bw.Write(p)
-	w.total += int64(n)
-	if err != nil {
-		w.writeErr = err
-	}
-	return n, err
-}
-
-func (w *wtCountingWriter) ReadFrom(r io.Reader) (int64, error) {
-	if err := w.bw.Flush(); err != nil {
-		w.writeErr = err
-		return 0, err
-	}
-	buf := make([]byte, wtWriteBufferSize)
-	var copied int64
-	for {
-		nr, er := r.Read(buf)
-		if nr > 0 {
-			nw, ew := w.raw.Write(buf[:nr])
-			w.total += int64(nw)
-			copied += int64(nw)
-			if ew != nil {
-				w.writeErr = ew
-				return copied, ew
-			}
-			if nr != nw {
-				w.writeErr = io.ErrShortWrite
-				return copied, io.ErrShortWrite
-			}
-		}
-		if er == io.EOF {
-			return copied, nil
-		}
-		if er != nil {
-			return copied, er
-		}
-	}
-}
-
-func (m *Manager) pumpBulkWebTransport(ctx context.Context, _ uint64, stream io.WriteCloser, produce func(io.Writer) error) (int64, int64, bool, error) {
-	if w, ok := stream.(interface{ SetWriteDeadline(time.Time) error }); ok {
-		stop := context.AfterFunc(ctx, func() { _ = w.SetWriteDeadline(time.Now()) })
-		defer stop()
-	}
-	sent := wtSentWriter{Writer: stream, onSent: m.bulkPayloadSent}
-	bw := bufio.NewWriterSize(sent, wtWriteBufferSize)
-	cw := &wtCountingWriter{raw: sent, bw: bw}
-
-	failTransport := func(err error) (int64, int64, bool, error) {
-		_ = stream.Close()
-		m.wtHost.CloseWebTransport()
-		return cw.total, bulkTransportWebTransport, true, err
-	}
-	if err := produce(cw); err != nil {
-		if cw.writeErr != nil {
-			return failTransport(cw.writeErr)
-		}
-		_ = stream.Close()
-		return cw.total, bulkTransportWebTransport, false, err
-	}
-	if err := bw.Flush(); err != nil {
-		return failTransport(err)
-	}
-	if err := stream.Close(); err != nil {
-		m.wtHost.CloseWebTransport()
-		return cw.total, bulkTransportWebTransport, true, err
-	}
-	return cw.total, bulkTransportWebTransport, false, nil
+	_ = m.sendControl(ctrl{"type": "direct_caps_ack", "bulk_cancel": true, "striped_bulk": true, "ts": ts})
 }
 
 func (m *Manager) handleDirectRTT(rttMs float64) {

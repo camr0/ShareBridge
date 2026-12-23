@@ -23,7 +23,6 @@ import (
 
 	"github.com/chromedp/chromedp"
 	"github.com/coder/websocket"
-	"sharebridge/agent/internal/directwt"
 	"sharebridge/agent/internal/multilane"
 	"sharebridge/agent/internal/peer"
 	"sharebridge/agent/internal/relaychannel"
@@ -481,11 +480,7 @@ func TestE2ERelayLoopback(t *testing.T) {
 }
 
 func TestE2EDirectLoopback(t *testing.T) {
-	runDirectParityTest(t, false, false, shimConfig{})
-}
-
-func TestE2EDirectWebTransportLoopback(t *testing.T) {
-	runDirectParityTest(t, false, true, shimConfig{})
+	runDirectParityTest(t, false, shimConfig{})
 }
 
 func TestE2EDirectShaped(t *testing.T) {
@@ -497,10 +492,10 @@ func TestE2EDirectShaped(t *testing.T) {
 		Loss:      envFloat("E2E_LOSS", 0),
 		GEBurst:   envFloat("E2E_GE_BURST", 4),
 	}
-	runDirectParityTest(t, true, false, cfg)
+	runDirectParityTest(t, true, cfg)
 }
 
-func runDirectParityTest(t *testing.T, shaped bool, enableWT bool, shimCfg shimConfig) {
+func runDirectParityTest(t *testing.T, shaped bool, shimCfg shimConfig) {
 	t.Helper()
 	sizeMB, sizeBytes := e2eSizeBytes()
 	webDir := findWebDir(t)
@@ -539,17 +534,6 @@ func runDirectParityTest(t *testing.T, shaped bool, enableWT bool, shimCfg shimC
 
 	peerOpts := peer.NewOptions{
 		IncludeLoopback: true,
-	}
-	if enableWT {
-		wtSrv, err := directwt.NewServer(directwt.ServerOptions{
-			ListenAddr:      "127.0.0.1:0",
-			IncludeLoopback: true,
-		})
-		if err != nil {
-			t.Fatalf("directwt.NewServer: %v", err)
-		}
-		defer func() { _ = wtSrv.Close() }()
-		peerOpts.WebTransportServer = wtSrv
 	}
 	if shaped {
 		var err error
@@ -637,7 +621,6 @@ func runDirectParityTest(t *testing.T, shaped bool, enableWT bool, shimCfg shimC
 			"size_bytes":    storage.size,
 			"shaped":        shaped,
 			"striped":       striped,
-			"enable_wt":     enableWT,
 			"max_stripes":   int(envFloat("E2E_MAX_STRIPES", 5)),
 			"rtt_ms":        shimCfg.RTTMs,
 		})
