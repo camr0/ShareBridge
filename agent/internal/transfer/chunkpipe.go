@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/binary"
 	"io"
-	"log"
 	"sync"
 
 	"sharebridge/agent/internal/multilane"
@@ -96,20 +95,11 @@ func (p *chunkPipe) Next() ([]byte, error) {
 }
 
 // pumpBulk streams produce's output over the fastest available bulk transport:
-//  1. Tier-1 direct WebTransport (HTTP/3 QUIC) -> returns totalChunks = -2.
-//  2. Tier-2 striped multi-PC WebRTC -> returns totalChunks >= 0.
-//  3. Tier-3 legacy 0x10 / relay -> returns totalChunks = -1.
+//  1. Striped multi-PC WebRTC -> returns totalChunks >= 0.
+//  2. Legacy 0x10 / relay -> returns totalChunks = -1.
 //
 // sendFailed reports that err came from the transport rather than from produce.
 func (m *Manager) pumpBulk(ctx context.Context, operationID uint64, produce func(io.Writer) error) (total int64, totalChunks int64, sendFailed bool, err error) {
-	if m.wtHost != nil && m.wtHost.HasWebTransport() {
-		stream, openErr := m.wtHost.OpenWebTransportBulkStream(ctx, operationID)
-		if openErr == nil {
-			return m.pumpBulkWebTransport(ctx, operationID, stream, produce)
-		}
-		log.Printf("transfer: webtransport bulk stream open failed (falling back): %v", openErr)
-		m.wtHost.CloseWebTransport()
-	}
 	if m.isStripedEnabled() {
 		return m.pumpBulkStriped(ctx, operationID, produce)
 	}

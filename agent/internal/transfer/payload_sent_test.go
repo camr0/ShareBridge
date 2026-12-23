@@ -2,10 +2,8 @@ package transfer
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
 	"errors"
-	"io"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -110,54 +108,4 @@ func TestPayloadSentCountsStripedChunksOnce(t *testing.T) {
 	}
 	require.Greater(t, accepted, chunks, "expected a hedged resend")
 	require.EqualValues(t, len(payload), sent.Load())
-}
-
-// cappedStream accepts limit bytes, then fails.
-type cappedStream struct{ limit int }
-
-func (s *cappedStream) Write(p []byte) (int, error) {
-	n := min(len(p), s.limit)
-	s.limit -= n
-	if n < len(p) {
-		return n, errors.New("stream reset")
-	}
-	return n, nil
-}
-
-func (s *cappedStream) Close() error { return nil }
-
-func TestPayloadSentCountsWebTransportBytesTheStreamAccepted(t *testing.T) {
-	payload := bytes.Repeat([]byte("x"), 2*wtWriteBufferSize+123)
-	producers := map[string]func(io.Writer) error{
-		"buffered writes": func(w io.Writer) error {
-			for rest := payload; len(rest) > 0; {
-				n := min(len(rest), 1000)
-				if _, err := w.Write(rest[:n]); err != nil {
-					return err
-				}
-				rest = rest[n:]
-			}
-			return nil
-		},
-		"copy": func(w io.Writer) error {
-			_, err := io.Copy(w, struct{ io.Reader }{bytes.NewReader(payload)})
-			return err
-		},
-	}
-	for name, produce := range producers {
-		for _, limit := range []int{len(payload), wtWriteBufferSize + 7} {
-			t.Run(name, func(t *testing.T) {
-				manager := NewManager(&mockWTChannelSet{mockStripeChannelSet: &mockStripeChannelSet{
-					control: &stripeTestEndpoint{}, media: &stripeTestEndpoint{}, bulk: &stripeTestEndpoint{},
-					primary: &mockBulkStripe{},
-				}}, &mockMemStorage{}, 0)
-				sent := 0
-				manager.OnPayloadSent = func(n int) { sent += n }
-
-				_, _, failed, _ := manager.pumpBulkWebTransport(context.Background(), 1, &cappedStream{limit: limit}, produce)
-				require.Equal(t, limit < len(payload), failed)
-				require.Equal(t, limit, sent)
-			})
-		}
-	}
 }

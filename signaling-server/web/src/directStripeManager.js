@@ -1,5 +1,3 @@
-import { createDirectWebTransportClient } from './directWebTransport.js'
-
 function defaultNow() {
   return typeof performance !== 'undefined' && typeof performance.now === 'function'
     ? performance.now()
@@ -12,11 +10,7 @@ export function createDirectStripeManager({
   iceServers = [],
   maxStripes = 5,
   onBulkMessage,
-  onWTStreamChunk,
-  onWTStreamEnd,
-  onWTStreamError,
   createPeerConnection = (cfg) => new RTCPeerConnection(cfg),
-  createWebTransportClient = createDirectWebTransportClient,
   now = defaultNow,
   waitForIceGathering = false,
 } = {}) {
@@ -26,10 +20,6 @@ export function createDirectStripeManager({
   let capsPending = false
   let supportsCancel = false
   let ackCursor = 0
-  let wtClient = null
-  let wtGeneration = 0
-  let wtConnected = false
-  let wtServerReady = false
 
   function sendControl(payload) {
     if (closed || !controlChannel) return false
@@ -235,47 +225,6 @@ export function createDirectStripeManager({
         const sentTs = typeof msg.ts === 'number' && Number.isFinite(msg.ts) ? msg.ts : now()
         const rttMs = Math.max(1, Math.round(now() - sentTs))
         sendControl({ type: 'direct_rtt', rtt_ms: rttMs })
-        if (msg.webtransport && !wtClient && typeof createWebTransportClient === 'function') {
-          wtGeneration += 1
-          const gen = wtGeneration
-          wtConnected = false
-          try {
-            wtClient = createWebTransportClient({
-              offer: msg.webtransport,
-              onStreamChunk: (operationId, chunk) => {
-                if (closed || gen !== wtGeneration) return undefined
-                return onWTStreamChunk?.(operationId, chunk)
-              },
-              onStreamEnd: (operationId) => {
-                if (closed || gen !== wtGeneration) return
-                onWTStreamEnd?.(operationId)
-              },
-              onStreamError: (operationId, err) => {
-                if (closed || gen !== wtGeneration) return
-                onWTStreamError?.(operationId, err)
-              },
-              onReady: () => {
-                if (closed || gen !== wtGeneration) return
-                wtConnected = true
-              },
-              onClose: () => {
-                if (gen !== wtGeneration) return
-                wtConnected = false
-              },
-            })
-            if (wtClient?.isReady?.()) {
-              wtConnected = true
-            }
-          } catch {
-            // WebTransport startup failure never blocks direct WebRTC fallback.
-            wtClient = null
-            wtConnected = false
-          }
-        }
-        return true
-      }
-      case 'wt_ready': {
-        if (!closed) wtServerReady = true
         return true
       }
       case 'stripe_offer': {
@@ -332,25 +281,9 @@ export function createDirectStripeManager({
     return getOpenChannels().length
   }
 
-  function isWebTransportReady() {
-    return !closed && wtConnected && wtServerReady
-  }
-
   function close() {
     if (closed) return
     closed = true
-    wtGeneration += 1
-    wtConnected = false
-    wtServerReady = false
-    if (wtClient) {
-      const client = wtClient
-      wtClient = null
-      try {
-        client.close?.()
-      } catch {
-        // Best-effort cleanup of WebTransport client.
-      }
-    }
     for (const stripeId of [...stripes.keys()]) {
       cleanupStripe(stripeId)
     }
@@ -367,6 +300,5 @@ export function createDirectStripeManager({
     },
     close,
     getOpenStripeCount,
-    isWebTransportReady,
   }
 }

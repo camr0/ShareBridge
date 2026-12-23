@@ -115,7 +115,6 @@ type Manager struct {
 	media        multilane.Endpoint
 	bulk         multilane.Endpoint
 	stripeHost   multilane.DirectStripeHost
-	wtHost       multilane.DirectWebTransportHost
 	stripes      stripePoolState
 	client       StorageBackend
 	gallery      GalleryBackend
@@ -191,9 +190,6 @@ func newManager(channels multilane.ChannelSet, client StorageBackend, gallery Ga
 		m.bulk = channels.Endpoint(multilane.LaneBulk)
 		// Installing the handler can synchronously deliver queued direct_caps.
 		m.initStripeHost()
-		if host, ok := channels.(multilane.DirectWebTransportHost); ok {
-			m.wtHost = host
-		}
 		if lifecycle, ok := channels.(multilane.CloseListenerChannelSet); ok {
 			lifecycle.AddOnClose(m.handleClose)
 		}
@@ -220,9 +216,6 @@ func (m *Manager) handleClose() {
 	if m.stripeHost != nil {
 		m.stripeHost.DeactivatePacer()
 		m.stripeHost.CloseAuxStripes()
-	}
-	if m.wtHost != nil {
-		m.wtHost.CloseWebTransport()
 	}
 
 	m.galleryMu.Lock()
@@ -1301,8 +1294,6 @@ func (m *Manager) sendChunkEnd(requestID string, operationID uint64, bytesSent, 
 	}
 	if totalChunks >= 0 {
 		msg["total_chunks"] = totalChunks
-	} else if totalChunks == bulkTransportWebTransport {
-		msg["transport"] = "webtransport"
 	}
 	return m.sendControl(msg)
 }

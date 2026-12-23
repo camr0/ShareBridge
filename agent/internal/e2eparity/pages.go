@@ -51,9 +51,6 @@ export function createTransferRunner({
   let activeOperationId = null
   let reorderBuffer = null
   let earlyFrames = []
-  let earlyWTChunks = []
-  let wtStreamEndedOps = new Set()
-  let wtStreamWaiters = new Map()
   let bulkChain = null
   let controlChain = Promise.resolve()
   let pendingEnd = null
@@ -131,25 +128,6 @@ export function createTransferRunner({
 
   function maybeComplete() {
     if (settled || completing || !pipeline || !pendingEnd) return
-    if (pendingEnd.transport === 'webtransport') {
-      if (pendingEnd.awaitingWT) return
-      pendingEnd.awaitingWT = true
-      const expected = pendingEnd.expectedSize
-      const opId = pendingEnd.operationId
-      const waitWT = wtStreamEndedOps.has(opId)
-        ? Promise.resolve()
-        : new Promise((resolve, reject) => {
-            wtStreamWaiters.set(opId, { resolve, reject })
-          })
-      waitWT
-        .then(() => {
-          if (bulkChain) return bulkChain
-          return undefined
-        })
-        .then(() => finishPipeline(expected))
-        .catch(failRun)
-      return
-    }
     if (reorderBuffer && typeof pendingEnd.totalChunks === 'number') {
       if (pendingEnd.awaitingReorder) return
       pendingEnd.awaitingReorder = true
@@ -246,35 +224,6 @@ export function createTransferRunner({
     throw new Error('unexpected bulk frame type: ' + frame.type)
   }
 
-  function handleWTStreamChunk(opId, bytes) {
-    if (settled) return
-    if (!pipeline) {
-      earlyWTChunks.push({ opId, bytes })
-      return
-    }
-    enqueueLegacyAppend(bytes)
-  }
-
-  function handleWTStreamEnd(opId) {
-    if (settled) return
-    wtStreamEndedOps.add(opId)
-    const waiter = wtStreamWaiters.get(opId)
-    if (waiter) {
-      wtStreamWaiters.delete(opId)
-      waiter.resolve()
-    }
-  }
-
-  function handleWTStreamError(opId, err) {
-    if (settled) return
-    const waiter = wtStreamWaiters.get(opId)
-    if (waiter) {
-      wtStreamWaiters.delete(opId)
-      waiter.reject(err)
-    }
-    failRun(err)
-  }
-
   function handleBulkMessage(event) {
     if (settled) return
     try {
@@ -353,13 +302,6 @@ export function createTransferRunner({
             routeDecodedFrame(frame)
           }
         }
-        while (earlyWTChunks.length > 0) {
-          const batch = earlyWTChunks
-          earlyWTChunks = []
-          for (const item of batch) {
-            enqueueLegacyAppend(item.bytes)
-          }
-        }
         maybeComplete()
         break
       }
@@ -371,10 +313,8 @@ export function createTransferRunner({
         pendingEnd = {
           expectedSize: expected,
           operationId: msg.operation_id,
-          transport: msg.transport || '',
           totalChunks: typeof msg.total_chunks === 'number' ? msg.total_chunks : undefined,
           awaitingReorder: false,
-          awaitingWT: false,
         }
         maybeComplete()
         break
@@ -413,7 +353,7 @@ export function createTransferRunner({
     }
   }
 
-  return { attach, handleBulkMessage, handleWTStreamChunk, handleWTStreamEnd, handleWTStreamError, failRun }
+  return { attach, handleBulkMessage, failRun }
 }
 `
 
@@ -507,29 +447,17 @@ async function main() {
         iceServers: [],
         maxStripes: cfg.max_stripes,
         onBulkMessage: (event) => runner.handleBulkMessage(event),
-        onWTStreamChunk: (opId, bytes) => runner.handleWTStreamChunk(opId, bytes),
-        onWTStreamEnd: (opId) => runner.handleWTStreamEnd(opId),
-        onWTStreamError: (opId, err) => runner.handleWTStreamError(opId, err),
         waitForIceGathering: Boolean(cfg.shaped),
       })
       stripeMgr.start()
 
       const waitMs = Math.max(2500, (cfg.rtt_ms || 0) * 12)
       const deadline = performance.now() + waitMs
-      if (cfg.enable_wt) {
-        while (!stripeMgr.isWebTransportReady() && performance.now() < deadline) {
-          await new Promise((r) => setTimeout(r, 20))
-        }
-        if (!stripeMgr.isWebTransportReady()) {
-          throw new Error('direct WebTransport did not become ready within timeout')
-        }
-      } else {
-        while ((!targetStripes || stripeMgr.getOpenStripeCount() < targetStripes) && performance.now() < deadline) {
-          await new Promise((r) => setTimeout(r, 25))
-        }
-        if (!targetStripes || stripeMgr.getOpenStripeCount() !== targetStripes) {
-          throw new Error('unexpected stripe count: ' + stripeMgr.getOpenStripeCount() + ', expected ' + targetStripes)
-        }
+      while ((!targetStripes || stripeMgr.getOpenStripeCount() < targetStripes) && performance.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25))
+      }
+      if (!targetStripes || stripeMgr.getOpenStripeCount() !== targetStripes) {
+        throw new Error('unexpected stripe count: ' + stripeMgr.getOpenStripeCount() + ', expected ' + targetStripes)
       }
     },
     onControlFallback: (msg) => {

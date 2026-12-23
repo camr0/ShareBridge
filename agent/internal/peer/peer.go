@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4"
-	"sharebridge/agent/internal/directwt"
 	"sharebridge/agent/internal/multilane"
 )
 
@@ -48,15 +47,9 @@ type Peer struct {
 	onICECandidate      func(init webrtc.ICECandidateInit)
 	auxOpened           bool
 	auxStripes          map[int]*auxStripe
-	wtServer            *directwt.Server
-	wtSession           *directwt.Session
-	wtUnregister        func()
 }
 
-var (
-	_ multilane.DirectStripeHost       = (*Peer)(nil)
-	_ multilane.DirectWebTransportHost = (*Peer)(nil)
-)
+var _ multilane.DirectStripeHost = (*Peer)(nil)
 
 // New creates a PeerConnection with the given ICE servers.
 // If relayOnly is true, forces ICETransportPolicyRelay to hide the agent's IP.
@@ -80,13 +73,6 @@ func NewWithOptions(iceServers []webrtc.ICEServer, relayOnly bool, opts NewOptio
 	if err != nil {
 		return nil, fmt.Errorf("new peer connection: %w", err)
 	}
-	wtSrv := opts.WebTransportServer
-	if wtSrv == nil {
-		wtSrv = defaultWebTransportServer.Load()
-	}
-	if relayOnly || os.Getenv("SB_DIRECT_WT") == "0" {
-		wtSrv = nil
-	}
 
 	p := &Peer{
 		pc:         pc,
@@ -96,7 +82,6 @@ func NewWithOptions(iceServers []webrtc.ICEServer, relayOnly bool, opts NewOptio
 		pacer:      pacer,
 		opts:       opts,
 		opened:     make(map[multilane.Lane]bool, len(requiredLanes)),
-		wtServer:   wtSrv,
 	}
 
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
@@ -323,7 +308,6 @@ func (p *Peer) laneOpened(lane multilane.Lane) {
 		p.mu.Unlock()
 		if len(callbacks) > 0 || closed {
 			p.CloseAuxStripes()
-			p.CloseWebTransport()
 		}
 		for _, callback := range callbacks {
 			callback()
@@ -355,7 +339,6 @@ func (p *Peer) notifyClosed() {
 	callbacks := p.closeCallbacksLocked()
 	p.mu.Unlock()
 	p.CloseAuxStripes()
-	p.CloseWebTransport()
 	for _, callback := range callbacks {
 		callback()
 	}
@@ -438,7 +421,6 @@ func (p *Peer) AddICECandidate(init webrtc.ICECandidateInit) error {
 
 func (p *Peer) Close() error {
 	p.CloseAuxStripes()
-	p.CloseWebTransport()
 	err := p.pc.Close()
 	p.notifyClosed()
 	return err

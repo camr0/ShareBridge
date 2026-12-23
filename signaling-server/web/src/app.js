@@ -59,7 +59,6 @@ let earlyFrameTtlMs = 5000
 const earlyFrames = { media: new Map(), bulk: new Map() }
 const retiredOperations = { media: new Set(), bulk: new Set() }
 const abandonedMediaRequests = new Set()
-const wtStreams = new Map() // operationId -> { ended, error, fromStreamError, waiters }
 let earlyFrameBytes = 0
 let earlyFrameCount = 0
 let earlyFrameTimer = null
@@ -418,7 +417,6 @@ function attachTransferChannel({
   isGalleryMode = () => galleryMode,
   iceServers = directIceServers,
   createPeerConnection,
-  createWebTransportClient,
 }) {
   let opened = false
   const sessionEpoch = transferSessionEpoch
@@ -462,11 +460,7 @@ function attachTransferChannel({
       primaryBulkChannel: channel.bulk,
       iceServers,
       onBulkMessage: dispatchBulkMessage,
-      onWTStreamChunk: (operationId, bytes) => handleWTStreamChunk(operationId, bytes, { isCurrentSession }),
-      onWTStreamEnd: (operationId) => handleWTStreamEnd(operationId, { isCurrentSession }),
-      onWTStreamError: (operationId, err) => handleWTStreamError(operationId, err, { isCurrentSession }),
       ...(createPeerConnection ? { createPeerConnection } : {}),
-      ...(createWebTransportClient ? { createWebTransportClient } : {}),
     })
     directStripeManager = stripeManager
   }
@@ -504,7 +498,6 @@ function attachTransferChannel({
     if (transferChannels && transferChannels !== channel) return
     if (stripeManager && directStripeManager === stripeManager) closeDirectStripeManager()
     releaseReorderBuffer(currentBulkOperation, new Error('transfer channel closed'))
-    abortAllWTStreams(new Error('transfer channel closed'))
     debugLog('transfer channel closed', { mode, currentFile: currentFile?.name || null, receivedBytes, receivedChunkCount })
     updateStatus('Connection closed')
     void Promise.resolve(onClose()).catch((err) => console.error('[secure-relay] transfer close handler error:', err))
@@ -921,29 +914,18 @@ async function handleBulkChunkEnd(msg, isCurrentSession) {
   const operation = currentBulkOperation
   if (!operation || operation.operationId !== msg.operation_id) return
 
-  const isWT = msg.transport === 'webtransport'
-  const isIndexed = !isWT && operation.reorderBuffer && typeof msg.total_chunks === 'number'
-  if (isWT || isIndexed) {
-    if (isIndexed && (!Number.isSafeInteger(msg.total_chunks) || msg.total_chunks < 0)) {
+  if (operation.reorderBuffer && typeof msg.total_chunks === 'number') {
+    if (!Number.isSafeInteger(msg.total_chunks) || msg.total_chunks < 0) {
       failTransferProtocol('end total_chunks must be a nonnegative safe integer')
     }
     const expectedBytes = parseEndBytesSent(msg, Boolean(operation.header?.batch_id))
     deferOperationEnd('bulk', msg, { awaitingReorder: true })
     try {
-      if (isWT) await waitForWTStreamEnd(msg.operation_id)
-      else await operation.reorderBuffer.waitForTotalChunks(msg.total_chunks)
-    } catch (err) {
-      if (isWT) {
-        const state = wtStreams.get(msg.operation_id)
-        if (state?.fromStreamError && isCurrentSession() && isCurrentBulkOperation(operation)) {
-          wtStreams.delete(msg.operation_id)
-          await failWTBulkOperation(msg.operation_id, err)
-        }
-      }
+      await operation.reorderBuffer.waitForTotalChunks(msg.total_chunks)
+    } catch {
       return
     }
     clearCompletionTimeout('bulk', msg.operation_id)
-    if (isWT) wtStreams.delete(msg.operation_id)
     if (!isCurrentSession() || !isCurrentBulkOperation(operation) || !matchesCurrentBulk(msg)) return
     const received = flushBulkWireBytes(operation)
     if (received !== expectedBytes) {
@@ -1137,100 +1119,6 @@ function routeOrBufferBulkFrame(frame, { isCurrentSession = () => true } = {}) {
   return isThenable(pending) ? pending.then(finish) : finish()
 }
 
-function getOrCreateWTStreamState(operationId) {
-  let state = wtStreams.get(operationId)
-  if (!state) {
-    state = { ended: false, error: null, fromStreamError: false, waiters: [] }
-    wtStreams.set(operationId, state)
-    if (wtStreams.size > 128) {
-      const oldestKey = wtStreams.keys().next().value
-      if (oldestKey !== operationId) wtStreams.delete(oldestKey)
-    }
-  }
-  return state
-}
-
-function waitForWTStreamEnd(operationId) {
-  const state = getOrCreateWTStreamState(operationId)
-  if (state.error) return Promise.reject(state.error)
-  if (state.ended) return Promise.resolve()
-  return new Promise((resolve, reject) => { state.waiters.push({ resolve, reject }) })
-}
-
-function resolveWTStreamEnd(operationId) {
-  const state = getOrCreateWTStreamState(operationId)
-  if (state.ended || state.error) return
-  state.ended = true
-  for (const w of state.waiters.splice(0)) w.resolve()
-}
-
-function abortWTStream(operationId, err, fallback = 'WebTransport stream aborted') {
-  if (!operationId) return
-  const state = wtStreams.get(operationId)
-  if (!state) return
-  wtStreams.delete(operationId)
-  const error = toError(err, fallback)
-  state.error = error
-  for (const w of state.waiters.splice(0)) w.reject(error)
-}
-
-function abortAllWTStreams(err) {
-  const error = toError(err, 'WebTransport streams aborted')
-  for (const operationId of [...wtStreams.keys()]) abortWTStream(operationId, error)
-}
-
-async function failWTBulkOperation(operationId, err) {
-  const sessionEpoch = transferSessionEpoch
-  const channels = transferChannels
-  const operation = currentBulkOperation
-  if (!operation || operation.operationId !== operationId) return
-  clearCompletionTimeout('bulk', operationId)
-  retireOperation('bulk', operationId)
-  const message = err instanceof Error ? err.message : String(err || 'WebTransport stream failed')
-  const pipeline = operation.pipeline
-  if (pipeline?.fail) {
-    try { await pipeline.fail('transfer-error', message) } catch {}
-  }
-  if (transferSessionEpoch !== sessionEpoch || transferChannels !== channels) return
-  discardBulkOperation(operation, err)
-  clearActiveBulkOperation(operation, pipeline)
-  updateStatus('Transfer failed')
-}
-
-function handleWTStreamChunk(operationId, bytes, { isCurrentSession = () => true } = {}) {
-  if (!isCurrentSession() || !operationId) return undefined
-  if (!currentFile || currentFile.operationId !== operationId) {
-    if (!retiredOperations.bulk.has(operationId)) {
-      bufferEarlyFrame('bulk', { type: FRAME_FILE_CHUNK, operationId, generation: 0, payload: bytes })
-    }
-    return undefined
-  }
-  const operation = currentBulkOperation
-  if (!operation || operation.operationId !== operationId) return undefined
-  recordBulkWireBytes(operation, bytes.byteLength)
-  if (pendingEnds.bulk) refreshCompletionTimeout('bulk', operationId)
-  return appendChunk(bytes, operation)
-}
-
-function handleWTStreamEnd(operationId, { isCurrentSession = () => true } = {}) {
-  if (!isCurrentSession() || !operationId || retiredOperations.bulk.has(operationId)) return
-  resolveWTStreamEnd(operationId)
-}
-
-function handleWTStreamError(operationId, err, { isCurrentSession = () => true } = {}) {
-  if (!isCurrentSession() || !operationId || retiredOperations.bulk.has(operationId)) return
-  const error = toError(err, 'WebTransport stream failed')
-  const state = getOrCreateWTStreamState(operationId)
-  if (!state.error) state.error = error
-  const hasActiveOp = currentBulkOperation?.operationId === operationId
-  state.fromStreamError = !hasActiveOp
-  for (const w of state.waiters.splice(0)) w.reject(error)
-  if (hasActiveOp) {
-    wtStreams.delete(operationId)
-    void failWTBulkOperation(operationId, error)
-  }
-}
-
 async function routeOrBufferFrame(lane, frame, context = {}) {
   if (lane === 'bulk') return routeOrBufferBulkFrame(frame, context)
   const current = currentVideoPreview || currentPreview
@@ -1341,7 +1229,6 @@ async function failIncompleteOperation(lane, msg) {
     if (!operation || operation.operationId !== msg.operation_id) return
     const err = new Error('Transfer ended before all bytes arrived')
     releaseReorderBuffer(operation, err)
-    abortWTStream(msg.operation_id, err)
     retireOperation('bulk', msg.operation_id)
     const pipeline = operation.pipeline
     if (pipeline?.fail) await pipeline.fail('incomplete-transfer', err.message)
@@ -1629,7 +1516,6 @@ async function initializeDownloadOperation(operation) {
         if (!isCurrentBulkOperation(operation)) return
         if (!result.ok) cancelBulkTransfer(operation.operationId)
         releaseReorderBuffer(operation)
-        abortWTStream(operation.operationId, new Error('WebTransport stream cleared'))
         clearCompletionTimeout('bulk', operation.operationId)
         retireOperation('bulk', operation.operationId)
         discardEarlyOperation('bulk', operation.operationId)
@@ -1678,7 +1564,6 @@ function discardBulkOperation(operation, error) {
   if (isCurrentBulkOperation(operation)) cancelBulkTransfer(operation.operationId)
   const err = error || new Error('bulk operation discarded')
   releaseReorderBuffer(operation, err)
-  abortWTStream(operation.operationId, err)
   retireOperation('bulk', operation.operationId)
   discardEarlyOperation('bulk', operation.operationId)
   operation.active = false
@@ -2027,7 +1912,6 @@ async function handleError(msg) {
     const failedBulkOperation = msg.scope === 'bulk' ? currentBulkOperation : null
     const err = new Error(message || 'Transfer failed')
     releaseReorderBuffer(currentBulkOperation, err)
-    abortWTStream(currentBulkOperation?.operationId, err)
     updateStatus('Transfer failed')
     await activeDownload.fail('transfer-error', err.message)
     if (transferSessionEpoch !== sessionEpoch || transferChannels !== channels) return
@@ -2058,7 +1942,6 @@ async function handleTransferClosure() {
   closeDirectStripeManager()
   const err = new Error('Connection closed before completion')
   releaseReorderBuffer(currentBulkOperation, err)
-  abortAllWTStreams(err)
   const download = activeDownload
   const sessionEpoch = transferSessionEpoch
   const channels = transferChannels
@@ -2181,7 +2064,6 @@ function clearEarlyFrames() {
   earlyFrameTimer = null
   discardBulkOperation(currentBulkOperation)
   currentBulkOperation = null
-  abortAllWTStreams(new Error('session reset'))
   earlyFrames.media.clear()
   earlyFrames.bulk.clear()
   retiredOperations.media.clear()
