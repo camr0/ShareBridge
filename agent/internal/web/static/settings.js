@@ -117,6 +117,8 @@
       actions.hidden = hide;
     };
 
+    const isSecret = control.name === 'api_key' || control.name === 'immich_api_key';
+
     // One request at a time, so `saved` always matches the agent and the last choice wins.
     const commit = async () => {
       wanted = read();
@@ -135,6 +137,14 @@
         }
       }
       busy = false;
+      if (!failure && isSecret) {
+        saved = '';
+        wanted = '';
+        control.value = '';
+        control.placeholder = 'Saved — enter a new key to replace';
+        const btn = form.querySelector('[data-reveal]');
+        if (btn) reveal(btn, false);
+      }
       if (form.closest('.integration')) refreshIntegrations();
       if (failure && !control.matches(TYPED)) write(saved);
       say(form, failure || form.dataset.saved || 'Saved', failure && 'error');

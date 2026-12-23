@@ -147,6 +147,18 @@ var settingEnvVars = map[string]string{
 }
 
 // settingLockedBy returns the environment variable managing a setting, or "".
+func sameOrigin(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ua, errA := url.Parse(a)
+	ub, errB := url.Parse(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
+}
+
 func settingLockedBy(key string) string {
 	if name := settingEnvVars[key]; name != "" && os.Getenv(name) != "" {
 		return name
@@ -247,12 +259,21 @@ func (ws *WebServer) saveSettingsHandler(w http.ResponseWriter, r *http.Request)
 
 	ws.settingsMu.Lock()
 	defer ws.settingsMu.Unlock()
-	cfg := *ws.daemon.GetConfig()
+	orig := *ws.daemon.GetConfig()
+	cfg := orig
 	for key := range r.PostForm {
 		if err := applySetting(&cfg, key, r.PostForm.Get(key)); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+	}
+	if orig.APIKey != "" && !sameOrigin(orig.SignalingURL, cfg.SignalingURL) && !r.PostForm.Has("api_key") {
+		http.Error(w, "Enter a new API key when changing the signaling server URL.", http.StatusBadRequest)
+		return
+	}
+	if orig.ImmichAPIKey != "" && !sameOrigin(orig.ImmichURL, cfg.ImmichURL) && !r.PostForm.Has("immich_api_key") {
+		http.Error(w, "Enter a new Immich API key when changing the Immich server URL.", http.StatusBadRequest)
+		return
 	}
 	// A registration already in progress can take ten seconds.
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(14 * time.Second))

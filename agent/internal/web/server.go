@@ -44,6 +44,7 @@ type daemonProvider interface {
 const (
 	authMaxFailures = 10
 	authWindow      = 5 * time.Minute
+	authMaxEntries  = 4096
 )
 
 type authAttempt struct {
@@ -64,6 +65,37 @@ func newAuthRateLimiter() *authRateLimiter {
 	}
 }
 
+func (l *authRateLimiter) pruneLocked(now time.Time) {
+	for ip, entry := range l.attempts {
+		if now.After(entry.resetAt) {
+			delete(l.attempts, ip)
+		}
+	}
+}
+
+func (l *authRateLimiter) evictIfFullLocked(now time.Time) {
+	if len(l.attempts) < authMaxEntries {
+		return
+	}
+	l.pruneLocked(now)
+	if len(l.attempts) < authMaxEntries {
+		return
+	}
+	var oldestIP string
+	var oldestReset time.Time
+	first := true
+	for ip, entry := range l.attempts {
+		if first || entry.resetAt.Before(oldestReset) {
+			oldestIP = ip
+			oldestReset = entry.resetAt
+			first = false
+		}
+	}
+	if !first {
+		delete(l.attempts, oldestIP)
+	}
+}
+
 func (l *authRateLimiter) allow(ip string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -76,16 +108,18 @@ func (l *authRateLimiter) allow(ip string) bool {
 	return entry.failures < authMaxFailures
 }
 
-func (l *authRateLimiter) fail(ip string) {
+func (l *authRateLimiter) fail(ip string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
 	entry, ok := l.attempts[ip]
 	if !ok || now.After(entry.resetAt) {
+		l.evictIfFullLocked(now)
 		entry = authAttempt{resetAt: now.Add(authWindow)}
 	}
 	entry.failures++
 	l.attempts[ip] = entry
+	return entry.failures >= authMaxFailures
 }
 
 func (l *authRateLimiter) reset(ip string) {
@@ -95,7 +129,7 @@ func (l *authRateLimiter) reset(ip string) {
 }
 
 func isLoopbackAddr(addr string) bool {
-	host := strings.TrimSpace(addr)
+	host := strings.TrimSuffix(strings.TrimSpace(addr), ".")
 	if strings.EqualFold(host, "localhost") {
 		return true
 	}
@@ -267,6 +301,11 @@ func (ws *WebServer) authMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		if r.Header.Get("Authorization") == "" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="ShareBridge Agent"`)
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
 		ip := clientIP(r.RemoteAddr)
 		if ws.authLimiter != nil && !ws.authLimiter.allow(ip) {
 			w.Header().Set("Retry-After", fmt.Sprintf("%d", int(authWindow.Seconds())))
@@ -275,8 +314,10 @@ func (ws *WebServer) authMiddleware(next http.Handler) http.Handler {
 		}
 		_, password, ok := r.BasicAuth()
 		if !ok || subtle.ConstantTimeCompare([]byte(password), []byte(ws.password)) != 1 {
-			if ws.authLimiter != nil {
-				ws.authLimiter.fail(ip)
+			if ws.authLimiter != nil && ws.authLimiter.fail(ip) {
+				w.Header().Set("Retry-After", fmt.Sprintf("%d", int(authWindow.Seconds())))
+				http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
+				return
 			}
 			w.Header().Set("WWW-Authenticate", `Basic realm="ShareBridge Agent"`)
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
