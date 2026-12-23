@@ -53,15 +53,22 @@ type RegisterShareOptions struct {
 	RelayStaticPub      string
 }
 
+const (
+	defaultPingInterval = 30 * time.Second
+	defaultPingTimeout  = 10 * time.Second
+)
+
 // Client manages a WebSocket connection to the signaling server.
 type Client struct {
-	serverURL  string
-	apiKey     string
-	agentID    string
-	conn       *websocket.Conn
-	OnMessage  func(msg Message)
-	mu         sync.Mutex
-	iceServers []webrtc.ICEServer // Store ICE config from server
+	serverURL    string
+	apiKey       string
+	agentID      string
+	conn         *websocket.Conn
+	OnMessage    func(msg Message)
+	mu           sync.Mutex
+	iceServers   []webrtc.ICEServer // Store ICE config from server
+	pingInterval time.Duration
+	pingTimeout  time.Duration
 
 	// pendingReg receives the share_registered (or error) response for the
 	// RegisterShare call currently in flight. nil when no registration pending.
@@ -73,9 +80,46 @@ type Client struct {
 
 func New(serverURL, apiKey, agentID string) *Client {
 	return &Client{
-		serverURL: serverURL,
-		apiKey:    apiKey,
-		agentID:   agentID,
+		serverURL:    serverURL,
+		apiKey:       apiKey,
+		agentID:      agentID,
+		pingInterval: defaultPingInterval,
+		pingTimeout:  defaultPingTimeout,
+	}
+}
+
+func (c *Client) currentConn() *websocket.Conn {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.conn
+}
+
+func (c *Client) setConn(conn *websocket.Conn) *websocket.Conn {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	old := c.conn
+	c.conn = conn
+	return old
+}
+
+func writeJSON(ctx context.Context, conn *websocket.Conn, msg any) error {
+	data, err := json.Marshal(msg)
+	if err != nil {
+		return fmt.Errorf("marshal message: %w", err)
+	}
+	return conn.Write(ctx, websocket.MessageText, data)
+}
+
+func (c *Client) failPendingReg(err error) {
+	c.pendingRegMu.Lock()
+	ch := c.pendingReg
+	c.pendingReg = nil
+	c.pendingRegMu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- Message{Type: "error", Err: fmt.Sprintf("connection closed: %v", err)}:
+		default:
+		}
 	}
 }
 
@@ -90,10 +134,9 @@ func (c *Client) Connect(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("dial signaling server: %w", err)
 	}
-	c.conn = conn
 
-	// Send hello message
-	if err := c.Send(ctx, map[string]string{
+	// Send hello before publishing conn so it is always the first frame sent.
+	if err := writeJSON(ctx, conn, map[string]string{
 		"type":     "hello",
 		"version":  "1.0",
 		"agent_id": c.agentID,
@@ -102,6 +145,9 @@ func (c *Client) Connect(ctx context.Context) error {
 		return fmt.Errorf("send hello: %w", err)
 	}
 
+	if old := c.setConn(conn); old != nil {
+		old.CloseNow()
+	}
 	return nil
 }
 
@@ -129,7 +175,9 @@ func (c *Client) RegisterShareWithOptions(ctx context.Context, opts RegisterShar
 	c.pendingRegMu.Unlock()
 	defer func() {
 		c.pendingRegMu.Lock()
-		c.pendingReg = nil
+		if c.pendingReg == responseCh {
+			c.pendingReg = nil
+		}
 		c.pendingRegMu.Unlock()
 	}()
 
@@ -183,11 +231,11 @@ func (c *Client) DownloadComplete(ctx context.Context, code string, bytesTransfe
 
 // Send serializes msg as JSON and writes it to the WebSocket.
 func (c *Client) Send(ctx context.Context, msg any) error {
-	data, err := json.Marshal(msg)
-	if err != nil {
-		return fmt.Errorf("marshal message: %w", err)
+	conn := c.currentConn()
+	if conn == nil {
+		return fmt.Errorf("signaling client not connected")
 	}
-	return c.conn.Write(ctx, websocket.MessageText, data)
+	return writeJSON(ctx, conn, msg)
 }
 
 // GetICEServers returns the ICE servers received from the server's welcome message.
@@ -201,28 +249,56 @@ func (c *Client) GetICEServers() []webrtc.ICEServer {
 // It is the sole reader of the WebSocket connection — RegisterShare and
 // other callers must not call conn.Read concurrently.
 func (c *Client) Listen(ctx context.Context) error {
+	conn := c.currentConn()
+	if conn == nil {
+		return fmt.Errorf("signaling client not connected")
+	}
+	defer conn.CloseNow()
+
+	pingInterval := c.pingInterval
+	if pingInterval <= 0 {
+		pingInterval = defaultPingInterval
+	}
+	pingTimeout := c.pingTimeout
+	if pingTimeout <= 0 {
+		pingTimeout = defaultPingTimeout
+	}
+
 	// Keepalive ping: sends every 30s to prevent Cloudflare's 100s WebSocket timeout
 	// from disconnecting idle agents. Any WebSocket frame resets the timeout.
+	// If a ping fails, close the connection so Read unblocks and reconnect triggers.
 	keepaliveCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	keepaliveDone := make(chan struct{})
 	go func() {
-		ticker := time.NewTicker(30 * time.Second)
+		defer close(keepaliveDone)
+		ticker := time.NewTicker(pingInterval)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ticker.C:
-				if err := c.conn.Ping(keepaliveCtx); err != nil {
-					return // Connection closed or error
+				pingCtx, pingCancel := context.WithTimeout(keepaliveCtx, pingTimeout)
+				err := conn.Ping(pingCtx)
+				pingCancel()
+				if err != nil {
+					if keepaliveCtx.Err() == nil {
+						conn.CloseNow()
+					}
+					return
 				}
 			case <-keepaliveCtx.Done():
 				return
 			}
 		}
 	}()
+	defer func() {
+		cancel()
+		<-keepaliveDone
+	}()
 
 	for {
-		_, data, err := c.conn.Read(ctx)
+		_, data, err := conn.Read(ctx)
 		if err != nil {
+			c.failPendingReg(err)
 			return err
 		}
 		var msg Message
@@ -248,15 +324,24 @@ func (c *Client) Listen(ctx context.Context) error {
 		if msg.Type == "share_registered" || msg.Type == "error" {
 			c.pendingRegMu.Lock()
 			ch := c.pendingReg
+			if ch != nil {
+				c.pendingReg = nil
+			}
 			c.pendingRegMu.Unlock()
 			if ch != nil {
-				ch <- msg
+				select {
+				case ch <- msg:
+				default:
+				}
 				continue
 			}
 		}
 
-		if c.OnMessage != nil {
-			c.OnMessage(msg)
+		c.mu.Lock()
+		handler := c.OnMessage
+		c.mu.Unlock()
+		if handler != nil {
+			handler(msg)
 		}
 	}
 }

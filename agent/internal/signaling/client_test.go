@@ -157,13 +157,20 @@ func TestRegisterShareWithOptions_RejectsConcurrentRegistration(t *testing.T) {
 		registerMessages.Add(1)
 		close(firstReceived)
 
-		readCtx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
-		defer cancel()
-		if _, _, err := conn.Read(readCtx); err == nil {
-			registerMessages.Add(1)
-		}
+		readDone := make(chan struct{})
+		go func() {
+			defer close(readDone)
+			for {
+				if _, _, err := conn.Read(ctx); err != nil {
+					return
+				}
+				registerMessages.Add(1)
+			}
+		}()
 
 		<-releaseServer
+		_ = conn.CloseNow()
+		<-readDone
 	}))
 	defer server.Close()
 
@@ -416,5 +423,183 @@ func TestListen_ParsesRelayPrepare(t *testing.T) {
 	msg := <-got
 	if msg.SID != "sid-123" || msg.Code != "SHARE123" || msg.RelayJWT != "relay.jwt.token" || msg.ExpiresAt != "2026-04-19T12:00:00Z" {
 		t.Fatalf("relay_prepare parsed incorrectly: %+v", msg)
+	}
+}
+
+func TestRegisterShareWithOptions_UnblocksOnDisconnect(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Fatalf("Accept: %v", err)
+		}
+		defer conn.CloseNow()
+
+		ctx := r.Context()
+		if _, _, err := conn.Read(ctx); err != nil { // hello
+			t.Fatalf("Read hello: %v", err)
+		}
+		if _, _, err := conn.Read(ctx); err != nil { // register_share
+			t.Fatalf("Read register_share: %v", err)
+		}
+		// Close without sending share_registered.
+		_ = conn.Close(websocket.StatusGoingAway, "server restarting")
+	}))
+	defer server.Close()
+
+	client := New("ws"+strings.TrimPrefix(server.URL, "http"), "key", "agent-1")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := client.Connect(ctx); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+
+	listenDone := make(chan error, 1)
+	go func() { listenDone <- client.Listen(ctx) }()
+
+	start := time.Now()
+	_, _, err := client.RegisterShareWithOptions(ctx, RegisterShareOptions{
+		ShareURL:      "immich://DROPME",
+		PreferredCode: "DROPME",
+		ShareType:     "immich",
+	})
+	if err == nil {
+		t.Fatal("expected error when connection drops mid-registration")
+	}
+	if !strings.Contains(err.Error(), "connection closed") {
+		t.Fatalf("error = %v, want connection closed", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("RegisterShareWithOptions took %s to unblock, want < 2s", elapsed)
+	}
+	if listenErr := <-listenDone; listenErr == nil {
+		t.Fatal("expected Listen to return disconnect error")
+	}
+}
+
+func TestListen_ClosesOnPingFailure(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Fatalf("Accept: %v", err)
+		}
+		defer conn.CloseNow()
+
+		// Read hello, then stop reading so pong frames are never sent.
+		if _, _, err := conn.Read(r.Context()); err != nil {
+			return
+		}
+		<-release
+	}))
+	defer server.Close()
+
+	client := New("ws"+strings.TrimPrefix(server.URL, "http"), "key", "agent-1")
+	client.pingInterval = 25 * time.Millisecond
+	client.pingTimeout = 50 * time.Millisecond
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := client.Connect(ctx); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+
+	err := client.Listen(ctx)
+	if err == nil {
+		t.Fatal("expected Listen to return error after ping timeout")
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Listen timed out waiting for outer ctx instead of closing on ping failure: %v", err)
+	}
+}
+
+func TestConnect_ReconnectsSafely(t *testing.T) {
+	var connCount atomic.Int32
+	dropFirst := make(chan struct{})
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := connCount.Add(1)
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Fatalf("Accept conn %d: %v", n, err)
+		}
+		defer conn.CloseNow()
+
+		ctx := r.Context()
+		_, helloBytes, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("Read hello conn %d: %v", n, err)
+		}
+		var hello map[string]any
+		if err := json.Unmarshal(helloBytes, &hello); err != nil {
+			t.Fatalf("Unmarshal hello conn %d: %v", n, err)
+		}
+		if hello["type"] != "hello" {
+			t.Fatalf("first message on conn %d was %v, want hello", n, hello["type"])
+		}
+
+		if n == 1 {
+			<-dropFirst
+			_ = conn.Close(websocket.StatusGoingAway, "bye")
+			return
+		}
+
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"welcome"}`))
+		_, regBytes, err := conn.Read(ctx)
+		if err != nil {
+			return
+		}
+		var reg map[string]any
+		if json.Unmarshal(regBytes, &reg) == nil && reg["type"] == "register_share" {
+			_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"share_registered","code":"RECONN01","reconnected":true}`))
+		}
+		<-ctx.Done()
+	}))
+	defer server.Close()
+
+	client := New("ws"+strings.TrimPrefix(server.URL, "http"), "key", "agent-1")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	welcomes := make(chan struct{}, 2)
+	client.SetOnMessage(func(msg Message) {
+		if msg.Type == "welcome" {
+			welcomes <- struct{}{}
+		}
+	})
+
+	if err := client.Connect(ctx); err != nil {
+		t.Fatalf("initial Connect: %v", err)
+	}
+	listenErr := make(chan error, 1)
+	go func() { listenErr <- client.Listen(ctx) }()
+
+	close(dropFirst)
+	if err := <-listenErr; err == nil {
+		t.Fatal("expected first Listen to return error on disconnect")
+	}
+
+	if err := client.Connect(ctx); err != nil {
+		t.Fatalf("reconnect Connect: %v", err)
+	}
+	go func() { _ = client.Listen(ctx) }()
+
+	select {
+	case <-welcomes:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for welcome after reconnect")
+	}
+
+	code, reconnected, err := client.RegisterShareWithOptions(ctx, RegisterShareOptions{
+		ShareURL:      "immich://RECONN01",
+		PreferredCode: "RECONN01",
+		ShareType:     "immich",
+	})
+	if err != nil {
+		t.Fatalf("RegisterShareWithOptions after reconnect: %v", err)
+	}
+	if code != "RECONN01" || !reconnected {
+		t.Fatalf("got code=%q reconnected=%v, want RECONN01 true", code, reconnected)
 	}
 }

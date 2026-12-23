@@ -37,6 +37,8 @@ const (
 	challengeLifetime = 10 * time.Minute
 	// Shorter than the dashboard's 10 s write timeout, so the dialog gets an answer.
 	modeChangeTimeout = 8 * time.Second
+	// A signaling connection must stay up this long before reconnect backoff resets.
+	signalingStableThreshold = 10 * time.Second
 )
 
 // ErrShareNotFound means the share was removed, for example by the Immich poller.
@@ -279,6 +281,8 @@ type Daemon struct {
 	newRelayChannel func(cfg relayChannelConfig) (relayTransferChannel, error)
 	newPeer         func(iceServers []webrtc.ICEServer, relayOnly bool) (*peer.Peer, error)
 	newImmichPoller func() (immichPoller, error)
+	waitReconnect   func(ctx context.Context, delay time.Duration) error
+	stableAfter     time.Duration
 
 	// Callbacks for external handling (e.g., web server refresh)
 	OnSessionAdded   func(session *Session)
@@ -344,7 +348,7 @@ func (d *Daemon) Start(ctx context.Context) <-chan error {
 
 	// Start listener before loadSessionsFromStore — Listen is the sole WS reader
 	// and feeds RegisterShare's response channel.
-	runBg("signaling listener", d.signaling.Listen)
+	go d.runSignalingLoop(ctx)
 
 	d.loadSessionsFromStore(ctx)
 
@@ -1007,6 +1011,136 @@ func (d *Daemon) handleRelayPrepare(msg signaling.Message) {
 		return
 	}
 	log.Printf("relay_prepare: relay channel started successfully for session %s sid=%s", msg.Code, msg.SID)
+}
+
+func waitWithContext(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (d *Daemon) setSignalingConnected(connected bool) {
+	d.mu.Lock()
+	d.signalingConnected = connected
+	d.mu.Unlock()
+}
+
+func (d *Daemon) runSignalingLoop(ctx context.Context) {
+	backoff := signaling.NewBackoff()
+	waitFn := d.waitReconnect
+	if waitFn == nil {
+		waitFn = waitWithContext
+	}
+	stableAfter := d.stableAfter
+	if stableAfter <= 0 {
+		stableAfter = signalingStableThreshold
+	}
+
+	connectedAt := time.Now()
+	reconnected := false
+
+	for {
+		var (
+			connCtx    context.Context
+			cancelConn context.CancelFunc
+			reregDone  chan struct{}
+		)
+		if reconnected {
+			connCtx, cancelConn = context.WithCancel(ctx)
+			reregDone = make(chan struct{})
+			go func() {
+				defer close(reregDone)
+				d.reregisterSessions(connCtx)
+			}()
+		}
+
+		err := d.signaling.Listen(ctx)
+
+		if cancelConn != nil {
+			cancelConn()
+			<-reregDone
+		}
+		if ctx.Err() != nil {
+			d.setSignalingConnected(false)
+			return
+		}
+
+		d.setSignalingConnected(false)
+		log.Printf("signaling disconnected: %v", err)
+		if time.Since(connectedAt) >= stableAfter {
+			backoff.Reset()
+		}
+
+		for {
+			delay := backoff.Next()
+			log.Printf("reconnecting to signaling server in %s", delay.Round(time.Millisecond))
+			if waitErr := waitFn(ctx, delay); waitErr != nil {
+				return
+			}
+			if err := d.signaling.Connect(ctx); err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				log.Printf("signaling reconnect failed: %v", err)
+				continue
+			}
+			connectedAt = time.Now()
+			reconnected = true
+			log.Printf("reconnected to signaling server at %s", d.GetConfig().SignalingURL)
+			break
+		}
+	}
+}
+
+func (d *Daemon) reregisterSessions(ctx context.Context) {
+	if err := d.lockShares(ctx); err != nil {
+		return
+	}
+	defer d.unlockShares()
+
+	d.retryRemovals(ctx)
+
+	relayStaticPub, err := d.relayStaticPubHex()
+	if err != nil {
+		log.Printf("warning: %v", err)
+	}
+
+	for _, session := range d.ListSessions() {
+		if ctx.Err() != nil {
+			return
+		}
+		session.mu.Lock()
+		skip := session.closing || session.expired()
+		session.mu.Unlock()
+		if skip {
+			continue
+		}
+		entry := session.Snapshot()
+		code, _, err := d.register(ctx, entry, relayStaticPub)
+		if err != nil {
+			log.Printf("warning: could not re-register session %s after reconnect: %v", session.Code, err)
+			session.mu.Lock()
+			session.modeUnsettled = true
+			session.mu.Unlock()
+			if ctx.Err() != nil {
+				return
+			}
+			continue
+		}
+		session.mu.Lock()
+		session.modeUnsettled = false
+		session.mu.Unlock()
+		log.Printf("session re-registered after reconnect - code: %s", code)
+	}
+
+	if d.restorePending {
+		d.restoreSessions(ctx, false)
+	}
 }
 
 func (d *Daemon) loadSessionsFromStore(ctx context.Context) {

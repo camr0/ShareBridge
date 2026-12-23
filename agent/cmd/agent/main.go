@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"syscall"
 
 	"github.com/spf13/cobra"
 	"sharebridge/agent/internal/config"
@@ -82,21 +83,24 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 	d.SetWebServer(webServer)
 	webServer.SetDaemon(d)
 
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
 	errChan := d.Start(ctx)
 	log.Printf("daemon started — web UI at http://%s:%d", cfg.UIAddr, cfg.UIPort)
 
+	var runErr error
 	select {
 	case <-ctx.Done():
 		log.Println("shutting down...")
 	case err := <-errChan:
 		log.Printf("daemon error: %v", err)
+		runErr = err
+		cancel()
 	}
 
 	if err := d.Stop(); err != nil {
 		log.Printf("stop error: %v", err)
 	}
-	return nil
+	return runErr
 }
