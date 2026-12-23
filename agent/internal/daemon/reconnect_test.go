@@ -16,14 +16,17 @@ import (
 )
 
 type reconnectingSignalingMock struct {
-	mu           sync.Mutex
-	connectFn    func(ctx context.Context, attempt int) error
-	listenFn     func(ctx context.Context, attempt int) error
-	onMessage    func(signaling.Message)
-	registered   []signaling.RegisterShareOptions
-	connectCalls int
-	listenCalls  int
-	registerCh   chan signaling.RegisterShareOptions
+	mu            sync.Mutex
+	connectFn     func(ctx context.Context, attempt int) error
+	listenFn      func(ctx context.Context, attempt int) error
+	registerFn    func(ctx context.Context, opts signaling.RegisterShareOptions) (string, bool, error)
+	unregisterErr error
+	onMessage     func(signaling.Message)
+	registered    []signaling.RegisterShareOptions
+	unregistered  []string
+	connectCalls  int
+	listenCalls   int
+	registerCh    chan signaling.RegisterShareOptions
 }
 
 func (m *reconnectingSignalingMock) Connect(ctx context.Context) error {
@@ -63,12 +66,23 @@ func (m *reconnectingSignalingMock) RegisterShare(ctx context.Context, shareURL,
 func (m *reconnectingSignalingMock) RegisterShareWithOptions(ctx context.Context, opts signaling.RegisterShareOptions) (string, bool, error) {
 	m.mu.Lock()
 	m.registered = append(m.registered, opts)
+	fn := m.registerFn
 	ch := m.registerCh
 	m.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, opts)
+	}
 	if ch != nil {
 		ch <- opts
 	}
 	return opts.PreferredCode, true, nil
+}
+
+func (m *reconnectingSignalingMock) UnregisterShare(ctx context.Context, code string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.unregistered = append(m.unregistered, code)
+	return m.unregisterErr
 }
 
 func (m *reconnectingSignalingMock) DownloadComplete(ctx context.Context, code string, bytesTransferred int64) error {
@@ -202,11 +216,15 @@ func TestRunSignalingLoop_ReconnectsAndReregistersSessions(t *testing.T) {
 	// Verify live session metadata was preserved and modeUnsettled cleared.
 	live := d.GetSession("ALBUM123")
 	require.Same(t, sess, live)
+	require.Eventually(t, func() bool {
+		live.mu.Lock()
+		defer live.mu.Unlock()
+		return !live.modeUnsettled
+	}, 2*time.Second, 5*time.Millisecond)
 	live.mu.Lock()
 	require.Equal(t, 7, live.Downloads)
 	require.Equal(t, 42, live.Views)
 	require.Equal(t, "Summer Trip", live.Name)
-	require.False(t, live.modeUnsettled)
 	live.mu.Unlock()
 
 	// Backoff should grow between initial failure and failed reconnect attempt (1s±20% -> 2s±20%).
@@ -242,11 +260,13 @@ func TestRunSignalingLoop_ResetsBackoffAfterStableConnection(t *testing.T) {
 		},
 		listenFn: func(ctx context.Context, attempt int) error {
 			if attempt == 1 {
-				// Immediate drop — should NOT reset backoff.
+				// Stay up past stableAfter WITHOUT welcome — should NOT reset backoff.
+				time.Sleep(15 * time.Millisecond)
 				return io.EOF
 			}
 			if attempt == 2 {
-				// Stay up past stableAfter — SHOULD reset backoff before next drop.
+				// Authenticate and stay up past stableAfter — SHOULD reset backoff before next drop.
+				sig.emit(signaling.Message{Type: "welcome"})
 				time.Sleep(15 * time.Millisecond)
 				return io.EOF
 			}
@@ -325,4 +345,111 @@ func TestRunSignalingLoop_StopsDuringBackoffOnCancel(t *testing.T) {
 	sig.mu.Lock()
 	require.Equal(t, 0, sig.connectCalls, "should not dial again after cancel during backoff")
 	sig.mu.Unlock()
+}
+
+func TestRunSignalingLoop_DisconnectDuringReregisterAndPendingRemoval(t *testing.T) {
+	st := newMockStore()
+	cfgMgr := &mockConfigManager{cfg: &config.Config{SignalingURL: "wss://example.test", APIKey: "k"}}
+
+	reregStarted := make(chan struct{})
+	reregCanceled := make(chan struct{})
+	dropSecond := make(chan struct{})
+	thirdRegistered := make(chan signaling.RegisterShareOptions, 1)
+
+	var attemptMu sync.Mutex
+	reregAttempt := 0
+
+	sig := &reconnectingSignalingMock{
+		unregisterErr: errors.New("disconnected"),
+		listenFn: func(ctx context.Context, attempt int) error {
+			switch attempt {
+			case 1:
+				return io.EOF
+			case 2:
+				<-dropSecond
+				return io.EOF
+			default:
+				<-ctx.Done()
+				return ctx.Err()
+			}
+		},
+		registerFn: func(ctx context.Context, opts signaling.RegisterShareOptions) (string, bool, error) {
+			attemptMu.Lock()
+			reregAttempt++
+			n := reregAttempt
+			attemptMu.Unlock()
+			if n == 1 {
+				close(reregStarted)
+				<-ctx.Done()
+				close(reregCanceled)
+				return "", false, ctx.Err()
+			}
+			thirdRegistered <- opts
+			return opts.PreferredCode, true, nil
+		},
+	}
+
+	d, err := NewWithSignaling(cfgMgr, st, sig)
+	require.NoError(t, err)
+	d.waitReconnect = func(ctx context.Context, delay time.Duration) error { return nil }
+
+	// Revoking while unregister fails should queue pendingRemoval for retry on reconnect.
+	revoked := &Session{
+		Code:          "REVOKED1",
+		ShareURL:      "immich://REVOKED1",
+		ShareType:     "immich",
+		peers:         make(map[string]*peer.Peer),
+		relayChannels: make(map[string]relayTransferChannel),
+	}
+	d.addSession(revoked, false)
+	require.NoError(t, d.RevokeSession("REVOKED1"))
+	require.True(t, d.pendingRemoval["REVOKED1"])
+
+	active := &Session{
+		Code:          "ACTIVE01",
+		ShareURL:      "immich://ACTIVE01",
+		ShareType:     "immich",
+		peers:         make(map[string]*peer.Peer),
+		relayChannels: make(map[string]relayTransferChannel),
+	}
+	d.addSession(active, false)
+
+	sig.mu.Lock()
+	sig.unregisterErr = nil
+	sig.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_ = d.Start(ctx)
+
+	select {
+	case <-reregStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for first re-registration attempt")
+	}
+
+	// Drop connection mid-reregistration; connCtx should cancel and next reconnect should succeed.
+	close(dropSecond)
+
+	select {
+	case <-reregCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected in-flight reregisterSessions context to cancel on disconnect")
+	}
+
+	select {
+	case got := <-thirdRegistered:
+		require.Equal(t, "ACTIVE01", got.PreferredCode)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for retry re-registration on next reconnect")
+	}
+
+	require.Eventually(t, func() bool {
+		sig.mu.Lock()
+		defer sig.mu.Unlock()
+		return len(sig.unregistered) >= 2 && sig.unregistered[len(sig.unregistered)-1] == "REVOKED1"
+	}, 2*time.Second, 5*time.Millisecond)
+	require.NoError(t, d.lockShares(ctx))
+	require.NotContains(t, d.pendingRemoval, "REVOKED1")
+	d.unlockShares()
 }

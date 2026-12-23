@@ -478,7 +478,6 @@ func TestRegisterShareWithOptions_UnblocksOnDisconnect(t *testing.T) {
 
 func TestListen_ClosesOnPingFailure(t *testing.T) {
 	release := make(chan struct{})
-	defer close(release)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
@@ -494,6 +493,7 @@ func TestListen_ClosesOnPingFailure(t *testing.T) {
 		<-release
 	}))
 	defer server.Close()
+	defer close(release)
 
 	client := New("ws"+strings.TrimPrefix(server.URL, "http"), "key", "agent-1")
 	client.pingInterval = 25 * time.Millisecond

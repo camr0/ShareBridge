@@ -37,8 +37,10 @@ const (
 	challengeLifetime = 10 * time.Minute
 	// Shorter than the dashboard's 10 s write timeout, so the dialog gets an answer.
 	modeChangeTimeout = 8 * time.Second
-	// A signaling connection must stay up this long before reconnect backoff resets.
+	// A signaling connection must stay authenticated this long before reconnect backoff resets.
 	signalingStableThreshold = 10 * time.Second
+	// Per-attempt timeout for signaling reconnect dials.
+	signalingDialTimeout = 15 * time.Second
 )
 
 // ErrShareNotFound means the share was removed, for example by the Immich poller.
@@ -272,6 +274,7 @@ type Daemon struct {
 	visitors           visitorCache
 	startTime          time.Time
 	signalingConnected bool
+	authenticatedAt    time.Time
 	hasTURN            bool
 
 	nonces   map[string]nonceEntry // connID -> nonce
@@ -660,6 +663,7 @@ func (d *Daemon) finalizeRemovedSession(session *Session) {
 	}
 	if err := d.unregisterShare(context.Background(), session.Code); err != nil {
 		log.Printf("warning: could not unregister share %s: %v", session.Code, err)
+		d.pendingRemoval[session.Code] = true
 	}
 	if d.OnSessionRemoved != nil {
 		d.OnSessionRemoved(session.Code)
@@ -676,6 +680,7 @@ func (d *Daemon) handleSignalingMessage(msg signaling.Message) {
 		log.Println("agent authenticated with signaling server")
 		d.mu.Lock()
 		d.signalingConnected = true
+		d.authenticatedAt = time.Now()
 		d.hasTURN = hasTURNServer(d.signaling.GetICEServers())
 		d.mu.Unlock()
 	case "knock":
@@ -1024,10 +1029,13 @@ func waitWithContext(ctx context.Context, delay time.Duration) error {
 	}
 }
 
-func (d *Daemon) setSignalingConnected(connected bool) {
+func (d *Daemon) markSignalingDisconnected() time.Time {
 	d.mu.Lock()
-	d.signalingConnected = connected
-	d.mu.Unlock()
+	defer d.mu.Unlock()
+	authAt := d.authenticatedAt
+	d.signalingConnected = false
+	d.authenticatedAt = time.Time{}
+	return authAt
 }
 
 func (d *Daemon) runSignalingLoop(ctx context.Context) {
@@ -1041,7 +1049,6 @@ func (d *Daemon) runSignalingLoop(ctx context.Context) {
 		stableAfter = signalingStableThreshold
 	}
 
-	connectedAt := time.Now()
 	reconnected := false
 
 	for {
@@ -1065,14 +1072,13 @@ func (d *Daemon) runSignalingLoop(ctx context.Context) {
 			cancelConn()
 			<-reregDone
 		}
+		authAt := d.markSignalingDisconnected()
 		if ctx.Err() != nil {
-			d.setSignalingConnected(false)
 			return
 		}
 
-		d.setSignalingConnected(false)
 		log.Printf("signaling disconnected: %v", err)
-		if time.Since(connectedAt) >= stableAfter {
+		if !authAt.IsZero() && time.Since(authAt) >= stableAfter {
 			backoff.Reset()
 		}
 
@@ -1082,14 +1088,16 @@ func (d *Daemon) runSignalingLoop(ctx context.Context) {
 			if waitErr := waitFn(ctx, delay); waitErr != nil {
 				return
 			}
-			if err := d.signaling.Connect(ctx); err != nil {
+			dialCtx, dialCancel := context.WithTimeout(ctx, signalingDialTimeout)
+			err := d.signaling.Connect(dialCtx)
+			dialCancel()
+			if err != nil {
 				if ctx.Err() != nil {
 					return
 				}
 				log.Printf("signaling reconnect failed: %v", err)
 				continue
 			}
-			connectedAt = time.Now()
 			reconnected = true
 			log.Printf("reconnected to signaling server at %s", d.GetConfig().SignalingURL)
 			break

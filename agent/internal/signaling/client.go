@@ -58,6 +58,11 @@ const (
 	defaultPingTimeout  = 10 * time.Second
 )
 
+type regResponse struct {
+	msg Message
+	err error
+}
+
 // Client manages a WebSocket connection to the signaling server.
 type Client struct {
 	serverURL    string
@@ -74,7 +79,7 @@ type Client struct {
 	// RegisterShare call currently in flight. nil when no registration pending.
 	// All WebSocket reads go through Listen, so RegisterShare must not call
 	// conn.Read directly while Listen is running.
-	pendingReg   chan Message
+	pendingReg   chan regResponse
 	pendingRegMu sync.Mutex
 }
 
@@ -102,6 +107,14 @@ func (c *Client) setConn(conn *websocket.Conn) *websocket.Conn {
 	return old
 }
 
+func (c *Client) clearConnIf(conn *websocket.Conn) {
+	c.mu.Lock()
+	if c.conn == conn {
+		c.conn = nil
+	}
+	c.mu.Unlock()
+}
+
 func writeJSON(ctx context.Context, conn *websocket.Conn, msg any) error {
 	data, err := json.Marshal(msg)
 	if err != nil {
@@ -117,7 +130,7 @@ func (c *Client) failPendingReg(err error) {
 	c.pendingRegMu.Unlock()
 	if ch != nil {
 		select {
-		case ch <- Message{Type: "error", Err: fmt.Sprintf("connection closed: %v", err)}:
+		case ch <- regResponse{err: fmt.Errorf("connection closed: %w", err)}:
 		default:
 		}
 	}
@@ -165,7 +178,7 @@ func (c *Client) RegisterShare(ctx context.Context, shareURL, preferredCode stri
 }
 
 func (c *Client) RegisterShareWithOptions(ctx context.Context, opts RegisterShareOptions) (string, bool, error) {
-	responseCh := make(chan Message, 1)
+	responseCh := make(chan regResponse, 1)
 	c.pendingRegMu.Lock()
 	if c.pendingReg != nil {
 		c.pendingRegMu.Unlock()
@@ -207,10 +220,13 @@ func (c *Client) RegisterShareWithOptions(ctx context.Context, opts RegisterShar
 
 	select {
 	case resp := <-responseCh:
-		if resp.Type == "error" {
-			return "", false, fmt.Errorf("server error: %s", resp.Err)
+		if resp.err != nil {
+			return "", false, resp.err
 		}
-		return resp.Code, resp.Reconnected, nil
+		if resp.msg.Type == "error" {
+			return "", false, fmt.Errorf("server error: %s", resp.msg.Err)
+		}
+		return resp.msg.Code, resp.msg.Reconnected, nil
 	case <-ctx.Done():
 		return "", false, ctx.Err()
 	}
@@ -253,7 +269,10 @@ func (c *Client) Listen(ctx context.Context) error {
 	if conn == nil {
 		return fmt.Errorf("signaling client not connected")
 	}
-	defer conn.CloseNow()
+	defer func() {
+		conn.CloseNow()
+		c.clearConnIf(conn)
+	}()
 
 	pingInterval := c.pingInterval
 	if pingInterval <= 0 {
@@ -298,6 +317,8 @@ func (c *Client) Listen(ctx context.Context) error {
 	for {
 		_, data, err := conn.Read(ctx)
 		if err != nil {
+			conn.CloseNow()
+			c.clearConnIf(conn)
 			c.failPendingReg(err)
 			return err
 		}
@@ -330,7 +351,7 @@ func (c *Client) Listen(ctx context.Context) error {
 			c.pendingRegMu.Unlock()
 			if ch != nil {
 				select {
-				case ch <- msg:
+				case ch <- regResponse{msg: msg}:
 				default:
 				}
 				continue
