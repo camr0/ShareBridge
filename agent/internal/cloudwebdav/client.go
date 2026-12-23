@@ -3,6 +3,7 @@ package cloudwebdav
 import (
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -96,6 +97,59 @@ func New(shareType, shareURL string, allowedHosts []string, password string) (*C
 	}, nil
 }
 
+func (c *Client) do(req *http.Request) (*http.Response, error) {
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, c.sanitizeError(err)
+	}
+	return resp, nil
+}
+
+func (c *Client) sanitizeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	secrets := []string{c.token, c.password}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		safeURL := redactURL(urlErr.URL, secrets)
+		inner := urlErr.Err
+		if inner != nil {
+			redacted := redactSecrets(inner.Error(), secrets)
+			if redacted != inner.Error() {
+				inner = errors.New(redacted)
+			}
+		}
+		return fmt.Errorf("%s %s: %w", urlErr.Op, safeURL, inner)
+	}
+	redacted := redactSecrets(err.Error(), secrets)
+	if redacted != err.Error() {
+		return errors.New(redacted)
+	}
+	return err
+}
+
+func redactURL(raw string, secrets []string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "[redacted]"
+	}
+	u.RawQuery = ""
+	u.Fragment = ""
+	return redactSecrets(u.String(), secrets)
+}
+
+func redactSecrets(msg string, secrets []string) string {
+	for _, s := range secrets {
+		if s == "" {
+			continue
+		}
+		msg = strings.ReplaceAll(msg, s, "REDACTED")
+		msg = strings.ReplaceAll(msg, url.QueryEscape(s), "REDACTED")
+	}
+	return msg
+}
+
 func (c *Client) propfind(subpath, depth string) (*multistatus, error) {
 	requestURL := c.baseURL
 	if subpath != "" {
@@ -109,7 +163,7 @@ func (c *Client) propfind(subpath, depth string) (*multistatus, error) {
 	req.Header.Set("Depth", depth)
 	req.Header.Set("Content-Type", "application/xml")
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return nil, fmt.Errorf("PROPFIND request failed: %w", err)
 	}
@@ -154,7 +208,7 @@ func (c *Client) GetFile(name string, w io.Writer) (int64, error) {
 	}
 	req.SetBasicAuth(c.token, c.password)
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return 0, fmt.Errorf("GET request failed: %w", err)
 	}
@@ -204,7 +258,11 @@ func (c *Client) GetSHA1(subpath string) string {
 		params.Set("path", subpath)
 	}
 	endpoint := fmt.Sprintf("https://%s/apps/sharebridge/api/public/share-checksum?%s", u.Host, params.Encode())
-	resp, err := c.httpClient.Get(endpoint)
+	req, err := http.NewRequest("GET", endpoint, nil)
+	if err != nil {
+		return ""
+	}
+	resp, err := c.do(req)
 	if err != nil {
 		return ""
 	}
