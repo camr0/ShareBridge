@@ -257,6 +257,7 @@ func (c *Client) sendAndWait(ctx context.Context, expectedType, sendLabel, busyM
 		c.pendingRegMu.Unlock()
 	}()
 
+	conn := c.currentConn()
 	if err := c.Send(ctx, msg); err != nil {
 		return Message{}, fmt.Errorf("send %s: %w", sendLabel, err)
 	}
@@ -271,6 +272,12 @@ func (c *Client) sendAndWait(ctx context.Context, expectedType, sendLabel, busyM
 		}
 		return resp.msg, nil
 	case <-ctx.Done():
+		// Close the socket used for this request so a delayed reply cannot
+		// satisfy a subsequent request on the same connection.
+		if conn != nil {
+			c.clearConnIf(conn)
+			conn.CloseNow()
+		}
 		return Message{}, ctx.Err()
 	}
 }
@@ -299,6 +306,9 @@ func (c *Client) RegisterShareWithOptions(ctx context.Context, opts RegisterShar
 	resp, err := c.sendAndWait(ctx, "share_registered", "register_share", "registration already in progress", msg)
 	if err != nil {
 		return "", false, err
+	}
+	if opts.PreferredCode != "" && resp.Code != "" && resp.Code != opts.PreferredCode {
+		return "", false, fmt.Errorf("signaling server answered register for share %s instead of %s", resp.Code, opts.PreferredCode)
 	}
 	return resp.Code, resp.Reconnected, nil
 }

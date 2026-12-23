@@ -659,3 +659,102 @@ func TestConnect_ReconnectsSafely(t *testing.T) {
 		t.Fatalf("got code=%q reconnected=%v, want RECONN01 true", code, reconnected)
 	}
 }
+
+func TestRegisterShareWithOptions_RejectsMismatchedCode(t *testing.T) {
+	server := newRegisterShareTestServer(t, func(t *testing.T, raw []byte) []byte {
+		return []byte(`{"type":"share_registered","code":"WRONG123"}`)
+	})
+	defer server.Close()
+
+	client := New(strings.Replace(server.URL, "http://", "ws://", 1), "api", "agent")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := client.Connect(ctx); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	go client.Listen(ctx)
+
+	_, _, err := client.RegisterShareWithOptions(ctx, RegisterShareOptions{
+		ShareURL:      "immich://WANTED12",
+		PreferredCode: "WANTED12",
+		ShareType:     "immich",
+	})
+	if err == nil {
+		t.Fatal("expected error for mismatched share code")
+	}
+	if !strings.Contains(err.Error(), "WRONG123") || !strings.Contains(err.Error(), "WANTED12") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestSendAndWait_ClosesConnOnTimeoutToPreventStaleReply(t *testing.T) {
+	firstReqReceived := make(chan struct{})
+	releaseLateReply := make(chan struct{})
+	defer close(releaseLateReply)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Fatalf("Accept: %v", err)
+		}
+		defer conn.CloseNow()
+
+		ctx := r.Context()
+		if _, _, err := conn.Read(ctx); err != nil { // hello
+			return
+		}
+		if _, _, err := conn.Read(ctx); err != nil { // first register_share
+			return
+		}
+		close(firstReqReceived)
+
+		<-releaseLateReply
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"share_registered","code":"SAME0001"}`))
+	}))
+	defer server.Close()
+
+	client := New("ws"+strings.TrimPrefix(server.URL, "http"), "api", "agent")
+	if err := client.Connect(context.Background()); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	listenErr := make(chan error, 1)
+	go func() { listenErr <- client.Listen(context.Background()) }()
+
+	firstCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, _, err := client.RegisterShareWithOptions(firstCtx, RegisterShareOptions{
+		ShareURL:      "immich://SAME0001",
+		PreferredCode: "SAME0001",
+		ShareType:     "immich",
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("first RegisterShareWithOptions err = %v, want context.DeadlineExceeded", err)
+	}
+
+	select {
+	case <-firstReqReceived:
+	case <-time.After(time.Second):
+		t.Fatal("server never received first register_share")
+	}
+
+	// Listen must exit because sendAndWait closed the socket on timeout.
+	select {
+	case err := <-listenErr:
+		if err == nil {
+			t.Fatal("expected Listen to return error after timeout closed connection")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Listen did not exit after sendAndWait timed out")
+	}
+
+	// A follow-up same-code request on the client must fail as not connected
+	// instead of consuming a delayed reply from the timed-out request.
+	_, _, err = client.RegisterShareWithOptions(context.Background(), RegisterShareOptions{
+		ShareURL:      "immich://SAME0001",
+		PreferredCode: "SAME0001",
+		ShareType:     "immich",
+	})
+	if err == nil || !strings.Contains(err.Error(), "not connected") {
+		t.Fatalf("second RegisterShareWithOptions err = %v, want not connected", err)
+	}
+}
