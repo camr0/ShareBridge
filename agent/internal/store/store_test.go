@@ -341,8 +341,12 @@ func TestListSessions(t *testing.T) {
 // TestSaveSession_FilePermissions verifies that sessions.json is created with
 // 0600 permissions (readable and writable only by owner).
 func TestSaveSession_FilePermissions(t *testing.T) {
-	store := newTempStore(t)
-	tmpDir := filepath.Dir(store.filePath)
+	tmpDir := t.TempDir()
+	t.Setenv("SHAREBRIDGE_DATA_DIR", tmpDir)
+	store, err := New()
+	if err != nil {
+		t.Fatalf("New() failed: %v", err)
+	}
 
 	// Trigger file creation by saving a session
 	session := SessionEntry{
@@ -415,8 +419,12 @@ func TestSaveSession_UpdatesExisting(t *testing.T) {
 // when the file becomes corrupted after the store was created (mid-run).
 // This should not panic.
 func TestGetSession_MidRunCorruption(t *testing.T) {
-	store := newTempStore(t)
-	tmpDir := filepath.Dir(store.filePath)
+	tmpDir := t.TempDir()
+	t.Setenv("SHAREBRIDGE_DATA_DIR", tmpDir)
+	store, err := New()
+	if err != nil {
+		t.Fatalf("New() failed: %v", err)
+	}
 
 	session := SessionEntry{
 		Code:      "validcode",

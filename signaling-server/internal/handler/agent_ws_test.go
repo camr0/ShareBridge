@@ -137,6 +137,7 @@ func dialAgentAndHello(t *testing.T, serverURL, apiKey, agentID string) *websock
 	ctx := context.Background()
 	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(serverURL, "http")+"/ws/agent?api_key="+apiKey, nil)
 	require.NoError(t, err)
+	t.Cleanup(func() { conn.CloseNow() })
 	require.NoError(t, conn.Write(ctx, websocket.MessageText, []byte(fmt.Sprintf(`{"type":"hello","agent_id":%q}`, agentID))))
 	_, _, err = conn.Read(ctx)
 	require.NoError(t, err)
@@ -481,12 +482,14 @@ func setupAuthOKFlow(t *testing.T, f authOKFixture) (*websocket.Conn, *websocket
 
 	_, knockMsg, err := agentConn.Read(ctx)
 	require.NoError(t, err)
+	assert.Contains(t, string(knockMsg), `"type":"knock"`)
 	connID := extractJSONField(t, knockMsg, "conn_id")
 	require.NotEmpty(t, connID)
 
 	require.NoError(t, agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"nonce","conn_id":"`+connID+`","value":"testnonce","has_password":false}`)))
-	_, _, err = browserConn.Read(ctx) // nonce
+	_, nonceMsg, err := browserConn.Read(ctx) // nonce
 	require.NoError(t, err)
+	assert.Contains(t, string(nonceMsg), `"type":"nonce"`)
 
 	require.NoError(t, agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"auth_ok","conn_id":"`+connID+`","code":"`+f.code+`"}`)))
 	return agentConn, browserConn, connID
