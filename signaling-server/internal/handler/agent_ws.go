@@ -21,7 +21,6 @@ import (
 	"sharebridge/server/internal/hub"
 	"sharebridge/server/internal/middleware"
 	"sharebridge/server/internal/relay"
-	"sharebridge/server/internal/turn"
 )
 
 type agentMsg struct {
@@ -257,7 +256,7 @@ func handleHello(ctx context.Context, conn *websocket.Conn, h *hub.Hub, apiKeyID
 	log.Printf("agent hello received: api_key_id=%s agent_id=%s", apiKeyID, agentID)
 	h.SendDirect(ctx, conn, map[string]any{
 		"type":        "welcome",
-		"ice_servers": turn.BuildICEConfig(&turn.ICEConfigRequest{STUNURL: cfg.STUNURL}),
+		"ice_servers": buildICEConfig(cfg.STUNURL),
 	})
 }
 

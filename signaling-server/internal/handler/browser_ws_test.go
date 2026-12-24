@@ -252,7 +252,6 @@ func TestBrowserWS_QuotaExceeded_SendsSTUNOnly(t *testing.T) {
 	_, data, err = conn.Read(ctx)
 	require.NoError(t, err)
 
-	// Should receive ice_config with only STUN servers (no TURN)
 	assert.Contains(t, string(data), `"type":"ice_config"`)
 	assert.Contains(t, string(data), `"ice_servers"`)
 	assert.Contains(t, string(data), `"relay_quota_exceeded"`)
@@ -318,12 +317,10 @@ func TestBrowserWS_QuotaNotExceeded_SendsSTUNOnlyICE(t *testing.T) {
 	_, data, err = conn.Read(ctx)
 	require.NoError(t, err)
 
-	// Should receive ice_config with STUN-only servers (TURN removed)
 	assert.Contains(t, string(data), `"type":"ice_config"`)
 	assert.Contains(t, string(data), `"ice_servers"`)
 	// Should NOT have relay_quota_exceeded
 	assert.NotContains(t, string(data), `"relay_quota_exceeded"`)
-	// Should NOT have TURN credentials (STUN-only after TURN removal)
 	assert.NotContains(t, string(data), `"username"`)
 	assert.NotContains(t, string(data), `"credential"`)
 }
@@ -437,7 +434,7 @@ func TestBrowserWS_RelayOnlyAnnotatesIceConfig(t *testing.T) {
 	assert.Contains(t, string(nonceMsg), `"value":"relaynonce"`)
 }
 
-func TestBrowserWS_IceConfigIsStunOnlyWithoutTurnFields(t *testing.T) {
+func TestBrowserWS_IceConfigIsStunOnly(t *testing.T) {
 	app, cleanup := setupBrowserTestApp(t)
 	defer cleanup()
 
@@ -481,7 +478,6 @@ func TestBrowserWS_IceConfigIsStunOnlyWithoutTurnFields(t *testing.T) {
 	require.NoError(t, err)
 	defer browserConn.CloseNow()
 
-	// First message should be ice_config with STUN-only (no TURN credentials)
 	_, firstMsg, err := browserConn.Read(ctx)
 	require.NoError(t, err)
 
@@ -489,7 +485,6 @@ func TestBrowserWS_IceConfigIsStunOnlyWithoutTurnFields(t *testing.T) {
 	assert.Contains(t, string(firstMsg), `"type":"ice_config"`)
 	assert.Contains(t, string(firstMsg), `"ice_servers"`)
 
-	// Verify no TURN credentials are present (no username/credential fields in ice_servers)
 	assert.NotContains(t, string(firstMsg), `"username"`)
 	assert.NotContains(t, string(firstMsg), `"credential"`)
 }

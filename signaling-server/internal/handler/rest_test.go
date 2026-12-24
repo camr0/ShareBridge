@@ -79,3 +79,9 @@ func TestServeFileNoCache_DisablesCachingForHTMLShell(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
 }
+
+func TestBuildICEConfig(t *testing.T) {
+	const url = "stun:stun.example.com:3478"
+	servers := buildICEConfig(url)
+	require.Equal(t, []iceServer{{URLs: []string{url}}}, servers)
+}

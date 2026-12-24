@@ -14,7 +14,6 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 	"sharebridge/server/internal/config"
 	"sharebridge/server/internal/hub"
-	"sharebridge/server/internal/turn"
 )
 
 type browserMsg struct {
@@ -92,7 +91,7 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 		immichPasswordRequired := sessionRecord.GetString("share_type") == "immich" && sessionRecord.GetBool("is_password_protected")
 		iceMsg := map[string]any{
 			"type":            "ice_config",
-			"ice_servers":     turn.BuildICEConfig(&turn.ICEConfigRequest{STUNURL: cfg.STUNURL}),
+			"ice_servers":     buildICEConfig(cfg.STUNURL),
 			"relay_only":      relayOnly,
 			"immich_password": immichPasswordRequired,
 		}

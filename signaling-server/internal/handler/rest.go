@@ -16,6 +16,14 @@ func jsonErr(e *core.RequestEvent, status int, msg string) error {
 	return e.JSON(status, map[string]string{"error": msg})
 }
 
+type iceServer struct {
+	URLs []string `json:"urls"`
+}
+
+func buildICEConfig(stunURL string) []iceServer {
+	return []iceServer{{URLs: []string{stunURL}}}
+}
+
 func sendWSError(ctx context.Context, h *hub.Hub, conn *websocket.Conn, msg string) {
 	h.SendDirect(ctx, conn, map[string]string{"type": "error", "message": msg})
 }

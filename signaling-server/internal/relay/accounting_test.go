@@ -36,7 +36,6 @@ func createRelayTestAccountWithQuota(app core.App, email string, quotaGB float64
 	user.Set("current_period_usage_gb", usageGB)
 	user.Set("quota_period_start", time.Now().UTC())
 	user.Set("quota_period_end", time.Now().UTC().Add(30*24*time.Hour))
-	user.Set("turn_baseline_bytes", 0.0)
 	if err := app.Save(user); err != nil {
 		return nil, err
 	}
