@@ -20,17 +20,18 @@ type SecureRelayConfig struct {
 }
 
 type SecureRelayChannel struct {
-	cfg       SecureRelayConfig
-	static    noise.DHKey
-	conn      *websocket.Conn
-	send      *noise.CipherState
-	recv      *noise.CipherState
-	assembler fragmentAssembler
-	scheduler *multilane.Scheduler
-	endpoints map[multilane.Lane]*relayEndpoint
-	closeOnce sync.Once
-	closeMu   sync.Mutex
-	closed    bool
+	cfg              SecureRelayConfig
+	static           noise.DHKey
+	conn             *websocket.Conn
+	send             *noise.CipherState
+	recv             *noise.CipherState
+	assembler        fragmentAssembler
+	scheduler        *multilane.Scheduler
+	endpoints        map[multilane.Lane]*relayEndpoint
+	closeMu          sync.Mutex
+	closed           bool
+	activeDeliveries int
+	closeNotified    bool
 
 	onOpen         func()
 	onClose        func()
@@ -85,7 +86,7 @@ func (c *SecureRelayChannel) AddOnClose(handler func()) {
 		return
 	}
 	c.closeMu.Lock()
-	if c.closed {
+	if c.closeNotified {
 		c.closeMu.Unlock()
 		handler()
 		return
@@ -305,20 +306,64 @@ func (c *SecureRelayChannel) isClosed() bool {
 	return closed
 }
 
-func (c *SecureRelayChannel) notifyClose() {
-	var callbacks []func()
-	c.closeOnce.Do(func() {
-		c.closeMu.Lock()
-		c.closed = true
-		if c.onClose != nil {
-			callbacks = append(callbacks, c.onClose)
-		}
-		callbacks = append(callbacks, c.closeListeners...)
+// beginDelivery admits an inbound message delivery only if close has not been
+// initiated. Delivery admission and close notification serialize on closeMu so
+// no handler can start after close begins, and close callbacks are deferred
+// until all admitted deliveries finish in endDelivery.
+func (c *SecureRelayChannel) beginDelivery() bool {
+	c.closeMu.Lock()
+	if c.closed {
 		c.closeMu.Unlock()
-	})
+		return false
+	}
+	c.activeDeliveries++
+	c.closeMu.Unlock()
+	return true
+}
+
+func (c *SecureRelayChannel) endDelivery() {
+	var callbacks []func()
+	c.closeMu.Lock()
+	c.activeDeliveries--
+	if c.activeDeliveries == 0 && c.closed && !c.closeNotified {
+		callbacks = c.takeCloseCallbacksLocked()
+	}
+	c.closeMu.Unlock()
 	for _, callback := range callbacks {
 		callback()
 	}
+}
+
+// notifyClose marks the channel closed and fires close callbacks once no
+// admitted deliveries remain in flight. Because closeMu is never held across
+// callbacks and notifyClose does not block on activeDeliveries, re-entrant
+// Close() calls from inside a delivery handler or close callback cannot
+// deadlock; the last finishing delivery fires the deferred close callbacks.
+func (c *SecureRelayChannel) notifyClose() {
+	var callbacks []func()
+	c.closeMu.Lock()
+	c.closed = true
+	if c.activeDeliveries == 0 && !c.closeNotified {
+		callbacks = c.takeCloseCallbacksLocked()
+	}
+	c.closeMu.Unlock()
+	for _, callback := range callbacks {
+		callback()
+	}
+}
+
+func (c *SecureRelayChannel) takeCloseCallbacksLocked() []func() {
+	c.closeNotified = true
+	callbacks := make([]func(), 0, 1+len(c.closeListeners))
+	if c.onClose != nil {
+		callbacks = append(callbacks, c.onClose)
+		c.onClose = nil
+	}
+	if len(c.closeListeners) > 0 {
+		callbacks = append(callbacks, c.closeListeners...)
+		c.closeListeners = nil
+	}
+	return callbacks
 }
 
 type relayEndpoint struct {
@@ -366,8 +411,14 @@ func (e *relayEndpoint) deliver(payload []byte) {
 	e.mu.RLock()
 	handler := e.onMessage
 	e.mu.RUnlock()
-	if handler == nil || (e.owner != nil && e.owner.isClosed()) {
+	if handler == nil {
 		return
+	}
+	if e.owner != nil {
+		if !e.owner.beginDelivery() {
+			return
+		}
+		defer e.owner.endDelivery()
 	}
 	handler(append([]byte(nil), payload...))
 }

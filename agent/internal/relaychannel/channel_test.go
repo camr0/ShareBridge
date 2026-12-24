@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -257,80 +258,282 @@ func TestSecureRelayChannelOnCloseMayCallCloseReentrantly(t *testing.T) {
 }
 
 func TestSecureRelayEndpointDoesNotDeliverAfterClose(t *testing.T) {
-	channel, err := NewSecureRelayChannel(SecureRelayConfig{
-		RelayURL:      "ws://relay.test",
-		RelayJWT:      "token",
-		StaticPrivate: mustGenerateKey(),
-	})
-	if err != nil {
-		t.Fatalf("NewSecureRelayChannel: %v", err)
-	}
+	t.Run("suppresses delivery after close", func(t *testing.T) {
+		channel, err := NewSecureRelayChannel(SecureRelayConfig{
+			RelayURL:      "ws://relay.test",
+			RelayJWT:      "token",
+			StaticPrivate: mustGenerateKey(),
+		})
+		if err != nil {
+			t.Fatalf("NewSecureRelayChannel: %v", err)
+		}
 
-	endpoint := channel.endpoints[multilane.LaneControl]
-	var delivered atomic.Int32
-	endpoint.SetOnMessage(func([]byte) {
-		delivered.Add(1)
-	})
+		endpoint := channel.endpoints[multilane.LaneControl]
+		var delivered atomic.Int32
+		endpoint.SetOnMessage(func([]byte) {
+			delivered.Add(1)
+		})
 
-	endpoint.deliver([]byte("before"))
-	if got := delivered.Load(); got != 1 {
-		t.Fatalf("delivered before Close = %d, want 1", got)
-	}
+		endpoint.deliver([]byte("before"))
+		if got := delivered.Load(); got != 1 {
+			t.Fatalf("delivered before Close = %d, want 1", got)
+		}
 
-	if err := channel.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	endpoint.deliver([]byte("after-close"))
-	if got := delivered.Load(); got != 1 {
-		t.Fatalf("delivered after Close = %d, want 1", got)
-	}
-
-	// Concurrent Close and deliver must be race-free and deadlock-free.
-	raceChannel, err := NewSecureRelayChannel(SecureRelayConfig{
-		RelayURL:      "ws://relay.test",
-		RelayJWT:      "token",
-		StaticPrivate: mustGenerateKey(),
-	})
-	if err != nil {
-		t.Fatalf("NewSecureRelayChannel: %v", err)
-	}
-	raceEndpoint := raceChannel.endpoints[multilane.LaneControl]
-	var closed atomic.Bool
-	raceChannel.SetOnClose(func() {
-		closed.Store(true)
-	})
-	raceEndpoint.SetOnMessage(func([]byte) {
-		// Intentionally exercises handler execution alongside concurrent Close.
+		if err := channel.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		endpoint.deliver([]byte("after-close"))
+		if got := delivered.Load(); got != 1 {
+			t.Fatalf("delivered after Close = %d, want 1", got)
+		}
 	})
 
-	var wg sync.WaitGroup
-	for i := 0; i < 8; i++ {
+	t.Run("close defers callbacks until blocked delivery finishes and blocks new deliveries", func(t *testing.T) {
+		channel, err := NewSecureRelayChannel(SecureRelayConfig{
+			RelayURL:      "ws://relay.test",
+			RelayJWT:      "token",
+			StaticPrivate: mustGenerateKey(),
+		})
+		if err != nil {
+			t.Fatalf("NewSecureRelayChannel: %v", err)
+		}
+
+		endpoint := channel.endpoints[multilane.LaneControl]
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		deliverDone := make(chan struct{})
+		closeReturned := make(chan struct{})
+		onCloseFired := make(chan struct{}, 1)
+		listenerFired := make(chan struct{}, 1)
+		lateListenerFired := make(chan struct{}, 1)
+
+		var handlerCalls atomic.Int32
+		var handlerExited atomic.Bool
+		var closeRanWhileHandlerActive atomic.Bool
+
+		channel.SetOnClose(func() {
+			if !handlerExited.Load() {
+				closeRanWhileHandlerActive.Store(true)
+			}
+			onCloseFired <- struct{}{}
+		})
+		channel.AddOnClose(func() {
+			if !handlerExited.Load() {
+				closeRanWhileHandlerActive.Store(true)
+			}
+			listenerFired <- struct{}{}
+		})
+		endpoint.SetOnMessage(func([]byte) {
+			if handlerCalls.Add(1) == 1 {
+				close(entered)
+				<-release
+				handlerExited.Store(true)
+			}
+		})
+
+		go func() {
+			endpoint.deliver([]byte("in-flight"))
+			close(deliverDone)
+		}()
+
+		select {
+		case <-entered:
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for delivery handler to enter")
+		}
+
+		go func() {
+			_ = channel.Close()
+			close(closeReturned)
+		}()
+
+		select {
+		case <-closeReturned:
+		case <-time.After(time.Second):
+			t.Fatal("Close blocked on in-flight delivery")
+		}
+
+		// Close callbacks and listeners added while draining must not run until
+		// the admitted delivery returns.
+		channel.AddOnClose(func() {
+			if !handlerExited.Load() {
+				closeRanWhileHandlerActive.Store(true)
+			}
+			lateListenerFired <- struct{}{}
+		})
+
+		// New deliveries arriving after Close must be suppressed immediately.
+		endpoint.deliver([]byte("during-drain"))
+		if got := handlerCalls.Load(); got != 1 {
+			t.Fatalf("handler calls during drain = %d, want 1", got)
+		}
+
+		select {
+		case <-onCloseFired:
+			t.Fatal("onClose ran while admitted delivery handler was still active")
+		case <-listenerFired:
+			t.Fatal("close listener ran while admitted delivery handler was still active")
+		case <-lateListenerFired:
+			t.Fatal("late close listener ran while admitted delivery handler was still active")
+		case <-time.After(25 * time.Millisecond):
+		}
+
+		close(release)
+
+		for name, ch := range map[string]<-chan struct{}{
+			"deliver":      deliverDone,
+			"onClose":      onCloseFired,
+			"listener":     listenerFired,
+			"lateListener": lateListenerFired,
+		} {
+			select {
+			case <-ch:
+			case <-time.After(time.Second):
+				t.Fatalf("timed out waiting for %s after releasing handler", name)
+			}
+		}
+
+		if closeRanWhileHandlerActive.Load() {
+			t.Fatal("close callback ran before admitted delivery handler exited")
+		}
+		endpoint.deliver([]byte("after-drain"))
+		if got := handlerCalls.Load(); got != 1 {
+			t.Fatalf("handler calls after drain = %d, want 1", got)
+		}
+	})
+
+	t.Run("reentrant close from delivery handler does not deadlock", func(t *testing.T) {
+		channel, err := NewSecureRelayChannel(SecureRelayConfig{
+			RelayURL:      "ws://relay.test",
+			RelayJWT:      "token",
+			StaticPrivate: mustGenerateKey(),
+		})
+		if err != nil {
+			t.Fatalf("NewSecureRelayChannel: %v", err)
+		}
+
+		endpoint := channel.endpoints[multilane.LaneControl]
+		onCloseFired := make(chan struct{}, 1)
+		deliverDone := make(chan struct{})
+		var handlerCalls atomic.Int32
+		var onCloseCalls atomic.Int32
+		var onCloseRanBeforeHandlerReturn atomic.Bool
+
+		channel.SetOnClose(func() {
+			onCloseCalls.Add(1)
+			onCloseFired <- struct{}{}
+		})
+		endpoint.SetOnMessage(func([]byte) {
+			handlerCalls.Add(1)
+			_ = channel.Close()
+			if onCloseCalls.Load() != 0 {
+				onCloseRanBeforeHandlerReturn.Store(true)
+			}
+		})
+
+		go func() {
+			endpoint.deliver([]byte("reentrant"))
+			close(deliverDone)
+		}()
+
+		select {
+		case <-deliverDone:
+		case <-time.After(time.Second):
+			t.Fatal("deliver deadlocked on re-entrant Close")
+		}
+		select {
+		case <-onCloseFired:
+		case <-time.After(time.Second):
+			t.Fatal("onClose did not fire after re-entrant Close")
+		}
+
+		if onCloseRanBeforeHandlerReturn.Load() {
+			t.Fatal("onClose ran synchronously before re-entrant handler returned")
+		}
+		if got := onCloseCalls.Load(); got != 1 {
+			t.Fatalf("onClose calls = %d, want 1", got)
+		}
+		endpoint.deliver([]byte("after-reentrant-close"))
+		if got := handlerCalls.Load(); got != 1 {
+			t.Fatalf("handler calls = %d, want 1", got)
+		}
+	})
+
+	t.Run("concurrent deliver and close never overlap close callbacks", func(t *testing.T) {
+		raceChannel, err := NewSecureRelayChannel(SecureRelayConfig{
+			RelayURL:      "ws://relay.test",
+			RelayJWT:      "token",
+			StaticPrivate: mustGenerateKey(),
+		})
+		if err != nil {
+			t.Fatalf("NewSecureRelayChannel: %v", err)
+		}
+		raceEndpoint := raceChannel.endpoints[multilane.LaneControl]
+
+		var onCloseStarted atomic.Bool
+		var activeHandlers atomic.Int32
+		var startedAfterOnClose atomic.Int32
+		var finishedAfterOnClose atomic.Int32
+		var activeDuringOnClose atomic.Int32
+
+		raceChannel.SetOnClose(func() {
+			onCloseStarted.Store(true)
+			if activeHandlers.Load() != 0 {
+				activeDuringOnClose.Add(1)
+			}
+		})
+		raceEndpoint.SetOnMessage(func([]byte) {
+			if onCloseStarted.Load() {
+				startedAfterOnClose.Add(1)
+			}
+			activeHandlers.Add(1)
+			defer activeHandlers.Add(-1)
+			runtime.Gosched()
+			if onCloseStarted.Load() {
+				finishedAfterOnClose.Add(1)
+			}
+		})
+
+		var wg sync.WaitGroup
+		for i := 0; i < 8; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for j := 0; j < 100; j++ {
+					raceEndpoint.deliver([]byte("msg"))
+				}
+			}()
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for j := 0; j < 100; j++ {
-				raceEndpoint.deliver([]byte("msg"))
-			}
+			runtime.Gosched()
+			_ = raceChannel.Close()
 		}()
-	}
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		_ = raceChannel.Close()
-	}()
-	wg.Wait()
+		wg.Wait()
 
-	if !closed.Load() {
-		t.Fatal("onClose was not called")
-	}
-	var afterRace atomic.Int32
-	raceEndpoint.SetOnMessage(func([]byte) {
-		afterRace.Add(1)
+		if !onCloseStarted.Load() {
+			t.Fatal("onClose was not called")
+		}
+		if got := startedAfterOnClose.Load(); got != 0 {
+			t.Fatalf("handlers started after onClose = %d, want 0", got)
+		}
+		if got := finishedAfterOnClose.Load(); got != 0 {
+			t.Fatalf("handlers finished after onClose = %d, want 0", got)
+		}
+		if got := activeDuringOnClose.Load(); got != 0 {
+			t.Fatalf("active handlers observed during onClose = %d, want 0", got)
+		}
+
+		var afterRace atomic.Int32
+		raceEndpoint.SetOnMessage(func([]byte) {
+			afterRace.Add(1)
+		})
+		raceEndpoint.deliver([]byte("after-race-close"))
+		if got := afterRace.Load(); got != 0 {
+			t.Fatalf("delivered after concurrent Close = %d, want 0", got)
+		}
 	})
-	raceEndpoint.deliver([]byte("after-race-close"))
-	if got := afterRace.Load(); got != 0 {
-		t.Fatalf("delivered after concurrent Close = %d, want 0", got)
-	}
 }
 
 func TestSecureRelayChannel_HandshakeAndRoundTrip(t *testing.T) {
