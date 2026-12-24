@@ -326,9 +326,9 @@ func (c *SecureRelayChannel) isClosed() bool {
 }
 
 // beginDelivery admits an inbound message delivery only if close has not been
-// initiated. Delivery admission and close notification serialize on closeMu so
-// no handler can start after close begins, and close callbacks are deferred
-// until all admitted deliveries finish in endDelivery.
+// initiated. Delivery admission and close initiation serialize on closeMu so
+// once closed is true no new delivery is admitted, and close callbacks are
+// deferred until all already-admitted deliveries finish in endDelivery.
 func (c *SecureRelayChannel) beginDelivery() bool {
 	c.closeMu.Lock()
 	if c.closed {
