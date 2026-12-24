@@ -192,64 +192,38 @@ func TestCheckRelayQuota_NotExceeded(t *testing.T) {
 	assert.True(t, periodEnd.After(time.Now()), "Period end should be in the future")
 }
 
-func TestBrowserWS_QuotaExceeded_SendsSTUNOnly(t *testing.T) {
-	app, cleanup := setupBrowserTestApp(t)
-	defer cleanup()
+func setupQuotaBrowserSession(t *testing.T, email string, quotaGB, usageGB float64, agentID, code string, configure func(*core.Record)) (*websocket.Conn, *websocket.Conn) {
+	t.Helper()
+	app, serverURL, cleanup := setupBrowserWSTest(t)
+	t.Cleanup(cleanup)
 
-	// Create test user with exceeded quota
-	user, err := createTestAccountWithQuota(app, "quotauser@example.com", 5.0, 6.0)
+	user, err := createTestAccountWithQuota(app, email, quotaGB, usageGB)
 	require.NoError(t, err)
-
-	apiKey, err := createTestAPIKeyForUser(app, user.Id, "quotasecret")
+	apiKey, err := createTestAPIKeyForUser(app, user.Id, "secret")
 	require.NoError(t, err)
-
-	_, err = createTestSessionWithAPIKey(app, apiKey.Id, "quota-agent", "QUOTA001")
+	session, err := createTestSessionWithAPIKey(app, apiKey.Id, agentID, code)
 	require.NoError(t, err)
-
-	h := hub.New()
-	cfg := config.Load()
-	reg := relay.NewRegistry(2 * time.Second)
-
-	// First connect an agent to the hub
-	fullKey := apiKey.Id + ".quotasecret"
-	authMiddleware := middleware.APIKeyAuth(app)
-	agentHandler := AgentWS(app, h, reg, cfg)
-	mux := http.NewServeMux()
-	mux.Handle("/ws/agent", authMiddleware(http.HandlerFunc(agentHandler)))
-	mux.Handle("/ws/client", http.HandlerFunc(BrowserWS(app, h, cfg)))
-
-	server := httptest.NewServer(mux)
-	defer server.Close()
+	if configure != nil {
+		configure(session)
+		require.NoError(t, app.Save(session))
+	}
 
 	ctx := context.Background()
-
-	// Connect agent first
-	agentConn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/agent?api_key="+fullKey, nil)
-	require.NoError(t, err)
-	defer agentConn.CloseNow()
-
-	// Send hello from agent
-	err = agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"hello","version":"1.0","agent_id":"quota-agent"}`))
-	require.NoError(t, err)
-
-	// Read welcome
-	_, _, err = agentConn.Read(ctx)
-	require.NoError(t, err)
-
-	// Register the share code
-	err = agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"register_share","share_url":"ocs://test.com","code":"QUOTA001"}`))
-	require.NoError(t, err)
+	agentConn := dialAgentAndHello(t, serverURL, apiKey.Id+".secret", agentID)
+	t.Cleanup(func() { agentConn.CloseNow() })
+	require.NoError(t, agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"register_share","share_url":"ocs://test.com","code":"`+code+`"}`)))
 	_, data, err := agentConn.Read(ctx)
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `"type":"share_registered"`)
 
-	// Now connect browser
-	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/client?session=QUOTA001", nil)
-	require.NoError(t, err)
-	defer conn.CloseNow()
+	browserConn := dialBrowser(t, serverURL, code)
+	t.Cleanup(func() { browserConn.CloseNow() })
+	return agentConn, browserConn
+}
 
-	// First message should be ice_config
-	_, data, err = conn.Read(ctx)
+func TestBrowserWS_QuotaExceeded_SendsSTUNOnly(t *testing.T) {
+	_, conn := setupQuotaBrowserSession(t, "quotauser@example.com", 5.0, 6.0, "quota-agent", "QUOTA001", nil)
+	_, data, err := conn.Read(context.Background())
 	require.NoError(t, err)
 
 	assert.Contains(t, string(data), `"type":"ice_config"`)
@@ -258,163 +232,29 @@ func TestBrowserWS_QuotaExceeded_SendsSTUNOnly(t *testing.T) {
 }
 
 func TestBrowserWS_QuotaNotExceeded_SendsSTUNOnlyICE(t *testing.T) {
-	app, cleanup := setupBrowserTestApp(t)
-	defer cleanup()
-
-	// Create test user with available quota
-	user, err := createTestAccountWithQuota(app, "normaluser@example.com", 100.0, 5.0)
-	require.NoError(t, err)
-
-	apiKey, err := createTestAPIKeyForUser(app, user.Id, "normalsecret")
-	require.NoError(t, err)
-
-	_, err = createTestSessionWithAPIKey(app, apiKey.Id, "normal-agent", "NORMAL001")
-	require.NoError(t, err)
-
-	h := hub.New()
-	cfg := config.Load()
-	reg := relay.NewRegistry(2 * time.Second)
-
-	// First connect an agent to the hub
-	fullKey := apiKey.Id + ".normalsecret"
-	authMiddleware := middleware.APIKeyAuth(app)
-	agentHandler := AgentWS(app, h, reg, cfg)
-	mux := http.NewServeMux()
-	mux.Handle("/ws/agent", authMiddleware(http.HandlerFunc(agentHandler)))
-	mux.Handle("/ws/client", http.HandlerFunc(BrowserWS(app, h, cfg)))
-
-	server := httptest.NewServer(mux)
-	defer server.Close()
-
-	ctx := context.Background()
-
-	// Connect agent first
-	agentConn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/agent?api_key="+fullKey, nil)
-	require.NoError(t, err)
-	defer agentConn.CloseNow()
-
-	// Send hello from agent
-	err = agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"hello","version":"1.0","agent_id":"normal-agent"}`))
-	require.NoError(t, err)
-
-	// Read welcome
-	_, _, err = agentConn.Read(ctx)
-	require.NoError(t, err)
-
-	// Register the share code
-	err = agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"register_share","share_url":"ocs://test.com","code":"NORMAL001"}`))
-	require.NoError(t, err)
-	_, data, err := agentConn.Read(ctx)
-	require.NoError(t, err)
-	assert.Contains(t, string(data), `"type":"share_registered"`)
-
-	// Now connect browser
-	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/client?session=NORMAL001", nil)
-	require.NoError(t, err)
-	defer conn.CloseNow()
-
-	// First message should be ice_config
-	_, data, err = conn.Read(ctx)
+	_, conn := setupQuotaBrowserSession(t, "normaluser@example.com", 100.0, 5.0, "normal-agent", "NORMAL001", nil)
+	_, data, err := conn.Read(context.Background())
 	require.NoError(t, err)
 
 	assert.Contains(t, string(data), `"type":"ice_config"`)
 	assert.Contains(t, string(data), `"ice_servers"`)
-	// Should NOT have relay_quota_exceeded
 	assert.NotContains(t, string(data), `"relay_quota_exceeded"`)
 	assert.NotContains(t, string(data), `"username"`)
 	assert.NotContains(t, string(data), `"credential"`)
 }
 
 func TestBrowserWS_DirectFlowStillSendsICEConfigFirst(t *testing.T) {
-	app, cleanup := setupBrowserTestApp(t)
-	defer cleanup()
-
-	user, err := createTestAccountWithQuota(app, "direct@example.com", 50.0, 0.0)
-	require.NoError(t, err)
-	apiKey, err := createTestAPIKeyForUser(app, user.Id, "directsecret")
-	require.NoError(t, err)
-
-	_, err = createTestSessionWithAPIKey(app, apiKey.Id, "agent-direct", "DIRECT001")
-	require.NoError(t, err)
-
-	h := hub.New()
-	cfg := config.Load()
-	reg := relay.NewRegistry(2 * time.Second)
-
-	fullKey := apiKey.Id + ".directsecret"
-	authMiddleware := middleware.APIKeyAuth(app)
-	agentHandler := AgentWS(app, h, reg, cfg)
-	mux := http.NewServeMux()
-	mux.Handle("/ws/agent", authMiddleware(http.HandlerFunc(agentHandler)))
-	mux.Handle("/ws/client", http.HandlerFunc(BrowserWS(app, h, cfg)))
-
-	server := httptest.NewServer(mux)
-	defer server.Close()
-
-	ctx := context.Background()
-
-	agentConn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/agent?api_key="+fullKey, nil)
-	require.NoError(t, err)
-	defer agentConn.CloseNow()
-	require.NoError(t, agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"hello","agent_id":"agent-direct"}`)))
-	_, _, err = agentConn.Read(ctx)
-	require.NoError(t, err)
-	require.NoError(t, agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"register_share","code":"DIRECT001"}`)))
-	_, _, err = agentConn.Read(ctx)
-	require.NoError(t, err)
-
-	browserConn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/client?session=DIRECT001", nil)
-	require.NoError(t, err)
-	defer browserConn.CloseNow()
-
-	_, firstMsg, err := browserConn.Read(ctx)
+	_, browserConn := setupQuotaBrowserSession(t, "direct@example.com", 50.0, 0.0, "agent-direct", "DIRECT001", nil)
+	_, firstMsg, err := browserConn.Read(context.Background())
 	require.NoError(t, err)
 	assert.Contains(t, string(firstMsg), `"type":"ice_config"`)
 }
 
 func TestBrowserWS_RelayOnlyAnnotatesIceConfig(t *testing.T) {
-	app, cleanup := setupBrowserTestApp(t)
-	defer cleanup()
-
-	user, err := createTestAccountWithQuota(app, "relayonly@example.com", 50.0, 0.0)
-	require.NoError(t, err)
-	apiKey, err := createTestAPIKeyForUser(app, user.Id, "relayonlysecret")
-	require.NoError(t, err)
-
-	session, err := createTestSessionWithAPIKey(app, apiKey.Id, "agent-relayonly", "RELAYONLY1")
-	require.NoError(t, err)
-	session.Set("relay_only", true)
-	require.NoError(t, app.Save(session))
-
-	h := hub.New()
-	cfg := config.Load()
-	reg := relay.NewRegistry(2 * time.Second)
-
-	fullKey := apiKey.Id + ".relayonlysecret"
-	authMiddleware := middleware.APIKeyAuth(app)
-	agentHandler := AgentWS(app, h, reg, cfg)
-	mux := http.NewServeMux()
-	mux.Handle("/ws/agent", authMiddleware(http.HandlerFunc(agentHandler)))
-	mux.Handle("/ws/client", http.HandlerFunc(BrowserWS(app, h, cfg)))
-
-	server := httptest.NewServer(mux)
-	defer server.Close()
-
+	agentConn, browserConn := setupQuotaBrowserSession(t, "relayonly@example.com", 50.0, 0.0, "agent-relayonly", "RELAYONLY1", func(s *core.Record) {
+		s.Set("relay_only", true)
+	})
 	ctx := context.Background()
-
-	agentConn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/agent?api_key="+fullKey, nil)
-	require.NoError(t, err)
-	defer agentConn.CloseNow()
-	require.NoError(t, agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"hello","agent_id":"agent-relayonly"}`)))
-	_, _, err = agentConn.Read(ctx)
-	require.NoError(t, err)
-	require.NoError(t, agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"register_share","code":"RELAYONLY1"}`)))
-	_, _, err = agentConn.Read(ctx)
-	require.NoError(t, err)
-
-	browserConn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/client?session=RELAYONLY1", nil)
-	require.NoError(t, err)
-	defer browserConn.CloseNow()
 
 	_, firstMsg, err := browserConn.Read(ctx)
 	require.NoError(t, err)
@@ -435,56 +275,12 @@ func TestBrowserWS_RelayOnlyAnnotatesIceConfig(t *testing.T) {
 }
 
 func TestBrowserWS_IceConfigIsStunOnly(t *testing.T) {
-	app, cleanup := setupBrowserTestApp(t)
-	defer cleanup()
-
-	user, err := createTestAccountWithQuota(app, "stunonly@example.com", 50.0, 0.0)
-	require.NoError(t, err)
-	apiKey, err := createTestAPIKeyForUser(app, user.Id, "stunonlysecret")
+	_, browserConn := setupQuotaBrowserSession(t, "stunonly@example.com", 50.0, 0.0, "agent-stunonly", "STUNONLY1", nil)
+	_, firstMsg, err := browserConn.Read(context.Background())
 	require.NoError(t, err)
 
-	_, err = createTestSessionWithAPIKey(app, apiKey.Id, "agent-stunonly", "STUNONLY1")
-	require.NoError(t, err)
-
-	h := hub.New()
-	cfg := config.Load()
-	reg := relay.NewRegistry(2 * time.Second)
-
-	fullKey := apiKey.Id + ".stunonlysecret"
-	authMiddleware := middleware.APIKeyAuth(app)
-	agentHandler := AgentWS(app, h, reg, cfg)
-	mux := http.NewServeMux()
-	mux.Handle("/ws/agent", authMiddleware(http.HandlerFunc(agentHandler)))
-	mux.Handle("/ws/client", http.HandlerFunc(BrowserWS(app, h, cfg)))
-
-	server := httptest.NewServer(mux)
-	defer server.Close()
-
-	ctx := context.Background()
-
-	// Connect agent
-	agentConn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/agent?api_key="+fullKey, nil)
-	require.NoError(t, err)
-	defer agentConn.CloseNow()
-	require.NoError(t, agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"hello","agent_id":"agent-stunonly"}`)))
-	_, _, err = agentConn.Read(ctx)
-	require.NoError(t, err)
-	require.NoError(t, agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"register_share","code":"STUNONLY1"}`)))
-	_, _, err = agentConn.Read(ctx)
-	require.NoError(t, err)
-
-	// Connect browser
-	browserConn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/client?session=STUNONLY1", nil)
-	require.NoError(t, err)
-	defer browserConn.CloseNow()
-
-	_, firstMsg, err := browserConn.Read(ctx)
-	require.NoError(t, err)
-
-	// Verify ice_config is sent
 	assert.Contains(t, string(firstMsg), `"type":"ice_config"`)
 	assert.Contains(t, string(firstMsg), `"ice_servers"`)
-
 	assert.NotContains(t, string(firstMsg), `"username"`)
 	assert.NotContains(t, string(firstMsg), `"credential"`)
 }
@@ -497,20 +293,15 @@ func TestBrowserWS_KnockSurvivesRequestContextCancellation(t *testing.T) {
 	require.NoError(t, err)
 	apiKey, err := createTestAPIKeyForUser(app, user.Id, "ctxcancelsecret")
 	require.NoError(t, err)
-
 	_, err = createTestSessionWithAPIKey(app, apiKey.Id, "agent-ctxcancel", "CTXCANCEL1")
 	require.NoError(t, err)
 
 	h := hub.New()
 	cfg := config.Load()
 	reg := relay.NewRegistry(2 * time.Second)
-
-	fullKey := apiKey.Id + ".ctxcancelsecret"
-	authMiddleware := middleware.APIKeyAuth(app)
-	agentHandler := AgentWS(app, h, reg, cfg)
 	browserHandler := BrowserWS(app, h, cfg)
 	mux := http.NewServeMux()
-	mux.Handle("/ws/agent", authMiddleware(http.HandlerFunc(agentHandler)))
+	mux.Handle("/ws/agent", middleware.APIKeyAuth(app)(http.HandlerFunc(AgentWS(app, h, reg, cfg))))
 	mux.Handle("/ws/client", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithCancel(r.Context())
 		r = r.WithContext(ctx)
@@ -520,26 +311,18 @@ func TestBrowserWS_KnockSurvivesRequestContextCancellation(t *testing.T) {
 		}()
 		browserHandler(w, r)
 	}))
-
 	server := httptest.NewServer(mux)
 	defer server.Close()
 
 	ctx := context.Background()
-
-	agentConn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/agent?api_key="+fullKey, nil)
-	require.NoError(t, err)
+	agentConn := dialAgentAndHello(t, server.URL, apiKey.Id+".ctxcancelsecret", "agent-ctxcancel")
 	defer agentConn.CloseNow()
-	require.NoError(t, agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"hello","agent_id":"agent-ctxcancel"}`)))
-	_, _, err = agentConn.Read(ctx)
-	require.NoError(t, err)
 	require.NoError(t, agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"register_share","code":"CTXCANCEL1"}`)))
 	_, _, err = agentConn.Read(ctx)
 	require.NoError(t, err)
 
-	browserConn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/client?session=CTXCANCEL1", nil)
-	require.NoError(t, err)
+	browserConn := dialBrowser(t, server.URL, "CTXCANCEL1")
 	defer browserConn.CloseNow()
-
 	_, _, err = browserConn.Read(ctx) // ice_config
 	require.NoError(t, err)
 
@@ -555,68 +338,24 @@ func TestBrowserWS_KnockSurvivesRequestContextCancellation(t *testing.T) {
 }
 
 func TestBrowserWS_RelayOnlyStillEmitsIceConfigAndInitiatesNonceChallenge(t *testing.T) {
-	app, cleanup := setupBrowserTestApp(t)
-	defer cleanup()
-
-	user, err := createTestAccountWithQuota(app, "relayonlychallenge@example.com", 50.0, 0.0)
-	require.NoError(t, err)
-	apiKey, err := createTestAPIKeyForUser(app, user.Id, "relayonlychallenge")
-	require.NoError(t, err)
-
-	session, err := createTestSessionWithAPIKey(app, apiKey.Id, "agent-relayonly-challenge", "RELAYONLYCHAL")
-	require.NoError(t, err)
-	session.Set("relay_only", true)
-	session.Set("password", "testpass123")
-	require.NoError(t, app.Save(session))
-
-	h := hub.New()
-	cfg := config.Load()
-	reg := relay.NewRegistry(2 * time.Second)
-
-	fullKey := apiKey.Id + ".relayonlychallenge"
-	authMiddleware := middleware.APIKeyAuth(app)
-	agentHandler := AgentWS(app, h, reg, cfg)
-	mux := http.NewServeMux()
-	mux.Handle("/ws/agent", authMiddleware(http.HandlerFunc(agentHandler)))
-	mux.Handle("/ws/client", http.HandlerFunc(BrowserWS(app, h, cfg)))
-
-	server := httptest.NewServer(mux)
-	defer server.Close()
-
+	agentConn, browserConn := setupQuotaBrowserSession(t, "relayonlychallenge@example.com", 50.0, 0.0, "agent-relayonly-challenge", "RELAYONLYCHAL", func(s *core.Record) {
+		s.Set("relay_only", true)
+		s.Set("password", "testpass123")
+	})
 	ctx := context.Background()
 
-	// Connect agent
-	agentConn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/agent?api_key="+fullKey, nil)
-	require.NoError(t, err)
-	defer agentConn.CloseNow()
-	require.NoError(t, agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"hello","agent_id":"agent-relayonly-challenge"}`)))
-	_, _, err = agentConn.Read(ctx)
-	require.NoError(t, err)
-	require.NoError(t, agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"register_share","code":"RELAYONLYCHAL"}`)))
-	_, _, err = agentConn.Read(ctx)
-	require.NoError(t, err)
-
-	// Connect browser
-	browserConn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/client?session=RELAYONLYCHAL", nil)
-	require.NoError(t, err)
-	defer browserConn.CloseNow()
-
-	// First message should be ice_config with relay_only flag
 	_, firstMsg, err := browserConn.Read(ctx)
 	require.NoError(t, err)
 	assert.Contains(t, string(firstMsg), `"type":"ice_config"`)
 	assert.Contains(t, string(firstMsg), `"relay_only":true`)
 
-	// Should receive knock at agent
 	_, knockMsg, err := agentConn.Read(ctx)
 	require.NoError(t, err)
 	assert.Contains(t, string(knockMsg), `"type":"knock"`)
 
-	// Extract conn_id and send nonce
 	connID := extractJSONField(t, knockMsg, "conn_id")
 	require.NoError(t, agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"nonce","conn_id":"`+connID+`","value":"testnonce123","has_password":true}`)))
 
-	// Browser should receive nonce
 	_, nonceMsg, err := browserConn.Read(ctx)
 	require.NoError(t, err)
 	assert.Contains(t, string(nonceMsg), `"type":"nonce"`)

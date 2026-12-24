@@ -439,18 +439,7 @@ func TestNewWithSignaling(t *testing.T) {
 
 // TestListSessions tests listing sessions.
 func TestListSessions(t *testing.T) {
-	cfg := &config.Config{
-		SignalingURL: "ws://localhost:8080",
-		APIKey:       "test-api-key",
-	}
-	cfgMgr := &mockConfigManager{cfg: cfg}
-	st := newMockStore()
-	sigClient := newMockSignalingClient(cfg.SignalingURL, cfg.APIKey, st.GetAgentID())
-
-	d, err := NewWithSignaling(cfgMgr, st, sigClient)
-	if err != nil {
-		t.Fatalf("NewWithSignaling() error: %v", err)
-	}
+	d, _ := newTestDaemon(t)
 
 	const code1, code2 = "code-1", "code-2"
 	d.addSession(&Session{Code: code1, ShareType: "immich", CreatedAt: time.Now(), peers: make(map[string]*peer.Peer)}, false)
@@ -479,18 +468,8 @@ func TestListSessions(t *testing.T) {
 
 // TestPruneExpiredSessions tests expiry pruning.
 func TestPruneExpiredSessions(t *testing.T) {
-	cfg := &config.Config{
-		SignalingURL: "ws://localhost:8080",
-		APIKey:       "test-api-key",
-	}
-	cfgMgr := &mockConfigManager{cfg: cfg}
-	st := newMockStore()
-	sigClient := newMockSignalingClient(cfg.SignalingURL, cfg.APIKey, st.GetAgentID())
-
-	d, err := NewWithSignaling(cfgMgr, st, sigClient)
-	if err != nil {
-		t.Fatalf("NewWithSignaling() error: %v", err)
-	}
+	d, _ := newTestDaemon(t)
+	st := d.store.(*mockStore)
 
 	// Create an expired session manually
 	expiredSession := &Session{
@@ -548,18 +527,7 @@ func TestPruneExpiredSessions(t *testing.T) {
 
 // TestHandleSignalingMessage tests message dispatch.
 func TestHandleSignalingMessage(t *testing.T) {
-	cfg := &config.Config{
-		SignalingURL: "ws://localhost:8080",
-		APIKey:       "test-api-key",
-	}
-	cfgMgr := &mockConfigManager{cfg: cfg}
-	st := newMockStore()
-	sigClient := newMockSignalingClient(cfg.SignalingURL, cfg.APIKey, st.GetAgentID())
-
-	d, err := NewWithSignaling(cfgMgr, st, sigClient)
-	if err != nil {
-		t.Fatalf("NewWithSignaling() error: %v", err)
-	}
+	d, _ := newTestDaemon(t)
 
 	// Test welcome message marks signaling connected
 	d.handleSignalingMessage(signaling.Message{Type: "welcome"})
@@ -574,18 +542,8 @@ func TestHandleSignalingMessage(t *testing.T) {
 
 // TestOnSessionCallbacks tests that callbacks are called.
 func TestOnSessionCallbacks(t *testing.T) {
-	cfg := &config.Config{
-		SignalingURL: "ws://localhost:8080",
-		APIKey:       "test-api-key",
-	}
-	cfgMgr := &mockConfigManager{cfg: cfg}
-	st := newMockStore()
-	sigClient := newMockSignalingClient(cfg.SignalingURL, cfg.APIKey, st.GetAgentID())
-
-	d, err := NewWithSignaling(cfgMgr, st, sigClient)
-	if err != nil {
-		t.Fatalf("NewWithSignaling() error: %v", err)
-	}
+	d, _ := newTestDaemon(t)
+	st := d.store.(*mockStore)
 
 	var addedSession *Session
 	var removedCode string
@@ -649,14 +607,8 @@ func TestSessionDownloads(t *testing.T) {
 // TestLoadSessionsFromStore_SkipsRemovedIntegrations verifies that persisted
 // OpenCloud/Nextcloud sessions are not restored and are queued for removal.
 func TestLoadSessionsFromStore_SkipsRemovedIntegrations(t *testing.T) {
-	cfg := &config.Config{
-		SignalingURL: "ws://localhost:8080",
-		APIKey:       "test-api-key",
-	}
-	cfgMgr := &mockConfigManager{cfg: cfg}
-	st := newMockStore()
-
-	st.SaveSession(store.SessionEntry{
+	d, sigClient := newTestDaemon(t)
+	d.store.SaveSession(store.SessionEntry{
 		Code:         "persisted-code",
 		ShareURL:     "https://opencloud.example.com/s/persisted",
 		ShareType:    "opencloud",
@@ -666,13 +618,6 @@ func TestLoadSessionsFromStore_SkipsRemovedIntegrations(t *testing.T) {
 		RelayOnly:    false,
 		CreatedAt:    time.Now().Add(-1 * time.Hour),
 	})
-
-	sigClient := newMockSignalingClient(cfg.SignalingURL, cfg.APIKey, st.GetAgentID())
-
-	d, err := NewWithSignaling(cfgMgr, st, sigClient)
-	if err != nil {
-		t.Fatalf("NewWithSignaling() error: %v", err)
-	}
 
 	d.loadSessionsFromStore(context.Background())
 
@@ -686,30 +631,17 @@ func TestLoadSessionsFromStore_SkipsRemovedIntegrations(t *testing.T) {
 
 // TestLoadSessionsFromStoreFiltersExpired tests that expired sessions are not loaded.
 func TestLoadSessionsFromStoreFiltersExpired(t *testing.T) {
-	cfg := &config.Config{
-		SignalingURL: "ws://localhost:8080",
-		APIKey:       "test-api-key",
-	}
-	cfgMgr := &mockConfigManager{cfg: cfg}
-	st := newMockStore()
+	d, _ := newTestDaemon(t)
 
 	// Pre-populate store with an expired session
-	st.SaveSession(store.SessionEntry{
+	d.store.SaveSession(store.SessionEntry{
 		Code:      "expired-code",
 		ShareURL:  "https://opencloud.example.com/s/expired",
 		ShareType: "opencloud",
 		ExpiresAt: time.Now().Add(-1 * time.Hour), // Expired
 	})
 
-	sigClient := newMockSignalingClient(cfg.SignalingURL, cfg.APIKey, st.GetAgentID())
-
-	d, err := NewWithSignaling(cfgMgr, st, sigClient)
-	if err != nil {
-		t.Fatalf("NewWithSignaling() error: %v", err)
-	}
-
-	ctx := context.Background()
-	d.loadSessionsFromStore(ctx)
+	d.loadSessionsFromStore(context.Background())
 
 	// Verify expired session was not loaded
 	session := d.GetSession("expired-code")
@@ -721,26 +653,14 @@ func TestLoadSessionsFromStoreFiltersExpired(t *testing.T) {
 // TestLoadSessionsFromStore_LegacyMissingShareType skips legacy sessions that
 // were persisted before ShareType existed.
 func TestLoadSessionsFromStore_LegacyMissingShareType(t *testing.T) {
-	cfg := &config.Config{
-		SignalingURL: "ws://localhost:8080",
-		APIKey:       "test-api-key",
-	}
-	cfgMgr := &mockConfigManager{cfg: cfg}
-	st := newMockStore()
+	d, _ := newTestDaemon(t)
 
-	st.SaveSession(store.SessionEntry{
+	d.store.SaveSession(store.SessionEntry{
 		Code:      "legacy-code",
 		ShareURL:  "https://opencloud.example.com/s/legacy",
 		ExpiresAt: time.Now().Add(24 * time.Hour),
 		CreatedAt: time.Now().Add(-1 * time.Hour),
 	})
-
-	sigClient := newMockSignalingClient(cfg.SignalingURL, cfg.APIKey, st.GetAgentID())
-
-	d, err := NewWithSignaling(cfgMgr, st, sigClient)
-	if err != nil {
-		t.Fatalf("NewWithSignaling() error: %v", err)
-	}
 
 	var logBuf bytes.Buffer
 	originalOutput := log.Writer()
@@ -765,18 +685,7 @@ func TestLoadSessionsFromStore_LegacyMissingShareType(t *testing.T) {
 
 // TestSetWebServer tests setting the web server.
 func TestSetWebServer(t *testing.T) {
-	cfg := &config.Config{
-		SignalingURL: "ws://localhost:8080",
-		APIKey:       "test-api-key",
-	}
-	cfgMgr := &mockConfigManager{cfg: cfg}
-	st := newMockStore()
-	sigClient := newMockSignalingClient(cfg.SignalingURL, cfg.APIKey, st.GetAgentID())
-
-	d, err := NewWithSignaling(cfgMgr, st, sigClient)
-	if err != nil {
-		t.Fatalf("NewWithSignaling() error: %v", err)
-	}
+	d, _ := newTestDaemon(t)
 
 	ws := &mockWebServer{}
 	d.SetWebServer(ws)
@@ -789,44 +698,21 @@ func TestSetWebServer(t *testing.T) {
 // TestDaemonGetsRelayStaticKey tests that the daemon correctly retrieves
 // the relay static private key and derives the public key.
 func TestDaemonGetsRelayStaticKey(t *testing.T) {
-	cfg := &config.Config{
-		SignalingURL:      "ws://localhost:8080",
-		APIKey:            "test-api-key",
-		ImmichURL:         "http://immich.lan:2283",
-		ImmichAllowedHost: "immich.lan:2283",
-		ImmichAPIKey:      "api",
-	}
-	cfgMgr := &mockConfigManager{cfg: cfg}
-	st := newMockStore()
+	d, sigClient := newTestDaemon(t)
+	d.config.ImmichURL = "http://immich.lan:2283"
+	d.config.ImmichAllowedHost = "immich.lan:2283"
+	d.config.ImmichAPIKey = "api"
 
-	// Get relay static private key from mock store
-	privKey, err := st.GetRelayStaticPrivateKey()
-	if err != nil {
-		t.Fatalf("GetRelayStaticPrivateKey() error: %v", err)
-	}
-
-	// Derive public key using the helper function
+	privKey, err := d.store.GetRelayStaticPrivateKey()
+	require.NoError(t, err)
 	pubHex, err := RelayStaticPubHex(privKey)
-	if err != nil {
-		t.Fatalf("RelayStaticPubHex() error: %v", err)
-	}
+	require.NoError(t, err)
+	require.Len(t, pubHex, 64)
 
-	// X25519 public keys are 32 bytes.
-	if len(pubHex) != 64 {
-		t.Errorf("relay static public key hex length = %d, expected 64", len(pubHex))
-	}
-
-	// Verify the mock signaling client receives the relay_static_pub
-	sigClient := newMockSignalingClient(cfg.SignalingURL, cfg.APIKey, st.GetAgentID())
 	var receivedRelayPub string
 	sigClient.registerShare = func(ctx context.Context, shareURL, preferredCode string, relayOnly bool, relayStaticPub string) (string, bool, error) {
 		receivedRelayPub = relayStaticPub
 		return "test-code", false, nil
-	}
-
-	d, err := NewWithSignaling(cfgMgr, st, sigClient)
-	if err != nil {
-		t.Fatalf("NewWithSignaling() error: %v", err)
 	}
 	d.newImmichPoller = func() (immichPoller, error) {
 		return &fakeImmichPoller{shares: []immich.SharedLink{
@@ -834,17 +720,9 @@ func TestDaemonGetsRelayStaticKey(t *testing.T) {
 		}}, nil
 	}
 
-	if err := d.syncImmichShares(context.Background()); err != nil {
-		t.Fatalf("syncImmichShares() error: %v", err)
-	}
-
-	if d.GetSession("test-code") == nil {
-		t.Fatalf("expected session test-code to be registered")
-	}
-
-	if receivedRelayPub != pubHex {
-		t.Errorf("RegisterShare received relay_static_pub = %s, expected %s", receivedRelayPub, pubHex)
-	}
+	require.NoError(t, d.syncImmichShares(context.Background()))
+	require.NotNil(t, d.GetSession("test-code"))
+	require.Equal(t, pubHex, receivedRelayPub)
 }
 
 // mockRelayChannel implements relayTransferChannel for testing.
