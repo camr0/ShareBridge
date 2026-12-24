@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -199,12 +200,21 @@ func (c *Client) Close() {
 
 // Connect dials the signaling server with API key auth and sends hello.
 func (c *Client) Connect(ctx context.Context) error {
-	// WebSocket URL with api_key query param
-	params := url.Values{}
-	params.Set("api_key", c.apiKey)
-	wsURL := c.serverURL + "/ws/agent?" + params.Encode()
+	wsURL := c.serverURL + "/ws/agent"
+	opts := &websocket.DialOptions{
+		HTTPClient: &http.Client{
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+	}
+	if c.apiKey != "" {
+		opts.HTTPHeader = http.Header{
+			"Authorization": {"Bearer " + c.apiKey},
+		}
+	}
 
-	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	conn, _, err := websocket.Dial(ctx, wsURL, opts)
 	if err != nil {
 		return fmt.Errorf("dial signaling server: %w", sanitizeDialError(err, c.apiKey))
 	}
@@ -257,7 +267,11 @@ func (c *Client) sendAndWait(ctx context.Context, expectedType, sendLabel, busyM
 		c.pendingRegMu.Unlock()
 	}()
 
-	if err := c.Send(ctx, msg); err != nil {
+	conn := c.currentConn()
+	if conn == nil {
+		return Message{}, fmt.Errorf("send %s: signaling client not connected", sendLabel)
+	}
+	if err := writeJSON(ctx, conn, msg); err != nil {
 		return Message{}, fmt.Errorf("send %s: %w", sendLabel, err)
 	}
 
@@ -271,6 +285,10 @@ func (c *Client) sendAndWait(ctx context.Context, expectedType, sendLabel, busyM
 		}
 		return resp.msg, nil
 	case <-ctx.Done():
+		// Close the socket used for this request so a delayed reply cannot
+		// satisfy a subsequent request on the same connection.
+		c.clearConnIf(conn)
+		conn.CloseNow()
 		return Message{}, ctx.Err()
 	}
 }
@@ -299,6 +317,12 @@ func (c *Client) RegisterShareWithOptions(ctx context.Context, opts RegisterShar
 	resp, err := c.sendAndWait(ctx, "share_registered", "register_share", "registration already in progress", msg)
 	if err != nil {
 		return "", false, err
+	}
+	if resp.Code == "" {
+		return "", false, errors.New("signaling server returned empty share code")
+	}
+	if opts.PreferredCode != "" && resp.Code != opts.PreferredCode {
+		return "", false, fmt.Errorf("signaling server answered register for share %s instead of %s", resp.Code, opts.PreferredCode)
 	}
 	return resp.Code, resp.Reconnected, nil
 }

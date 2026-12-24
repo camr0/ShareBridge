@@ -52,9 +52,6 @@ func (d *Daemon) SaveConfig(cfg *config.Config) error {
 		}
 	}
 	d.retryRemovals(ctx)
-	if old.Integration("nextcloud") != cfg.Integration("nextcloud") || old.Integration("opencloud") != cfg.Integration("opencloud") {
-		d.restoreSessions(ctx, false)
-	}
 	return nil
 }
 

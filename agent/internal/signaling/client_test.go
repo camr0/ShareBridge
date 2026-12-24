@@ -296,6 +296,67 @@ func TestConnect_SanitizesAPIKeyInDialError(t *testing.T) {
 	}
 }
 
+func TestConnect_SendsBearerHeaderNotQueryParam(t *testing.T) {
+	const sentinel = "sk_header_sentinel_999"
+	gotAuth := make(chan string, 1)
+	gotQuery := make(chan string, 1)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth <- r.Header.Get("Authorization")
+		gotQuery <- r.URL.RawQuery
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Errorf("Accept: %v", err)
+			return
+		}
+		defer conn.CloseNow()
+		_, _, _ = conn.Read(r.Context())
+	}))
+	defer server.Close()
+
+	client := New("ws"+strings.TrimPrefix(server.URL, "http"), sentinel, "agent-1")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := client.Connect(ctx); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	client.Close()
+
+	if auth := <-gotAuth; auth != "Bearer "+sentinel {
+		t.Fatalf("Authorization header = %q, want %q", auth, "Bearer "+sentinel)
+	}
+	if query := <-gotQuery; strings.Contains(query, "api_key") || strings.Contains(query, sentinel) {
+		t.Fatalf("query string leaked api_key: %q", query)
+	}
+}
+
+func TestConnect_RejectsRedirect(t *testing.T) {
+	const sentinel = "sk_redirect_sentinel_777"
+	var targetHit atomic.Bool
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHit.Store(true)
+		http.Error(w, "unexpected redirect", http.StatusTeapot)
+	}))
+	defer target.Close()
+
+	redirecter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/ws/agent", http.StatusTemporaryRedirect)
+	}))
+	defer redirecter.Close()
+
+	client := New("ws"+strings.TrimPrefix(redirecter.URL, "http"), sentinel, "agent-1")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := client.Connect(ctx)
+	if err == nil {
+		t.Fatal("expected Connect to fail on redirect")
+	}
+	if targetHit.Load() {
+		t.Fatal("Connect followed redirect and could leak Authorization header")
+	}
+}
+
 func TestRegisterShare_IncludesRelayStaticPub(t *testing.T) {
 	var payload map[string]any
 
@@ -657,5 +718,115 @@ func TestConnect_ReconnectsSafely(t *testing.T) {
 	}
 	if code != "RECONN01" || !reconnected {
 		t.Fatalf("got code=%q reconnected=%v, want RECONN01 true", code, reconnected)
+	}
+}
+
+func TestRegisterShareWithOptions_RejectsMismatchedCode(t *testing.T) {
+	server := newRegisterShareTestServer(t, func(t *testing.T, raw []byte) []byte {
+		return []byte(`{"type":"share_registered","code":"WRONG123"}`)
+	})
+	defer server.Close()
+
+	client := New(strings.Replace(server.URL, "http://", "ws://", 1), "api", "agent")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := client.Connect(ctx); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	go client.Listen(ctx)
+
+	_, _, err := client.RegisterShareWithOptions(ctx, RegisterShareOptions{
+		ShareURL:      "immich://WANTED12",
+		PreferredCode: "WANTED12",
+		ShareType:     "immich",
+	})
+	if err == nil {
+		t.Fatal("expected error for mismatched share code")
+	}
+	if !strings.Contains(err.Error(), "WRONG123") || !strings.Contains(err.Error(), "WANTED12") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestSendAndWait_ClosesConnOnTimeoutToPreventStaleReply(t *testing.T) {
+	firstReqReceived := make(chan struct{})
+	releaseLateReply := make(chan struct{})
+	defer close(releaseLateReply)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Fatalf("Accept: %v", err)
+		}
+		defer conn.CloseNow()
+
+		ctx := r.Context()
+		if _, _, err := conn.Read(ctx); err != nil { // hello
+			return
+		}
+		if _, _, err := conn.Read(ctx); err != nil { // first register_share
+			return
+		}
+		close(firstReqReceived)
+
+		<-releaseLateReply
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"share_registered","code":"SAME0001"}`))
+	}))
+	defer server.Close()
+
+	client := New("ws"+strings.TrimPrefix(server.URL, "http"), "api", "agent")
+	if err := client.Connect(context.Background()); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	listenErr := make(chan error, 1)
+	go func() { listenErr <- client.Listen(context.Background()) }()
+
+	firstCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	firstErrCh := make(chan error, 1)
+	go func() {
+		_, _, err := client.RegisterShareWithOptions(firstCtx, RegisterShareOptions{
+			ShareURL:      "immich://SAME0001",
+			PreferredCode: "SAME0001",
+			ShareType:     "immich",
+		})
+		firstErrCh <- err
+	}()
+
+	select {
+	case <-firstReqReceived:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server never received first register_share")
+	}
+
+	cancel()
+	select {
+	case err := <-firstErrCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("first RegisterShareWithOptions err = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("first RegisterShareWithOptions did not return after cancel")
+	}
+
+	// Listen must exit because sendAndWait closed the socket on timeout.
+	select {
+	case err := <-listenErr:
+		if err == nil {
+			t.Fatal("expected Listen to return error after timeout closed connection")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Listen did not exit after sendAndWait timed out")
+	}
+
+	// A follow-up same-code request on the client must fail as not connected
+	// instead of consuming a delayed reply from the timed-out request.
+	_, _, err := client.RegisterShareWithOptions(context.Background(), RegisterShareOptions{
+		ShareURL:      "immich://SAME0001",
+		PreferredCode: "SAME0001",
+		ShareType:     "immich",
+	})
+	if err == nil || !strings.Contains(err.Error(), "not connected") {
+		t.Fatalf("second RegisterShareWithOptions err = %v, want not connected", err)
 	}
 }

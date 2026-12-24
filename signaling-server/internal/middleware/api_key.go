@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/pocketbase/pocketbase/core"
@@ -10,13 +11,55 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// APIKeyAuth extracts and validates API key from query parameter.
+// RedactAPIKeyQuery redacts any legacy api_key query parameter after request
+// handling completes so PocketBase's activity logger never records raw keys.
+func RedactAPIKeyQuery(e *core.RequestEvent) error {
+	defer redactAPIKeyInRequest(e.Request)
+	return e.Next()
+}
+
+func redactAPIKeyInRequest(r *http.Request) {
+	if r == nil || r.URL == nil || r.URL.RawQuery == "" {
+		return
+	}
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		// Fail closed: malformed queries can hide an api_key parameter.
+		r.URL.RawQuery = ""
+		r.RequestURI = r.URL.RequestURI()
+		return
+	}
+	if !q.Has("api_key") {
+		return
+	}
+	q.Set("api_key", "REDACTED")
+	r.URL.RawQuery = q.Encode()
+	r.RequestURI = r.URL.RequestURI()
+}
+
+func extractAPIKey(r *http.Request) string {
+	if values := r.Header.Values("Authorization"); len(values) > 0 {
+		if len(values) != 1 {
+			return ""
+		}
+		scheme, token, ok := strings.Cut(strings.TrimSpace(values[0]), " ")
+		if ok && strings.EqualFold(scheme, "bearer") {
+			return strings.TrimSpace(token)
+		}
+		return ""
+	}
+	return r.URL.Query().Get("api_key")
+}
+
+// APIKeyAuth extracts and validates an API key from the Authorization Bearer
+// header, falling back to the legacy api_key query parameter for older agents.
 // The API key format is: <record_id>.<secret>
 // Returns 401 if the key is missing, invalid, inactive, or the bcrypt comparison fails.
 func APIKeyAuth(app core.App) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			apiKeyFull := r.URL.Query().Get("api_key")
+			apiKeyFull := extractAPIKey(r)
+			redactAPIKeyInRequest(r)
 			if apiKeyFull == "" {
 				http.Error(w, `{"error":"api_key required"}`, http.StatusUnauthorized)
 				return

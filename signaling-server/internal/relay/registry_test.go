@@ -197,15 +197,16 @@ func TestRegistry_CloseSessionReturnsValues(t *testing.T) {
 	}
 }
 
-func TestRegistry_CloseSessionCleansUpSpentJTI(t *testing.T) {
+func TestRegistry_CloseSessionRetainsSpentJTIUntilExpiry(t *testing.T) {
 	reg := relay.NewRegistry(2 * time.Second)
 	now := time.Unix(1_800_000_000, 0)
+	expiresAt := now.Add(2 * time.Minute)
 
 	if err := reg.CreatePendingSession(relay.PendingSession{
 		SID:          "sid-1",
 		JTI:          "jti-1",
 		RelayAllowed: true,
-		ExpiresAt:    now.Add(2 * time.Minute),
+		ExpiresAt:    expiresAt,
 	}, now); err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +223,7 @@ func TestRegistry_CloseSessionCleansUpSpentJTI(t *testing.T) {
 		t.Errorf("expected ErrReplay for second bind, got %v", err)
 	}
 
-	// Close the session (should clean up JTI)
+	// Close the session; spent JTI must stay recorded until JWT expiry
 	_, _, err = reg.CloseSession("sid-1")
 	if err != nil {
 		t.Fatal(err)
@@ -233,15 +234,83 @@ func TestRegistry_CloseSessionCleansUpSpentJTI(t *testing.T) {
 		SID:          "sid-2",
 		JTI:          "jti-1", // same JTI
 		RelayAllowed: true,
+		ExpiresAt:    expiresAt.Add(time.Minute),
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+
+	// Before expiry, replay must still be rejected
+	_, _, err = reg.BindBrowserSocket("sid-2", "jti-1", nil, now.Add(30*time.Second))
+	if err != relay.ErrReplay {
+		t.Fatalf("expected ErrReplay for spent JTI after CloseSession before expiry, got %v", err)
+	}
+
+	// After expiry, CleanupExpired prunes the spent JTI
+	afterExpiry := expiresAt.Add(time.Second)
+	reg.CleanupExpired(afterExpiry)
+
+	_, _, err = reg.BindBrowserSocket("sid-2", "jti-1", nil, afterExpiry)
+	if err != nil {
+		t.Fatalf("expected JTI to be reusable after expiry cleanup, got %v", err)
+	}
+}
+
+func TestRegistry_RejectsForeignAndEmptyJTI(t *testing.T) {
+	reg := relay.NewRegistry(2 * time.Second)
+	now := time.Unix(1_800_000_000, 0)
+
+	if err := reg.CreatePendingSession(relay.PendingSession{
+		SID:          "sid-1",
+		JTI:          "jti-1",
+		RelayAllowed: true,
 		ExpiresAt:    now.Add(2 * time.Minute),
 	}, now); err != nil {
 		t.Fatal(err)
 	}
 
-	// JTI should no longer be marked as spent since CloseSession cleaned it up
-	_, _, err = reg.BindBrowserSocket("sid-2", "jti-1", nil, now)
-	if err != nil {
-		t.Errorf("expected JTI to be reusable after CloseSession, got error: %v", err)
+	if _, _, err := reg.BindBrowserSocket("sid-1", "", nil, now); err != relay.ErrUnknownSID {
+		t.Fatalf("empty JTI error = %v, want ErrUnknownSID", err)
+	}
+	if _, _, err := reg.BindBrowserSocket("sid-1", "foreign-jti", nil, now); err != relay.ErrUnknownSID {
+		t.Fatalf("foreign JTI error = %v, want ErrUnknownSID", err)
+	}
+
+	// Valid JTI should still bind cleanly (not blocked by rejected attempts).
+	if _, _, err := reg.BindBrowserSocket("sid-1", "jti-1", nil, now); err != nil {
+		t.Fatalf("expected valid JTI to bind, got %v", err)
+	}
+}
+
+func TestRegistry_WaitForPeerDoesNotTearDownActiveSessionOnTimeoutRace(t *testing.T) {
+	now := time.Now()
+	reg := relay.NewRegistry(0)
+
+	if err := reg.CreatePendingSession(relay.PendingSession{
+		SID:          "sid-race",
+		AgentID:      "agent-1",
+		JTI:          "jti-race",
+		RelayAllowed: true,
+		ExpiresAt:    now.Add(time.Minute),
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, state, err := reg.BindBrowserSocket("sid-race", "jti-race", nil, now); err != nil || state != relay.StatePendingBrowser {
+		t.Fatalf("browser bind = state %q, err %v; want pending_browser", state, err)
+	}
+	if _, state, err := reg.BindAgentSocket("sid-race", "agent-1", nil, now); err != nil || state != relay.StateActive {
+		t.Fatalf("agent bind = state %q, err %v; want active", state, err)
+	}
+
+	// Even with a 0-length pending window so the timer is immediately expired,
+	// waitForPeer must see the session is active/ready and leave it intact.
+	for range 50 {
+		if _, err := reg.WaitForAgent("sid-race", now); err != nil {
+			t.Fatalf("WaitForAgent returned error for active session: %v", err)
+		}
+		if _, err := reg.Get("sid-race"); err != nil {
+			t.Fatalf("active session was torn down by WaitForAgent: %v", err)
+		}
 	}
 }
 

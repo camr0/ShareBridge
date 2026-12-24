@@ -571,7 +571,8 @@ func (m *Manager) handleAlbumDownloadRequest(requestID string) {
 		ctx := m.bulkContext()
 		download, err := backend.GetAlbumDownload(ctx)
 		if err != nil {
-			m.sendBulkErrorIfActive(operationID, requestID, "album download unavailable: "+err.Error())
+			log.Printf("transfer: GetAlbumDownload failed request_id=%s: %v", requestID, err)
+			m.sendBulkErrorIfActive(operationID, requestID, "album download unavailable")
 			m.finishAlbumBatch(batch, operationID)
 			return
 		}
@@ -634,7 +635,8 @@ func (m *Manager) streamAlbumDownload(ctx context.Context, backend AlbumDownload
 			return err
 		})
 		if err != nil {
-			m.sendBulkErrorIfActive(currentOp, batch.requestID, "album archive transfer failed: "+err.Error())
+			log.Printf("transfer: StreamAlbumArchive failed request_id=%s part=%d: %v", batch.requestID, partIndex, err)
+			m.sendBulkErrorIfActive(currentOp, batch.requestID, "album archive transfer failed")
 			return
 		}
 		totalBytes += partBytes
@@ -926,7 +928,8 @@ func (m *Manager) handleListRequest(subpath, requestID string) {
 	}
 	files, err := m.client.ListFiles(subpath)
 	if err != nil {
-		m.sendError("connection", requestID, "share unavailable: "+err.Error())
+		log.Printf("transfer: ListFiles failed request_id=%s: %v", requestID, err)
+		m.sendError("connection", requestID, "share unavailable")
 		return
 	}
 	_ = m.sendControl(ctrl{"type": "file_list", "files": files})
@@ -1043,7 +1046,7 @@ func (m *Manager) handleAssetRequest(id, quality, requestID string) {
 		return
 	}
 	if err != nil {
-		m.failBulk(operationID, requestID, "asset info unavailable: "+err.Error())
+		m.failBulk(operationID, requestID, "asset info unavailable")
 		log.Printf("transfer: GetAssetInfo failed id=%s: %v", id, err)
 		return
 	}
@@ -1141,7 +1144,8 @@ func (m *Manager) streamBulk(requestID string, operationID uint64, produce func(
 	})
 	if err != nil {
 		if !sendFailed {
-			m.sendBulkErrorIfActive(operationID, requestID, "transfer failed: "+err.Error())
+			log.Printf("transfer: bulk transfer failed request_id=%s: %v", requestID, err)
+			m.sendBulkErrorIfActive(operationID, requestID, "transfer failed")
 		}
 		return
 	}
@@ -1186,7 +1190,7 @@ func (m *Manager) handleAssetPreviewSeek(id, quality string, startOffset int64, 
 	if _, readErr := io.ReadFull(pr, firstByte); readErr != nil {
 		pr.Close()
 		log.Printf("transfer: seek validation failed id=%s start_offset=%d: %v", id, startOffset, readErr)
-		m.sendMediaErrorIfActive(parentOperation, requestID, "preview seek failed: "+readErr.Error())
+		m.sendMediaErrorIfActive(parentOperation, requestID, "preview seek failed")
 		return
 	}
 
@@ -1249,7 +1253,7 @@ func (m *Manager) streamAssetPreviewFromReader(ctx context.Context, id string, r
 				transferErr = err
 				log.Printf("transfer: preview read failed generation=%d bytes=%d: %v", generation, totalBytes, err)
 				if ctx.Err() == nil {
-					m.sendMediaErrorIfActive(mediaOperation, requestID, "preview failed: "+err.Error())
+					m.sendMediaErrorIfActive(mediaOperation, requestID, "preview failed")
 				}
 			}
 			break

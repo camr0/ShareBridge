@@ -20,6 +20,12 @@ import (
 	"sharebridge/agent/internal/store"
 )
 
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}
+
 func writeHTML(w http.ResponseWriter, html string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Write([]byte(html))
@@ -117,25 +123,6 @@ func (ws *WebServer) setShareModeHandler(w http.ResponseWriter, r *http.Request)
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func validateShareType(shareType string, cfg *config.Config) error {
-	integration := cfg.Integration(shareType)
-	if integration.Name == "" {
-		return fmt.Errorf("share_type must be 'opencloud', 'nextcloud', or 'immich'")
-	}
-	if !integration.Configured {
-		return fmt.Errorf("%s is not configured", shareType)
-	}
-	if !integration.Enabled {
-		return fmt.Errorf("%s is off", shareType)
-	}
-	return nil
-}
-
-func isValidationError(err error) bool {
-	var validation interface{ IsValidationError() bool }
-	return errors.As(err, &validation) && validation.IsValidationError()
-}
-
 func (ws *WebServer) statusHandler(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case ws.daemon == nil:
@@ -153,12 +140,10 @@ func (ws *WebServer) turnStatusHandler(w http.ResponseWriter, r *http.Request) {
 
 // settingEnvVars names the environment variable that can lock each setting.
 var settingEnvVars = map[string]string{
-	"immich_url":      "IMMICH_URL",
-	"immich_api_key":  "IMMICH_API_KEY",
-	"signaling_url":   "SIGNALING_SERVER",
-	"api_key":         "SHAREBRIDGE_API_KEY",
-	"allowed_host":    "ALLOWED_SHAREBRIDGE_HOST",
-	"nc_allowed_host": "NC_ALLOWED_SHAREBRIDGE_HOST",
+	"immich_url":     "IMMICH_URL",
+	"immich_api_key": "IMMICH_API_KEY",
+	"signaling_url":  "SIGNALING_SERVER",
+	"api_key":        "SHAREBRIDGE_API_KEY",
 }
 
 // settingLockedBy returns the environment variable managing a setting, or "".
@@ -214,23 +199,12 @@ func applySetting(cfg *config.Config, key, value string) error {
 		if cfg.ImmichAPIKey = strings.TrimSpace(value); cfg.ImmichAPIKey == "" || strings.ContainsAny(cfg.ImmichAPIKey, "\r\n") {
 			return errors.New("Enter an Immich API key.")
 		}
-	case "immich_enabled", "nextcloud_enabled", "opencloud_enabled":
+	case "immich_enabled":
 		enabled, err := parseSwitch(value)
 		if err != nil {
 			return err
 		}
-		switch key {
-		case "immich_enabled":
-			cfg.ImmichEnabled = &enabled
-		case "nextcloud_enabled":
-			cfg.NextcloudEnabled = &enabled
-		case "opencloud_enabled":
-			cfg.OpenCloudEnabled = &enabled
-		}
-	case "allowed_host":
-		cfg.AllowedHost = strings.TrimSpace(value)
-	case "nc_allowed_host":
-		cfg.NCAllowedHost = strings.TrimSpace(value)
+		cfg.ImmichEnabled = &enabled
 	case "default_relay_only":
 		cfg.DefaultRelayOnly, err = parseSwitch(value)
 	case "history_entries":
@@ -326,12 +300,19 @@ type quotaResponse struct {
 }
 
 func (ws *WebServer) fetchQuotaFromSignalingServer(ctx context.Context, cfg *config.Config) (*quotaResponse, error) {
-	quotaURL := wsToHTTP(cfg.SignalingURL) + "/api/account/quota?api_key=" + cfg.APIKey
+	quotaURL := wsToHTTP(cfg.SignalingURL) + "/api/account/quota"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, quotaURL, nil)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}

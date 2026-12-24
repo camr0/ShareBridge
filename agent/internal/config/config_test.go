@@ -45,12 +45,6 @@ func TestNewManager_CreatesConfigDir(t *testing.T) {
 
 	// Check that config has defaults
 	cfg := m.Get()
-	if cfg.DefaultExpiry != 24 {
-		t.Errorf("DefaultExpiry = %d, want 24", cfg.DefaultExpiry)
-	}
-	if cfg.DefaultMaxDownloads != 10 {
-		t.Errorf("DefaultMaxDownloads = %d, want 10", cfg.DefaultMaxDownloads)
-	}
 	if cfg.DefaultRelayOnly {
 		t.Error("DefaultRelayOnly = true, want false")
 	}
@@ -58,10 +52,10 @@ func TestNewManager_CreatesConfigDir(t *testing.T) {
 		t.Errorf("UIPort = %d, want 7878", cfg.UIPort)
 	}
 
-	// AgentAPIKey auto-generation saves config during NewManager(), creating the directory.
+	// First run saves config during NewManager(), creating the directory.
 	configDir := filepath.Join(homeDir, ".sharebridge")
 	if _, err := os.Stat(configDir); os.IsNotExist(err) {
-		t.Error("config directory should be created by AgentAPIKey auto-generation during NewManager()")
+		t.Error("config directory should be created during NewManager()")
 	}
 }
 
@@ -120,13 +114,11 @@ func TestLoad_EnvVarFallback(t *testing.T) {
 	// Set env vars
 	os.Setenv("SIGNALING_SERVER", "ws://test.example.com:8080")
 	os.Setenv("SHAREBRIDGE_API_KEY", "test-api-key")
-	os.Setenv("ALLOWED_SHAREBRIDGE_HOST", "cloud.example.com")
 	os.Setenv("UI_PORT", "9999")
 	os.Setenv("UI_PASSWORD", "secret123")
 	defer func() {
 		os.Unsetenv("SIGNALING_SERVER")
 		os.Unsetenv("SHAREBRIDGE_API_KEY")
-		os.Unsetenv("ALLOWED_SHAREBRIDGE_HOST")
 		os.Unsetenv("UI_PORT")
 		os.Unsetenv("UI_PASSWORD")
 	}()
@@ -142,9 +134,6 @@ func TestLoad_EnvVarFallback(t *testing.T) {
 	}
 	if cfg.APIKey != "test-api-key" {
 		t.Errorf("APIKey = %q, want %q", cfg.APIKey, "test-api-key")
-	}
-	if cfg.AllowedHost != "cloud.example.com" {
-		t.Errorf("AllowedHost = %q, want %q", cfg.AllowedHost, "cloud.example.com")
 	}
 	if cfg.UIPort != 9999 {
 		t.Errorf("UIPort = %d, want 9999", cfg.UIPort)
@@ -177,11 +166,10 @@ func TestLoad_EnvOverridesFile(t *testing.T) {
 
 	// Write config file
 	fileConfig := Config{
-		SignalingURL:        "ws://file.example.com:9090",
-		APIKey:              "file-api-key",
-		DefaultExpiry:       48,
-		DefaultMaxDownloads: 20,
-		UIPort:              8888,
+		SignalingURL: "ws://file.example.com:9090",
+		APIKey:       "file-api-key",
+		UIPort:       8888,
+		UIPassword:   "file-password",
 	}
 	data, err := json.MarshalIndent(fileConfig, "", "  ")
 	if err != nil {
@@ -206,11 +194,8 @@ func TestLoad_EnvOverridesFile(t *testing.T) {
 		t.Errorf("APIKey = %q, want %q", cfg.APIKey, "env-api-key")
 	}
 	// File-only values should still be kept
-	if cfg.DefaultExpiry != 48 {
-		t.Errorf("DefaultExpiry = %d, want 48", cfg.DefaultExpiry)
-	}
-	if cfg.DefaultMaxDownloads != 20 {
-		t.Errorf("DefaultMaxDownloads = %d, want 20", cfg.DefaultMaxDownloads)
+	if cfg.UIPassword != "file-password" {
+		t.Errorf("UIPassword = %q, want %q", cfg.UIPassword, "file-password")
 	}
 	if cfg.UIPort != 1111 {
 		t.Errorf("UIPort = %d, want 1111", cfg.UIPort)
@@ -236,11 +221,16 @@ func TestLoad_PartialFileWithEnvFill(t *testing.T) {
 		os.Unsetenv("SHAREBRIDGE_API_KEY")
 	}()
 
-	// Write partial config file (missing SignalingURL and APIKey)
+	// Write partial config file (missing SignalingURL and APIKey) including removed legacy keys
 	fileConfig := map[string]interface{}{
-		"ui_port":        7777,
-		"default_expiry": 12,
-		"allowed_host":   "file.example.com",
+		"ui_port":               7777,
+		"default_expiry":        12,
+		"default_max_downloads": 5,
+		"allowed_host":          "file.example.com",
+		"nc_allowed_host":       "nc.example.com",
+		"agent_api_key":         "sb_agent_legacy",
+		"nextcloud_enabled":     false,
+		"opencloud_enabled":     true,
 	}
 	data, err := json.MarshalIndent(fileConfig, "", "  ")
 	if err != nil {
@@ -261,22 +251,12 @@ func TestLoad_PartialFileWithEnvFill(t *testing.T) {
 	if cfg.UIPort != 7777 {
 		t.Errorf("UIPort = %d, want 7777", cfg.UIPort)
 	}
-	if cfg.DefaultExpiry != 12 {
-		t.Errorf("DefaultExpiry = %d, want 12", cfg.DefaultExpiry)
-	}
-	if cfg.AllowedHost != "file.example.com" {
-		t.Errorf("AllowedHost = %q, want %q", cfg.AllowedHost, "file.example.com")
-	}
 	// Env vars should fill empty fields.
 	if cfg.SignalingURL != "ws://env.example.com" {
 		t.Errorf("SignalingURL = %q, want %q", cfg.SignalingURL, "ws://env.example.com")
 	}
 	if cfg.APIKey != "env-api-key" {
 		t.Errorf("APIKey = %q, want %q", cfg.APIKey, "env-api-key")
-	}
-	// Default should still apply
-	if cfg.DefaultMaxDownloads != 10 {
-		t.Errorf("DefaultMaxDownloads = %d, want 10", cfg.DefaultMaxDownloads)
 	}
 }
 
@@ -297,7 +277,6 @@ func TestNewManager_DefaultRelayOnly(t *testing.T) {
 			homeDir := t.TempDir()
 			t.Setenv("HOME", homeDir)
 			t.Setenv("SHAREBRIDGE_DATA_DIR", t.TempDir())
-			t.Setenv("SHAREBRIDGE_AGENT_API_KEY", "from-env")
 			if tc.saved != "" {
 				configDir := filepath.Join(homeDir, ".sharebridge")
 				if err := os.MkdirAll(configDir, 0755); err != nil {
@@ -343,14 +322,11 @@ func TestSave(t *testing.T) {
 
 	// Save a new config
 	newConfig := &Config{
-		SignalingURL:        "ws://saved.example.com:8080",
-		APIKey:              "saved-api-key",
-		AllowedHost:         "saved.example.com",
-		DefaultExpiry:       72,
-		DefaultMaxDownloads: 50,
-		DefaultRelayOnly:    true,
-		UIPort:              9000,
-		UIPassword:          "saved-password",
+		SignalingURL:     "ws://saved.example.com:8080",
+		APIKey:           "saved-api-key",
+		DefaultRelayOnly: true,
+		UIPort:           9000,
+		UIPassword:       "saved-password",
 	}
 
 	if err := m.Save(newConfig); err != nil {
@@ -369,15 +345,6 @@ func TestSave(t *testing.T) {
 	}
 	if loaded.APIKey != newConfig.APIKey {
 		t.Errorf("APIKey = %q, want %q", loaded.APIKey, newConfig.APIKey)
-	}
-	if loaded.AllowedHost != newConfig.AllowedHost {
-		t.Errorf("AllowedHost = %q, want %q", loaded.AllowedHost, newConfig.AllowedHost)
-	}
-	if loaded.DefaultExpiry != newConfig.DefaultExpiry {
-		t.Errorf("DefaultExpiry = %d, want %d", loaded.DefaultExpiry, newConfig.DefaultExpiry)
-	}
-	if loaded.DefaultMaxDownloads != newConfig.DefaultMaxDownloads {
-		t.Errorf("DefaultMaxDownloads = %d, want %d", loaded.DefaultMaxDownloads, newConfig.DefaultMaxDownloads)
 	}
 	if loaded.DefaultRelayOnly != newConfig.DefaultRelayOnly {
 		t.Errorf("DefaultRelayOnly = %v, want %v", loaded.DefaultRelayOnly, newConfig.DefaultRelayOnly)
@@ -407,12 +374,6 @@ func TestLoad_BackwardCompatibility(t *testing.T) {
 	}
 
 	// Should have defaults
-	if cfg.DefaultExpiry != 24 {
-		t.Errorf("DefaultExpiry = %d, want 24", cfg.DefaultExpiry)
-	}
-	if cfg.DefaultMaxDownloads != 10 {
-		t.Errorf("DefaultMaxDownloads = %d, want 10", cfg.DefaultMaxDownloads)
-	}
 	if cfg.UIPort != 7878 {
 		t.Errorf("UIPort = %d, want 7878", cfg.UIPort)
 	}
@@ -449,112 +410,6 @@ func TestGetEnvInt(t *testing.T) {
 	}
 }
 
-func TestNewManager_GeneratesAgentAPIKey(t *testing.T) {
-	tmpDir := t.TempDir()
-	homeDir := filepath.Join(tmpDir, "home")
-	if err := os.MkdirAll(homeDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	os.Setenv("HOME", homeDir)
-	defer os.Unsetenv("HOME")
-
-	m, err := NewManager()
-	if err != nil {
-		t.Fatalf("NewManager() error = %v", err)
-	}
-
-	key := m.Get().AgentAPIKey
-	if !strings.HasPrefix(key, "sb_agent_") {
-		t.Errorf("AgentAPIKey %q does not start with sb_agent_", key)
-	}
-	// "sb_agent_" (9) + 32 hex chars from 16 random bytes
-	if len(key) != 41 {
-		t.Errorf("AgentAPIKey %q: expected length 41, got %d", key, len(key))
-	}
-}
-
-func TestNewManager_PersistsAgentAPIKey(t *testing.T) {
-	tmpDir := t.TempDir()
-	homeDir := filepath.Join(tmpDir, "home")
-	if err := os.MkdirAll(homeDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	os.Setenv("HOME", homeDir)
-	defer os.Unsetenv("HOME")
-
-	m1, err := NewManager()
-	if err != nil {
-		t.Fatalf("first NewManager() error = %v", err)
-	}
-	key1 := m1.Get().AgentAPIKey
-
-	m2, err := NewManager()
-	if err != nil {
-		t.Fatalf("second NewManager() error = %v", err)
-	}
-	if m2.Get().AgentAPIKey != key1 {
-		t.Errorf("AgentAPIKey changed across restarts: %q -> %q", key1, m2.Get().AgentAPIKey)
-	}
-}
-
-func TestNewManager_EnvOverridesAgentAPIKey(t *testing.T) {
-	tmpDir := t.TempDir()
-	homeDir := filepath.Join(tmpDir, "home")
-	if err := os.MkdirAll(homeDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	os.Setenv("HOME", homeDir)
-	defer os.Unsetenv("HOME")
-	os.Setenv("SHAREBRIDGE_AGENT_API_KEY", "my-custom-key")
-	defer os.Unsetenv("SHAREBRIDGE_AGENT_API_KEY")
-
-	m, err := NewManager()
-	if err != nil {
-		t.Fatalf("NewManager() error = %v", err)
-	}
-	if m.Get().AgentAPIKey != "my-custom-key" {
-		t.Errorf("AgentAPIKey = %q, want my-custom-key", m.Get().AgentAPIKey)
-	}
-}
-
-func TestNewManager_EnvAgentAPIKeyNotPersisted(t *testing.T) {
-	tmpDir := t.TempDir()
-	homeDir := filepath.Join(tmpDir, "home")
-	if err := os.MkdirAll(homeDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	os.Setenv("HOME", homeDir)
-	defer os.Unsetenv("HOME")
-	os.Setenv("SHAREBRIDGE_AGENT_API_KEY", "temp-key")
-	defer os.Unsetenv("SHAREBRIDGE_AGENT_API_KEY")
-
-	// Create manager with env override
-	m1, err := NewManager()
-	if err != nil {
-		t.Fatalf("NewManager() error = %v", err)
-	}
-
-	// Save config (simulating settings page save)
-	cfg := m1.Get()
-	cfg.DefaultExpiry = 48 // modify something to trigger save
-	if err := m1.Save(cfg); err != nil {
-		t.Fatalf("Save() error = %v", err)
-	}
-
-	// Read the file directly to verify AgentAPIKey was NOT persisted
-	configPath := filepath.Join(homeDir, ".sharebridge", "config.json")
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		t.Fatalf("read config file: %v", err)
-	}
-	if strings.Contains(string(data), "temp-key") {
-		t.Errorf("config file contains env-provided AgentAPIKey 'temp-key', should not be persisted")
-	}
-	if strings.Contains(string(data), "agent_api_key") {
-		t.Errorf("config file contains agent_api_key field, should be omitted when from env")
-	}
-}
-
 func TestNewManager_ZeroHistoryLimitsUseDefaults(t *testing.T) {
 	homeDir := t.TempDir()
 	t.Setenv("HOME", homeDir)
@@ -577,18 +432,16 @@ func TestNewManager_ZeroHistoryLimitsUseDefaults(t *testing.T) {
 func TestIntegrationDefaultsAndExplicitPause(t *testing.T) {
 	t.Setenv("IMMICH_URL", "http://localhost:2283")
 	t.Setenv("IMMICH_API_KEY", "sample")
-	t.Setenv("NC_ALLOWED_SHAREBRIDGE_HOST", "nextcloud.example.com")
-	t.Setenv("ALLOWED_SHAREBRIDGE_HOST", "opencloud.example.com")
 	manager := newTempConfigManager(t)
 	cfg := manager.Get()
-	ids := []string{"immich", "nextcloud", "opencloud"}
-	for _, id := range ids {
-		if !cfg.Integration(id).Enabled || (&Config{}).Integration(id).Enabled {
-			t.Fatalf("wrong default for %s", id)
-		}
+	if !cfg.Integration("immich").Enabled || (&Config{}).Integration("immich").Enabled {
+		t.Fatalf("wrong default for immich")
+	}
+	if cfg.Integration("nextcloud").Enabled || cfg.Integration("opencloud").Enabled {
+		t.Fatalf("deprecated integrations should not be enabled")
 	}
 	off := false
-	cfg.ImmichEnabled, cfg.NextcloudEnabled, cfg.OpenCloudEnabled = &off, &off, &off
+	cfg.ImmichEnabled = &off
 	if err := manager.Save(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -596,10 +449,8 @@ func TestIntegrationDefaultsAndExplicitPause(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range ids {
-		if loaded.Get().Integration(id).Enabled {
-			t.Fatalf("%s resumed on restart", id)
-		}
+	if loaded.Get().Integration("immich").Enabled {
+		t.Fatalf("immich resumed on restart")
 	}
 }
 

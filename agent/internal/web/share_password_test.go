@@ -11,9 +11,9 @@ import (
 	"sharebridge/agent/internal/config"
 )
 
-func newSettingsTest(t *testing.T, cfg *config.Config) (*mockDaemonV1, *http.ServeMux) {
+func newSettingsTest(t *testing.T, cfg *config.Config) (*mockDaemon, *http.ServeMux) {
 	t.Helper()
-	d := newMockDaemonV1(cfg)
+	d := newMockDaemon(cfg)
 	ws, err := NewWebServer(d, "", 0, "")
 	if err != nil {
 		t.Fatal(err)
@@ -45,8 +45,8 @@ func settingsPage(t *testing.T, mux *http.ServeMux) string {
 
 func TestSettingsUpdateOnlySubmittedFields(t *testing.T) {
 	start := config.Config{
-		SignalingURL: "wss://old.example", APIKey: "ocs_old", AllowedHost: "oc.example", NCAllowedHost: "nc.example",
-		DefaultExpiry: 24, DefaultMaxDownloads: 10, DefaultRelayOnly: true, RequireAccount: true, UIPassword: "dashboard only",
+		SignalingURL: "wss://old.example", APIKey: "ocs_old",
+		DefaultRelayOnly: true, RequireAccount: true, UIPassword: "dashboard only",
 	}
 	for _, tc := range []struct {
 		key, value string
@@ -54,8 +54,6 @@ func TestSettingsUpdateOnlySubmittedFields(t *testing.T) {
 	}{
 		{"signaling_url", "ws://new.example:8080", func(c *config.Config) { c.SignalingURL = "ws://new.example:8080" }},
 		{"api_key", " ocs_new ", func(c *config.Config) { c.APIKey = "ocs_new" }},
-		{"allowed_host", "new.example", func(c *config.Config) { c.AllowedHost = "new.example" }},
-		{"nc_allowed_host", "", func(c *config.Config) { c.NCAllowedHost = "" }},
 		{"default_relay_only", "false", func(c *config.Config) { c.DefaultRelayOnly = false }},
 		{"history_entries", "5000", func(c *config.Config) { c.HistoryEntries = 5000 }},
 		{"history_days", "90", func(c *config.Config) { c.HistoryDays = 90 }},
@@ -88,10 +86,14 @@ func TestSettingsRejectInvalidInput(t *testing.T) {
 		{"require_account": {""}},
 		{"share_password": {""}},
 		{"share_password": {"long enough"}, "clear_share_password": {"true"}},
-		{"allowed_host": {"valid.example"}, "default_relay_only": {"maybe"}},
+		{"allowed_host": {"valid.example"}},
+		{"nc_allowed_host": {"valid.example"}},
+		{"nextcloud_enabled": {"true"}},
+		{"opencloud_enabled": {"true"}},
+		{"history_entries": {"100"}, "default_relay_only": {"maybe"}},
 	} {
 		t.Run(form.Encode(), func(t *testing.T) {
-			start := config.Config{SignalingURL: "wss://old.example", APIKey: "ocs_old", DefaultExpiry: 24, RequireAccount: true}
+			start := config.Config{SignalingURL: "wss://old.example", APIKey: "ocs_old", RequireAccount: true}
 			cfg := start
 			d, mux := newSettingsTest(t, &cfg)
 			if rec := putSettings(mux, form, ""); rec.Code != http.StatusBadRequest || *d.cfg != start {
@@ -103,15 +105,13 @@ func TestSettingsRejectInvalidInput(t *testing.T) {
 
 func TestEnvManagedSettings(t *testing.T) {
 	for key, env := range map[string]string{
-		"signaling_url":   "SIGNALING_SERVER",
-		"api_key":         "SHAREBRIDGE_API_KEY",
-		"allowed_host":    "ALLOWED_SHAREBRIDGE_HOST",
-		"nc_allowed_host": "NC_ALLOWED_SHAREBRIDGE_HOST",
+		"signaling_url": "SIGNALING_SERVER",
+		"api_key":       "SHAREBRIDGE_API_KEY",
 	} {
 		t.Run(key, func(t *testing.T) {
 			const managed = "wss://managed.example"
 			t.Setenv(env, managed)
-			start := config.Config{SignalingURL: managed, APIKey: managed, AllowedHost: managed, NCAllowedHost: managed}
+			start := config.Config{SignalingURL: managed, APIKey: managed}
 			cfg := start
 			d, mux := newSettingsTest(t, &cfg)
 			rec := putSettings(mux, url.Values{key: {"wss://other.example"}}, "")

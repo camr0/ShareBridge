@@ -19,7 +19,7 @@ In **Settings > Integrations**, save the Immich server URL and API key. Use **Te
 
 Turning an integration off closes open connections and pauses its links. When you turn it back on, links that are still valid keep their codes, counts and connection modes. History stays available while sharing is paused.
 
-The Nextcloud and OpenCloud extensions have been removed from this repository. Their deprecated agent settings and `/api/v1` endpoints remain for now under **Extension connection details**.
+The deprecated Nextcloud and OpenCloud extensions, agent settings, and `/api/v1` endpoints have been removed. Existing `config.json` files with old keys continue to load cleanly.
 
 ## Architecture
 

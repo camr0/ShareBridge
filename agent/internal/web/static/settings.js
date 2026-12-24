@@ -232,17 +232,4 @@
   form.addEventListener('submit', () => save(form, 'share_password', password.value));
   form.addEventListener('reset', event => { event.preventDefault(); cancel(); });
   onEscape(form, cancel);
-
-  document.querySelectorAll('[data-copy]').forEach(button => {
-    button.addEventListener('click', async () => {
-      const source = document.getElementById(button.dataset.copy);
-      try {
-        await navigator.clipboard.writeText(source.textContent);
-        say(button.parentElement, 'Copied');
-      } catch {
-        getSelection().selectAllChildren(source);
-        say(button.parentElement, 'Selected. Copy it with your keyboard.');
-      }
-    });
-  });
 })();
