@@ -74,14 +74,23 @@ func (r *Registry) CreatePendingSession(session PendingSession, now time.Time) e
 func (r *Registry) BindBrowserSocket(sid, jti string, conn *websocket.Conn, now time.Time) (*websocket.Conn, SessionState, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, spent := r.spentJTI[jti]; spent {
-		return nil, "", ErrReplay
+	if jti == "" {
+		return nil, "", ErrUnknownSID
+	}
+	if exp, spent := r.spentJTI[jti]; spent {
+		if !now.After(exp) {
+			return nil, "", ErrReplay
+		}
+		delete(r.spentJTI, jti)
 	}
 	entry, ok := r.sessions[sid]
 	if !ok || now.After(entry.session.ExpiresAt) {
 		return nil, "", ErrUnknownSID
 	}
-	r.spentJTI[jti] = now
+	if entry.session.JTI == "" || entry.session.JTI != jti {
+		return nil, "", ErrUnknownSID
+	}
+	r.spentJTI[jti] = entry.session.ExpiresAt
 	entry.browserSocket = conn
 	closeOnce(entry.browserReady)
 	if isClosed(entry.agentReady) {
@@ -135,25 +144,38 @@ func (r *Registry) waitForPeer(sid string, now time.Time, waitForAgent bool) (*w
 	}
 	r.mu.Unlock()
 
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+
 	select {
 	case <-ready:
-	case <-time.After(time.Until(deadline)):
+	case <-timer.C:
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		r.cleanupSessionLocked(sid)
-		return nil, errors.New("relay: pending wait window exceeded")
+		current, ok := r.sessions[sid]
+		if !ok || current != entry {
+			return nil, ErrUnknownSID
+		}
+		if !current.active && !isClosed(ready) {
+			r.cleanupSessionLocked(sid)
+			return nil, errors.New("relay: pending wait window exceeded")
+		}
+		if waitForAgent {
+			return current.agentSocket, nil
+		}
+		return current.browserSocket, nil
 	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	entry, ok = r.sessions[sid]
-	if !ok {
+	current, ok := r.sessions[sid]
+	if !ok || current != entry {
 		return nil, ErrUnknownSID
 	}
 	if waitForAgent {
-		return entry.agentSocket, nil
+		return current.agentSocket, nil
 	}
-	return entry.browserSocket, nil
+	return current.browserSocket, nil
 }
 
 func (r *Registry) WatchSession(sid string) (<-chan struct{}, error) {
@@ -210,6 +232,11 @@ func (r *Registry) CleanupExpired(now time.Time) {
 			r.cleanupSessionLocked(sid)
 		}
 	}
+	for jti, exp := range r.spentJTI {
+		if now.After(exp) {
+			delete(r.spentJTI, jti)
+		}
+	}
 }
 
 func (r *Registry) cleanupSessionLocked(sid string) {
@@ -221,7 +248,6 @@ func (r *Registry) cleanupSessionLocked(sid string) {
 	closeOnce(entry.browserReady)
 	closeOnce(entry.done)
 	delete(r.sessions, sid)
-	delete(r.spentJTI, entry.session.JTI)
 }
 
 func closeOnce(ch chan struct{}) {
