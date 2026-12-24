@@ -1,21 +1,22 @@
 ---------------------------- MODULE RelayNoise ----------------------------
 (*
  * TLA+ specification of ShareBridge's secure-relay Noise transport framing:
- *   - Strict monotonic send/recv nonce progression (single writer, single reader)
- *   - Multi-fragment encrypted records (moreFragments flag)
- *   - Close / abortTransport vs. in-flight readLoop delivery
+ *   - Nonce progression under single-writer / single-reader and assumed FIFO wire order
+ *   - Close / abortTransport vs. in-flight readLoop delivery (atomic close check)
  *
- * Models agent/internal/relaychannel/channel.go:
- *   - writeScheduled (:249-285): serialized by scheduler.pump(), increments sendNonce per Encrypt
- *   - readLoop (:175-218): single goroutine, increments recvNonce per Decrypt, closes on error
- *   - Close (:231-241) and notifyClose (:294-308): marks closed = TRUE and fires close callbacks
- *   - relayEndpoint.deliver (:363-369): invokes handler WITHOUT checking owner.closed!
+ * Note: does NOT model record fragmentation (moreFragments) or the separate
+ * beginDelivery/endDelivery refcount introduced in PR #99. Models the pre-#99
+ * defect against `agent/internal/relaychannel/channel.go`:
+ *   - writeScheduled: serialized by scheduler.pump(), increments sendNonce per Encrypt
+ *   - readLoop: single goroutine, increments recvNonce per Decrypt, closes on error
+ *   - Close / notifyClose: marks closed = TRUE and fires close callbacks
+ *   - relayEndpoint.deliver (pre-#99): invoked handler WITHOUT checking owner.closed
  *)
 EXTENDS Integers, Sequences
 
 CONSTANTS
     MaxMessages,          \* Bounded number of encrypted records sent
-    CheckClosedOnDeliver  \* FALSE = current origin/main, TRUE = guard deliver on !closed
+    CheckClosedOnDeliver  \* FALSE = pre-#99 baseline, TRUE = guard deliver on !closed
 
 NoPlain == [nonce |-> -1]
 
@@ -139,7 +140,7 @@ TypeOK ==
 StrictNonceOrder ==
     ~nonceViolated
 
-\* Real gap on origin/main: readLoop can call endpoint.deliver AFTER notifyClose() ran.
+\* Pre-#99 gap: readLoop could call endpoint.deliver AFTER notifyClose() ran.
 NoDeliveryAfterClose ==
     ~deliveredAfterClose
 

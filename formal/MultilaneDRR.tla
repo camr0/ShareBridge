@@ -8,7 +8,8 @@
  *   - ControlBurstLimit = 2 (models real ControlBurstLimit = 8)
  *   - Per-class queue byte caps: bytes[c] = queuedBytes[c] + activeBytes[c] <= Cap[c]
  *   - Admission waiters block when bytes[c] + size > Cap[c] and admit in FIFO order
- *   - Caller cancellation removes from waiters or queued items and preserves byte accounting
+ *   - Caller cancellation models head removal from waiters/queues (production
+ *     scheduler.go removes specific queued/waiting requests by identity)
  *   - Negative-control mutants verify invariants catch real accounting / burst bugs
  *)
 EXTENDS Integers, Sequences, FiniteSets

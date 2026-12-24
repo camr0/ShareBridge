@@ -70,7 +70,7 @@ run_tlc() {
     printf '%s\n' "$out" >&2
     return 1
   fi
-  if [[ -n "$expect_inv" ]] && ! printf '%s\n' "$out" | grep -q "Invariant $expect_inv is violated"; then
+  if [[ -n "$expect_inv" && "$out" != *"Invariant $expect_inv is violated"* ]]; then
     echo "[FAIL] $label (expected $expect_inv, got different failure): $summary" >&2
     printf '%s\n' "$out" >&2
     return 1
@@ -86,17 +86,17 @@ run_tlc_single_inv() {
   local expect="$5"
   local tmpcfg="$TMP_ROOT/single_$(basename "$base_cfg")"
   local count
-  count="$(awk -v inv="$inv" '
-    /^INVARIANTS/ { found++; print; print "    TypeOK"; print "    " inv; skip=1; next }
-    skip && NF==0 { skip=0 }
-    skip { next }
-    { print }
-    END { print found > "/dev/stderr" }
-  ' "$SCRIPT_DIR/$base_cfg" 2>&1 > "$tmpcfg")"
+  count="$(grep -c '^INVARIANTS$' "$SCRIPT_DIR/$base_cfg" || true)"
   if [[ "$count" != "1" ]]; then
     echo "error: expected exactly 1 INVARIANTS block in $base_cfg, found ${count:-0}" >&2
     return 1
   fi
+  awk -v inv="$inv" '
+    /^INVARIANTS$/ { print; print "    TypeOK"; print "    " inv; skip=1; next }
+    skip && NF==0 { skip=0 }
+    skip { next }
+    { print }
+  ' "$SCRIPT_DIR/$base_cfg" > "$tmpcfg"
   run_tlc "$label" "$spec" "$tmpcfg" "$expect" "$inv"
 }
 
@@ -109,42 +109,44 @@ echo "Running ShareBridge TLA+ / TLC checks..."
 echo ""
 
 # RelayFallback
-run_tlc_single_inv "RelayFallback bug1 (7s < 10s)"          "RelayFallback.tla" "RelayFallback_bug1.cfg"    "FallbackNeverExpires"            "fail"
-run_tlc_single_inv "RelayFallback current (select race)"    "RelayFallback.tla" "RelayFallback_current.cfg" "NoActiveSessionKilledByTimeout"  "fail"
-run_tlc_single_inv "RelayFallback current (foreign JTI)"    "RelayFallback.tla" "RelayFallback_current.cfg" "NoForeignJTIBound"               "fail"
-run_tlc_single_inv "RelayFallback current (JTI replay)"     "RelayFallback.tla" "RelayFallback_current.cfg" "NoJTIRecycledWhileUnexpired"     "fail"
-run_tlc_single_inv "RelayFallback current (direct cleanup)" "RelayFallback.tla" "RelayFallback_current.cfg" "NoStalePendingAfterDirect"       "fail"
-run_tlc            "RelayFallback safe"                     "RelayFallback.tla" "$SCRIPT_DIR/RelayFallback_safe.cfg" "pass"
+run_tlc_single_inv "RelayFallback bug1 (7s < 10s)"                   "RelayFallback.tla" "RelayFallback_bug1.cfg"          "FallbackNeverExpires"           "fail"
+run_tlc_single_inv "RelayFallback pre-#97 (fallback never expires)"  "RelayFallback.tla" "RelayFallback_current.cfg"       "FallbackNeverExpires"           "pass"
+run_tlc_single_inv "RelayFallback pre-#97 (select race)"             "RelayFallback.tla" "RelayFallback_current.cfg"       "NoActiveSessionKilledByTimeout" "fail"
+run_tlc_single_inv "RelayFallback pre-#97 (direct cleanup)"          "RelayFallback.tla" "RelayFallback_current.cfg"       "NoStalePendingAfterDirect"      "fail"
+run_tlc_single_inv "RelayFallback unit pre-#97 (foreign JTI)"        "RelayFallback.tla" "RelayFallback_registry_unit.cfg" "NoForeignJTIBound"              "fail"
+run_tlc_single_inv "RelayFallback unit pre-#97 (JTI replay)"         "RelayFallback.tla" "RelayFallback_registry_unit.cfg" "NoJTIRecycledWhileUnexpired"    "fail"
+run_tlc            "RelayFallback safe"                              "RelayFallback.tla" "$SCRIPT_DIR/RelayFallback_safe.cfg" "pass"
 
 echo ""
 
 # SignalingLifecycle
-run_tlc_single_inv "SignalingLifecycle current (client mismatch)"   "SignalingLifecycle.tla" "SignalingLifecycle_current.cfg"    "NoWrongCodeReturnedByClient"  "fail"
-run_tlc_single_inv "SignalingLifecycle current (daemon mismatch)"   "SignalingLifecycle.tla" "SignalingLifecycle_current.cfg"    "NoWrongCodeAcceptedByDaemon"  "pass"
-run_tlc_single_inv "SignalingLifecycle current (same-code stale)"   "SignalingLifecycle.tla" "SignalingLifecycle_current.cfg"    "NoSameCodeStaleAck"           "fail"
-run_tlc_single_inv "SignalingLifecycle multiagent (Bug 2)"          "SignalingLifecycle.tla" "SignalingLifecycle_multiagent.cfg" "NoSilentDisplacement"         "fail"
-run_tlc            "SignalingLifecycle safe"                        "SignalingLifecycle.tla" "$SCRIPT_DIR/SignalingLifecycle_safe.cfg" "pass"
+run_tlc_single_inv "SignalingLifecycle pre-#97 (client mismatch)"    "SignalingLifecycle.tla" "SignalingLifecycle_current.cfg"    "NoWrongCodeReturnedByClient" "fail"
+run_tlc_single_inv "SignalingLifecycle pre-#97 (daemon mismatch)"    "SignalingLifecycle.tla" "SignalingLifecycle_current.cfg"    "NoWrongCodeAcceptedByDaemon" "pass"
+run_tlc_single_inv "SignalingLifecycle pre-#97 (same-code stale)"    "SignalingLifecycle.tla" "SignalingLifecycle_current.cfg"    "NoSameCodeStaleAck"          "fail"
+run_tlc_single_inv "SignalingLifecycle pre-#97 (pending removal)"    "SignalingLifecycle.tla" "SignalingLifecycle_current.cfg"    "NoLostPendingRemoval"        "pass"
+run_tlc_single_inv "SignalingLifecycle multiagent (Bug 2)"           "SignalingLifecycle.tla" "SignalingLifecycle_multiagent.cfg" "NoSilentDisplacement"        "fail"
+run_tlc            "SignalingLifecycle safe"                         "SignalingLifecycle.tla" "$SCRIPT_DIR/SignalingLifecycle_safe.cfg" "pass"
 
 echo ""
 
 # DownloadQuota
-run_tlc_single_inv "DownloadQuota current (snapshot copy)"          "DownloadQuota.tla" "DownloadQuota_current.cfg"     "ShareLimitNeverExceeded" "fail"
-run_tlc_single_inv "DownloadQuota shared-only (check-then-add)"     "DownloadQuota.tla" "DownloadQuota_shared_only.cfg" "ShareLimitNeverExceeded" "fail"
-run_tlc            "DownloadQuota safe (atomic reserve)"            "DownloadQuota.tla" "$SCRIPT_DIR/DownloadQuota_safe.cfg" "pass"
+run_tlc_single_inv "DownloadQuota pre-#98 (snapshot copy)"           "DownloadQuota.tla" "DownloadQuota_current.cfg"     "ShareLimitNeverExceeded" "fail"
+run_tlc_single_inv "DownloadQuota shared-only (check-then-add)"      "DownloadQuota.tla" "DownloadQuota_shared_only.cfg" "ShareLimitNeverExceeded" "fail"
+run_tlc            "DownloadQuota safe (atomic reserve)"             "DownloadQuota.tla" "$SCRIPT_DIR/DownloadQuota_safe.cfg" "pass"
 
 echo ""
 
 # MultilaneDRR
-run_tlc            "MultilaneDRR safe"                              "MultilaneDRR.tla" "$SCRIPT_DIR/MultilaneDRR_safe.cfg" "pass"
-run_tlc_single_inv "MultilaneDRR mutant (control burst)"            "MultilaneDRR.tla" "MultilaneDRR_burst_mutant.cfg" "ControlBurstBounded"  "fail"
-run_tlc_single_inv "MultilaneDRR mutant (cancel byte leak)"         "MultilaneDRR.tla" "MultilaneDRR_leak_mutant.cfg"  "BytesMatchAccounting" "fail"
+run_tlc            "MultilaneDRR safe"                               "MultilaneDRR.tla" "$SCRIPT_DIR/MultilaneDRR_safe.cfg" "pass"
+run_tlc_single_inv "MultilaneDRR mutant (control burst)"             "MultilaneDRR.tla" "MultilaneDRR_burst_mutant.cfg" "ControlBurstBounded"  "fail"
+run_tlc_single_inv "MultilaneDRR mutant (cancel byte leak)"          "MultilaneDRR.tla" "MultilaneDRR_leak_mutant.cfg"  "BytesMatchAccounting" "fail"
 
 echo ""
 
 # RelayNoise
-run_tlc_single_inv "RelayNoise current (nonce order)"               "RelayNoise.tla" "RelayNoise_current.cfg" "StrictNonceOrder"     "pass"
-run_tlc_single_inv "RelayNoise current (deliver after close)"       "RelayNoise.tla" "RelayNoise_current.cfg" "NoDeliveryAfterClose" "fail"
-run_tlc            "RelayNoise safe"                                "RelayNoise.tla" "$SCRIPT_DIR/RelayNoise_safe.cfg" "pass"
+run_tlc_single_inv "RelayNoise pre-#99 (nonce order)"                "RelayNoise.tla" "RelayNoise_current.cfg" "StrictNonceOrder"     "pass"
+run_tlc_single_inv "RelayNoise pre-#99 (deliver after close)"        "RelayNoise.tla" "RelayNoise_current.cfg" "NoDeliveryAfterClose" "fail"
+run_tlc            "RelayNoise safe"                                 "RelayNoise.tla" "$SCRIPT_DIR/RelayNoise_safe.cfg" "pass"
 
 echo ""
 echo "All TLC checks matched expectations."

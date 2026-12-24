@@ -13,13 +13,15 @@
  * Time is modeled as discrete ticks t \in 0..MaxTime, preserving real
  * strict orderings:
  *   - Bug 1 (historical): PendingWindow=7s  < DirectTimeout=10s < TokenLifetime=120s
- *   - Current main:       DirectTimeout=10s < PendingWindow=45s < TokenLifetime=120s
+ *   - Pre-#97 baseline:   DirectTimeout=10s < PendingWindow=45s < TokenLifetime=120s
  *
  * Note on scope:
- *   - Registry-unit configurations (AllowForeignJTI, ForgetJTIOnClose with
- *     AllowFreshSessionWithSameJTI) deliberately relax upstream JWT invariants
- *     to test Registry defenses in isolation.
- *   - End-to-end configurations enforce signed SID/JTI pairing from agent_ws.go.
+ *   - PR #97 fixed the select race and JTI checks on origin/main.
+ *   - `MarkDirectSuccess` is not present on origin/main; `DirectCleanupEnabled`
+ *     models the proposed cleanup behavior.
+ *   - Registry-unit configs set AllowForeignJTI / AllowFreshSessionSameJTI = TRUE.
+ *     EnforceJTIBinding = TRUE tests that the fixed registry rejects those inputs.
+ *   - End-to-end configs enforce signed SID/JTI pairing from agent_ws.go.
  *)
 EXTENDS Integers, FiniteSets
 
@@ -34,7 +36,8 @@ CONSTANTS
     RelayOnly,                   \* Whether share requires relay without direct attempt
     AllowGoSelectRace,           \* TRUE models Go select firing timeout even when ready is closed
     AllowForeignJTI,             \* TRUE models Registry receiving jti_foreign != session.JTI
-    DirectCleanupEnabled,        \* TRUE models calling MarkDirectSuccess on direct win
+    EnforceJTIBinding,           \* TRUE models BindBrowserSocket rejecting jti != session.JTI
+    DirectCleanupEnabled,        \* TRUE models releasing pending session on direct win
     ForgetJTIOnClose,            \* TRUE models cleanupSessionLocked deleting spentJTI[session.JTI]
     AllowFreshSessionSameJTI     \* TRUE models unit test creating a new session reusing session.JTI
 
@@ -190,12 +193,16 @@ BrowserHelloTimeout ==
  *)
 BrowserBind(jti) ==
     /\ (browserState = "fallback_needed"
-        \/ (sessionGeneration = 2 /\ regState = "pending" /\ jti = "jti_session"))
+        \/ (sessionGeneration = 2 /\ regState = "pending"))
     /\ (jti = "jti_session" \/ (AllowForeignJTI /\ jti = "jti_foreign"))
     /\ helloState = "open"
     /\ (browserState /= "fallback_needed" \/ t <= fallbackFailAt + FallbackDelay)
     /\ jti \notin spentJTIs
-    /\ IF regState \in {"pending", "active"} /\ t <= expiresAt
+    /\ IF EnforceJTIBinding /\ jti /= "jti_session"
+          THEN UNCHANGED <<regState, spentJTIs, browserBound, browserState,
+                           browserWaitState, browserDeadline,
+                           successfulSessionJTIBinds, successfulForeignJTIBinds>>
+          ELSE IF regState \in {"pending", "active"} /\ t <= expiresAt
           THEN /\ spentJTIs' = spentJTIs \union {jti}
                /\ browserBound' = TRUE
                /\ IF jti = "jti_session"
@@ -426,7 +433,7 @@ TypeOK ==
 FallbackNeverExpires ==
     browserState /= "relay_failed_expired"
 
-\* End-to-end invariant: a single session never accepts two successful browser binds.
+\* Single-session model invariant (not a general duplicate-bind proof).
 NoDoubleBindSameSession ==
     sessionGeneration = 1 => successfulSessionJTIBinds <= 1
 

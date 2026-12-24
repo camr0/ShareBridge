@@ -2,27 +2,27 @@
 (*
  * TLA+ specification of ShareBridge's share-wide max_downloads enforcement.
  *
- * Inspired by the earlier audit in thread e586f828-4fd4-498d-8ce2-2594a83fe3ca,
- * models:
- *   - agent/internal/daemon/daemon.go:823-850 (per-connection Manager setup & OnDownloadComplete)
- *   - agent/internal/transfer/manager.go:333-342,460,931,1367-1369
+ * Models:
+ *   - agent/internal/daemon/daemon.go (per-connection Manager setup & OnDownloadComplete)
+ *   - agent/internal/transfer/manager.go
  *
  * Compares two modes:
- *   - AtomicReserve = FALSE (origin/main): each connection copies session.Downloads
+ *   - AtomicReserve = FALSE (pre-#98 baseline): each connection copies session.Downloads
  *     on connect, checks its local copy at download start, and increments only on
- *     completion. Two concurrent tabs (or even a single check-then-complete race)
+ *     completion. Two concurrent tabs (or a shared check-then-complete race)
  *     can exceed MaxDownloads.
- *   - AtomicReserve = TRUE (fixed): one shared slot is atomically reserved on the
- *     share before transfer begins (completed + inFlight < MaxDownloads), released
+ *   - AtomicReserve = TRUE (fixed in PR #98): one shared slot is atomically reserved on
+ *     the share before transfer begins (completed + inFlight < MaxDownloads), released
  *     on failure/cancel, and converted to completed on finish.
  *)
 EXTENDS Integers, FiniteSets
 
 CONSTANTS
     Clients,          \* Set of browser connections, e.g. {"b1", "b2"}
-    MaxDownloads,     \* Share limit (e.g., 1)
-    AtomicReserve,    \* FALSE = current origin/main, TRUE = atomic share-wide reservation
-    SharedCounter     \* FALSE = per-connection snapshot copy (origin/main), TRUE = shared counter
+    MaxDownloads,         \* Share limit (e.g., 1)
+    AtomicReserve,        \* FALSE = pre-#98 baseline, TRUE = atomic share-wide reservation (PR #98)
+    SharedCounter,        \* FALSE = per-connection snapshot copy (pre-#98), TRUE = shared counter
+    OneInFlightPerClient  \* TRUE restricts each client to 1 active download to isolate cross-client races
 
 ASSUME MaxDownloads \in Nat /\ MaxDownloads >= 1
 
@@ -65,6 +65,7 @@ Connect(b) ==
  *)
 StartDownload(b) ==
     /\ b \in connected
+    /\ (~OneInFlightPerClient \/ inFlight[b] = 0)
     /\ IF AtomicReserve
           THEN /\ sessionDownloads + TotalInFlight < MaxDownloads
                /\ inFlight' = [inFlight EXCEPT ![b] = @ + 1]

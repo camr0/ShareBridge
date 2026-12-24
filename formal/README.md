@@ -43,16 +43,19 @@ Models relay preparation, symmetric agent-first and browser-first waits, relativ
 
 Time is scaled to discrete ticks while preserving strict orderings of production constants:
 - Historical Bug 1: `7s < 10s < 120s` → `PendingWindow = 2, DirectTimeout = 3, TokenLifetime = 6`
-- Current `main`: `10s < 45s < 120s` → `PendingWindow = 5, DirectTimeout = 3, FallbackDelay = 1, TokenLifetime = 7`
+- Pre-#97 baseline: `10s < 45s < 120s` → `PendingWindow = 5, DirectTimeout = 3, FallbackDelay = 1, TokenLifetime = 7`
+
+The `*_current.cfg` and `*_registry_unit.cfg` configs capture the **pre-#97** bugs fixed in PR #97 (`registry.go` now checks `entry.session.JTI == jti`, keeps spent JTIs, and re-checks `current.active` / `isClosed(ready)` on timeout). `MarkDirectSuccess` is not present on `origin/main`; `DirectCleanupEnabled` models the proposed cleanup behavior.
 
 | Config / Invariant | Result | Scope & code reference |
 | --- | --- | --- |
 | `RelayFallback_bug1.cfg` / `FallbackNeverExpires` | Counterexample | Historical Bug 1 (`docs/superpowers/spikes/2026-09-15-v1-transport-bugs.md`) |
-| `RelayFallback_current.cfg` / `NoActiveSessionKilledByTimeout` | Counterexample | End-to-end: Go `select` can pick timeout after `ready` closes and before acquiring `r.mu`, tearing down an active session (`signaling-server/internal/relay/registry.go:137-144`) |
-| `RelayFallback_current.cfg` / `NoForeignJTIBound` | Counterexample | Registry-unit hardening (`AllowForeignJTI = TRUE`): `BindBrowserSocket` does not verify `jti == entry.session.JTI` (`signaling-server/internal/relay/registry.go:74-83`). End-to-end JWT minting pairs SID/JTI in `agent_ws.go:194-226` and `relay_ws.go:63-67`. |
-| `RelayFallback_current.cfg` / `NoJTIRecycledWhileUnexpired` | Counterexample | Registry-unit hardening (`AllowFreshSessionSameJTI = TRUE`): `cleanupSessionLocked` deletes `spentJTI[entry.session.JTI]` at `signaling-server/internal/relay/registry.go:224` before JWT `exp`. End-to-end single-session binds also remove the SID at line 223, so `NoDoubleBindSameSession` prevents double-binding the same session. |
-| `RelayFallback_current.cfg` / `NoStalePendingAfterDirect` | Counterexample | End-to-end: `MarkDirectSuccess` (`signaling-server/internal/relay/registry.go:187`) is only called in tests, never production |
-| `RelayFallback_safe.cfg` | Pass | Fixed design with `PendingWindow > DirectTimeout + FallbackDelay`, symmetric waits, `MarkDirectSuccess`, no select race, strict JTI binding, and JTI retention until expiry. *(Does not prove unbounded fallback delays beyond `FallbackDelay`.)* |
+| `RelayFallback_current.cfg` / `FallbackNeverExpires` | Pass | End-to-end pre-#97 timing check (`PendingWindow = 5 > DirectTimeout + FallbackDelay = 4`) |
+| `RelayFallback_current.cfg` / `NoActiveSessionKilledByTimeout` | Counterexample | End-to-end pre-#97: Go `select` could pick timeout after `ready` closed and before acquiring `r.mu`, tearing down an active session (fixed in PR #97) |
+| `RelayFallback_current.cfg` / `NoStalePendingAfterDirect` | Counterexample | End-to-end: direct win leaves a pending session open until timeout/expiry (`MarkDirectSuccess` is not on `origin/main`) |
+| `RelayFallback_registry_unit.cfg` / `NoForeignJTIBound` | Counterexample | Registry-unit pre-#97 (`AllowForeignJTI = TRUE, EnforceJTIBinding = FALSE`): `BindBrowserSocket` did not verify `jti == entry.session.JTI` (fixed in PR #97) |
+| `RelayFallback_registry_unit.cfg` / `NoJTIRecycledWhileUnexpired` | Counterexample | Registry-unit pre-#97 (`AllowFreshSessionSameJTI = TRUE, ForgetJTIOnClose = TRUE`): `cleanupSessionLocked` deleted `spentJTI` before JWT `exp` (fixed in PR #97) |
+| `RelayFallback_safe.cfg` | Pass | Fixed design with adversarial `AllowForeignJTI = TRUE` and `AllowFreshSessionSameJTI = TRUE` enabled alongside `EnforceJTIBinding = TRUE`, `ForgetJTIOnClose = FALSE`, `DirectCleanupEnabled = TRUE`, and no select race. *(Does not prove unbounded fallback delays beyond `FallbackDelay`; `NoDoubleBindSameSession` only covers the single-session model.)* |
 
 ### 2. `SignalingLifecycle.tla`
 
@@ -65,43 +68,44 @@ Models both `client.go` and `daemon.go` validation layers, operation-specific ti
 
 | Config / Invariant | Result | Scope & code reference |
 | --- | --- | --- |
-| `SignalingLifecycle_current.cfg` / `NoWrongCodeReturnedByClient` | Counterexample | Client layer only: `RegisterShareWithOptions` (`agent/internal/signaling/client.go:299-303`) returns mismatched `resp.Code` without verifying `opts.PreferredCode` (unlike `UnregisterShare` at lines 314-316); reply routing in `Listen` is at `client.go:425-441`. |
-| `SignalingLifecycle_current.cfg` / `NoWrongCodeAcceptedByDaemon` | Pass | Production safeguard: `daemon.go:1483-1489` explicitly rejects mismatched `resp.Code` replies. |
-| `SignalingLifecycle_current.cfg` / `NoSameCodeStaleAck` | Counterexample | **Real bug on `origin/main`:** with `TimeoutPolicy = "reregister_only"` (`daemon.go:1138-1148`), a timed-out `applyMode(c1, relay)` leaves its reply on the wire and satisfies a subsequent `applyMode(c1, direct)` even with `daemon.go:1483-1489` in place. |
-| `SignalingLifecycle_multiagent.cfg` / `NoSilentDisplacement` | Counterexample | Bug 2: a second agent connecting with the same `api_key` silently overwrites `hub.agents[apiKey]` (`signaling-server/internal/hub/hub.go:50-61`) after the first agent already holds an **acknowledged** share. |
-| `SignalingLifecycle_safe.cfg` | Pass | Single-agent safety (`MaxEpochs = 3`, `TimeoutPolicy = "all_ops"`, `CheckClientCode = TRUE`, `CheckDaemonCode = TRUE`). `NoLostPendingRemoval` checks preservation of removal tracking / current-epoch in-flight requests, not eventual retry liveness. *(Multi-agent displacement is intentionally tested separately in `SignalingLifecycle_multiagent.cfg`.)* |
+| `SignalingLifecycle_current.cfg` / `NoWrongCodeReturnedByClient` | Counterexample | Client layer pre-#97: `RegisterShareWithOptions` returned mismatched `resp.Code` without verifying `opts.PreferredCode` (fixed in PR #97). |
+| `SignalingLifecycle_current.cfg` / `NoWrongCodeAcceptedByDaemon` | Pass | Daemon safeguard: `daemon.go` explicitly rejects mismatched `resp.Code` replies. |
+| `SignalingLifecycle_current.cfg` / `NoSameCodeStaleAck` | Counterexample | **Pre-#97 bug (fixed in PR #97):** with `TimeoutPolicy = "reregister_only"`, a timed-out `applyMode(c1, relay)` left its reply on the wire and satisfied a subsequent `applyMode(c1, direct)`. PR #97 closes timed-out signaling sockets. |
+| `SignalingLifecycle_current.cfg` / `NoLostPendingRemoval` | Pass | Removal tracking / current-epoch in-flight requests are preserved across disconnects (not eventual retry liveness). |
+| `SignalingLifecycle_multiagent.cfg` / `NoSilentDisplacement` | Counterexample | Bug 2: a second agent connecting with the same `api_key` silently overwrites `hub.agents[apiKey]` after the first agent already holds an **acknowledged** share. |
+| `SignalingLifecycle_safe.cfg` | Pass | Single-agent safety (`MaxEpochs = 3`, `TimeoutPolicy = "all_ops"`, `CheckClientCode = TRUE`, `CheckDaemonCode = TRUE`). *(Multi-agent displacement is intentionally tested separately in `SignalingLifecycle_multiagent.cfg`.)* |
 
 ### 3. `DownloadQuota.tla`
 
-Models share-wide `max_downloads` enforcement across concurrent browser connections (`agent/internal/daemon/daemon.go:823-850`, `agent/internal/transfer/manager.go:333-342,460,931,1367-1369`):
+Models share-wide `max_downloads` enforcement across concurrent browser connections (pre-#98 baseline vs. atomic share-wide reservation fixed in PR #98):
 
 | Config / Invariant | Result | Finding |
 | --- | --- | --- |
-| `DownloadQuota_current.cfg` / `ShareLimitNeverExceeded` | Counterexample | Each connection copies `session.Downloads` on connect (`daemon.go:829-831`), so two concurrent connections on a `max_downloads = 1` share both pass and complete. |
-| `DownloadQuota_shared_only.cfg` / `ShareLimitNeverExceeded` | Counterexample | Even with a shared counter, checking at start (`manager.go:334`) and incrementing only on completion (`manager.go:460,931`) still allows concurrent downloads to exceed `MaxDownloads`. |
-| `DownloadQuota_safe.cfg` | Pass | Atomically reserving a slot on the share (`completed + inFlight < MaxDownloads`) and releasing it on cancel guarantees both `ShareLimitNeverExceeded` and `AdmittedNeverExceedsLimit`. |
+| `DownloadQuota_current.cfg` / `ShareLimitNeverExceeded` | Counterexample | Pre-#98 (`OneInFlightPerClient = TRUE` to isolate cross-client snapshots): each connection copies `session.Downloads` on connect, so two concurrent clients on a `max_downloads = 1` share both pass and complete. |
+| `DownloadQuota_shared_only.cfg` / `ShareLimitNeverExceeded` | Counterexample | Even with a shared counter (`OneInFlightPerClient = TRUE`), checking at start and incrementing only on completion still allows two concurrent clients to exceed `MaxDownloads`. |
+| `DownloadQuota_safe.cfg` | Pass | Atomically reserving a slot on the share (`completed + inFlight < MaxDownloads`, even with `OneInFlightPerClient = FALSE`) and releasing it on cancel guarantees both `ShareLimitNeverExceeded` and `AdmittedNeverExceedsLimit`. |
 
 ### 4. `MultilaneDRR.tla`
 
-Models bounded per-class byte accounting, FIFO admission waiters, cancellation, `Close()`/writer-error draining, and the control burst cap in `agent/internal/multilane/scheduler.go` (scaled caps and burst limit):
+Models bounded per-class byte accounting, FIFO admission waiters, head-only cancellation (production `scheduler.go` removes specific items by identity), `Close()`/writer-error draining, and the control burst cap (`ControlBurstLimit = 2, MaxRequests = 4` in both safe and burst-mutant configs) in `agent/internal/multilane/scheduler.go`:
 
 | Config / Invariant | Result | Finding |
 | --- | --- | --- |
 | `MultilaneDRR_safe.cfg` | Pass | `BytesWithinCaps`, `BytesMatchAccounting`, `ControlBurstBounded`, `RequestConservation`, and `CleanOnTerminal` all hold across all reachable states. |
-| `MultilaneDRR_burst_mutant.cfg` / `ControlBurstBounded` | Counterexample | Negative-control mutant skipping `ControlBurstLimit` when data is waiting. |
+| `MultilaneDRR_burst_mutant.cfg` / `ControlBurstBounded` | Counterexample | Negative-control mutant skipping `ControlBurstLimit` when data is waiting (same `ControlBurstLimit = 2, MaxRequests = 4` bounds as safe). |
 | `MultilaneDRR_leak_mutant.cfg` / `BytesMatchAccounting` | Counterexample | Negative-control mutant omitting byte decrement on queued cancel. |
 
 ### 5. `RelayNoise.tla`
 
-Models Noise send/recv nonce ordering and close-vs-delivery races in `agent/internal/relaychannel/channel.go`:
+Models Noise send/recv nonce ordering (under assumed FIFO wire order and single writer/reader) and the pre-#99 close-vs-delivery race in `agent/internal/relaychannel/channel.go`. Does **not** model record fragmentation or PR #99's `beginDelivery`/`endDelivery` refcounting:
 
 | Config / Invariant | Result | Finding |
 | --- | --- | --- |
-| `RelayNoise_current.cfg` / `StrictNonceOrder` | Pass | Single writer (`scheduler.pump()`) and single reader (`readLoop`) preserve strict monotonic nonce ordering with zero reuse. |
-| `RelayNoise_current.cfg` / `NoDeliveryAfterClose` | Counterexample | `Close()` (`channel.go:231-241`) calls `notifyClose()` without waiting for `readLoop`, and `relayEndpoint.deliver` (`channel.go:363-369`) does not check `c.closed` — so an already-decrypted message can be delivered after close callbacks fire. |
-| `RelayNoise_safe.cfg` | Pass | Guarding `deliver` on `!closed` eliminates post-close delivery. |
+| `RelayNoise_current.cfg` / `StrictNonceOrder` | Pass | Single writer and single reader preserve monotonic nonce ordering under assumed FIFO wire order. |
+| `RelayNoise_current.cfg` / `NoDeliveryAfterClose` | Counterexample | Pre-#99 gap: `Close()` ran `notifyClose()` without waiting for `readLoop`, and `relayEndpoint.deliver` did not check `c.closed` (fixed in PR #99 via active-delivery refcounting). |
+| `RelayNoise_safe.cfg` | Pass | Guarding `deliver` atomically on `!closed` eliminates post-close delivery in this simplified model. |
 
-## Next extensions (from `TODO.md` & thread `e586f828`)
+## Next extensions (from `TODO.md`)
 
 - Bounded liveness properties (eventual relay completion under fairness, eventual `pendingRemoval` drain)
 - Browser rebinding and per-agent share-ownership routing in `hub.go`
