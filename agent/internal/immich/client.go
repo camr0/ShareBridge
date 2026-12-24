@@ -122,8 +122,6 @@ func (d assetDuration) seconds() *float64 {
 	return parseDurationSeconds(d.legacy)
 }
 
-func legacyAssetDuration(value string) assetDuration { return assetDuration{legacy: value} }
-
 type ExifInfo struct {
 	ExifImageWidth  int   `json:"exifImageWidth"`
 	ExifImageHeight int   `json:"exifImageHeight"`

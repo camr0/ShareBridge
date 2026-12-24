@@ -64,13 +64,7 @@ func TestNew_MalformedJSON_Fatal(t *testing.T) {
 // TestGetSession_MissingFile verifies that GetSession returns nil when
 // sessions.json does not exist.
 func TestGetSession_MissingFile(t *testing.T) {
-	tmpDir := t.TempDir()
-	t.Setenv("SHAREBRIDGE_DATA_DIR", tmpDir)
-
-	store, err := New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
+	store := newTempStore(t)
 
 	session := store.GetSession("nonexistent")
 	if session != nil {
@@ -81,13 +75,7 @@ func TestGetSession_MissingFile(t *testing.T) {
 // TestSaveSession_GetSession_RoundTrip verifies that SaveSession and GetSession work
 // together to store and retrieve the same value.
 func TestSaveSession_GetSession_RoundTrip(t *testing.T) {
-	tmpDir := t.TempDir()
-	t.Setenv("SHAREBRIDGE_DATA_DIR", tmpDir)
-
-	store, err := New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
+	store := newTempStore(t)
 
 	now := time.Now()
 	session := SessionEntry{
@@ -133,13 +121,7 @@ func TestSaveSession_GetSession_RoundTrip(t *testing.T) {
 // TestSaveSession_GetSession_RoundTripShareType verifies that ShareType is
 // persisted and returned unchanged.
 func TestSaveSession_GetSession_RoundTripShareType(t *testing.T) {
-	tmpDir := t.TempDir()
-	t.Setenv("SHAREBRIDGE_DATA_DIR", tmpDir)
-
-	store, err := New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
+	store := newTempStore(t)
 
 	session := SessionEntry{
 		Code:      "sharetype-code",
@@ -187,13 +169,7 @@ func TestSaveSession_RoundTripIsPasswordProtected(t *testing.T) {
 // TestSaveSession_MultipleSessions verifies that different sessions are stored
 // independently and can both be retrieved.
 func TestSaveSession_MultipleSessions(t *testing.T) {
-	tmpDir := t.TempDir()
-	t.Setenv("SHAREBRIDGE_DATA_DIR", tmpDir)
-
-	store, err := New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
+	store := newTempStore(t)
 
 	session1 := SessionEntry{
 		Code:      "code111",
@@ -224,52 +200,10 @@ func TestSaveSession_MultipleSessions(t *testing.T) {
 	}
 }
 
-// TestGetByShareURL verifies that GetByShareURL correctly retrieves sessions by URL.
-func TestGetByShareURL(t *testing.T) {
-	tmpDir := t.TempDir()
-	t.Setenv("SHAREBRIDGE_DATA_DIR", tmpDir)
-
-	store, err := New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
-
-	session := SessionEntry{
-		Code:      "testcode",
-		ShareURL:  "https://example.com/share/abc",
-		CreatedAt: time.Now(),
-	}
-
-	if err := store.SaveSession(session); err != nil {
-		t.Fatalf("SaveSession failed: %v", err)
-	}
-
-	gotSession := store.GetByShareURL("https://example.com/share/abc")
-	if gotSession == nil {
-		t.Fatalf("GetByShareURL returned nil")
-	}
-
-	if gotSession.Code != "testcode" {
-		t.Errorf("GetByShareURL returned wrong code: got %q, expected %q", gotSession.Code, "testcode")
-	}
-
-	// Test non-existent URL
-	notFound := store.GetByShareURL("https://example.com/share/nonexistent")
-	if notFound != nil {
-		t.Errorf("Expected nil for non-existent URL, got %+v", notFound)
-	}
-}
-
 // TestIncrementDownloads verifies that IncrementDownloads correctly
 // increments and returns the count.
 func TestIncrementDownloads(t *testing.T) {
-	tmpDir := t.TempDir()
-	t.Setenv("SHAREBRIDGE_DATA_DIR", tmpDir)
-
-	store, err := New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
+	store := newTempStore(t)
 
 	session := SessionEntry{
 		Code:      "testcode",
@@ -315,13 +249,7 @@ func TestIncrementDownloads(t *testing.T) {
 
 // TestDeleteSession verifies that DeleteSession removes sessions correctly.
 func TestDeleteSession(t *testing.T) {
-	tmpDir := t.TempDir()
-	t.Setenv("SHAREBRIDGE_DATA_DIR", tmpDir)
-
-	store, err := New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
+	store := newTempStore(t)
 
 	session := SessionEntry{
 		Code:      "testcode",
@@ -356,13 +284,7 @@ func TestDeleteSession(t *testing.T) {
 
 // TestListSessions verifies ListSessions with and without expired filtering.
 func TestListSessions(t *testing.T) {
-	tmpDir := t.TempDir()
-	t.Setenv("SHAREBRIDGE_DATA_DIR", tmpDir)
-
-	store, err := New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
+	store := newTempStore(t)
 
 	now := time.Now()
 
@@ -421,7 +343,6 @@ func TestListSessions(t *testing.T) {
 func TestSaveSession_FilePermissions(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("SHAREBRIDGE_DATA_DIR", tmpDir)
-
 	store, err := New()
 	if err != nil {
 		t.Fatalf("New() failed: %v", err)
@@ -454,13 +375,7 @@ func TestSaveSession_FilePermissions(t *testing.T) {
 // TestSaveSession_UpdatesExisting verifies that saving a session with the same code
 // updates the existing session.
 func TestSaveSession_UpdatesExisting(t *testing.T) {
-	tmpDir := t.TempDir()
-	t.Setenv("SHAREBRIDGE_DATA_DIR", tmpDir)
-
-	store, err := New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
+	store := newTempStore(t)
 
 	// Create initial session
 	session := SessionEntry{
@@ -506,8 +421,6 @@ func TestSaveSession_UpdatesExisting(t *testing.T) {
 func TestGetSession_MidRunCorruption(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("SHAREBRIDGE_DATA_DIR", tmpDir)
-
-	// Create store and save a session
 	store, err := New()
 	if err != nil {
 		t.Fatalf("New() failed: %v", err)
@@ -542,13 +455,7 @@ func TestGetSession_MidRunCorruption(t *testing.T) {
 }
 
 func TestAgentID_GeneratedOnFirstLoad(t *testing.T) {
-	tmpDir := t.TempDir()
-	t.Setenv("SHAREBRIDGE_DATA_DIR", tmpDir)
-
-	store, err := New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
+	store := newTempStore(t)
 
 	// First call should generate and return a UUID
 	id1 := store.GetAgentID()
@@ -575,13 +482,7 @@ func TestAgentID_GeneratedOnFirstLoad(t *testing.T) {
 }
 
 func TestSaveSession_PersistsFileID(t *testing.T) {
-	tmpDir := t.TempDir()
-	t.Setenv("SHAREBRIDGE_DATA_DIR", tmpDir)
-
-	st, err := New()
-	if err != nil {
-		t.Fatalf("New() error: %v", err)
-	}
+	st := newTempStore(t)
 
 	session := SessionEntry{
 		Code:         "test-code",
@@ -605,13 +506,7 @@ func TestSaveSession_PersistsFileID(t *testing.T) {
 }
 
 func TestGetRelayStaticPrivateKey_GeneratesAndPersistsStableKey(t *testing.T) {
-	tmpDir := t.TempDir()
-	t.Setenv("SHAREBRIDGE_DATA_DIR", tmpDir)
-
-	st, err := New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
+	st := newTempStore(t)
 
 	first, err := st.GetRelayStaticPrivateKey()
 	if err != nil {

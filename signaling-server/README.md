@@ -4,10 +4,7 @@ WebSocket-based signaling server for WebRTC peer connection establishment.
 
 ## Secure Relay
 
-ShareBridge uses a secure relay architecture that replaces traditional TURN servers:
-
-- **Secure Relay**: Data is relayed through an encrypted tunnel when direct connection fails
-- **No TURN server required**: Eliminates the complexity of deploying and managing Coturn
+Relay routes end-to-end encrypted traffic through the signaling server.
 
 Users behind symmetric NAT (typically corporate/ISP firewalls) will automatically use relay mode. Connection status in the browser shows "Connected (Relay)" when relay is used.
 

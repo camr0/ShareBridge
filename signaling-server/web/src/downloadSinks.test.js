@@ -7,21 +7,29 @@ import {
   createStreamingSink,
 } from './downloadSinks.js'
 
-test('createStreamingSink writes all but the held-back tail before finalize', async () => {
-  const writes = []
-  const sink = await createStreamingSink({
+function makeTestStreamingSink({ writer = {}, digest = 'abc123', ...options } = {}) {
+  return createStreamingSink({
     fileName: 'video.mov',
     mimeType: 'video/quicktime',
     tailBytes: 4,
     createWriter: async () => ({
-      async write(chunk) { writes.push([...chunk]) },
+      async write() {},
       async close() {},
       async abort() {},
+      ...writer,
     }),
     createHasher: async () => ({
       update() {},
-      digest() { return 'abc123' },
+      digest: () => digest,
     }),
+    ...options,
+  })
+}
+
+test('createStreamingSink writes all but the held-back tail before finalize', async () => {
+  const writes = []
+  const sink = await makeTestStreamingSink({
+    writer: { async write(chunk) { writes.push([...chunk]) } },
   })
 
   await sink.append(new Uint8Array([1, 2, 3]))
@@ -33,19 +41,8 @@ test('createStreamingSink writes all but the held-back tail before finalize', as
 
 test('createStreamingSink retains the last tailBytes when a single append exceeds the tail window', async () => {
   const writes = []
-  const sink = await createStreamingSink({
-    fileName: 'video.mov',
-    mimeType: 'video/quicktime',
-    tailBytes: 4,
-    createWriter: async () => ({
-      async write(chunk) { writes.push([...chunk]) },
-      async close() {},
-      async abort() {},
-    }),
-    createHasher: async () => ({
-      update() {},
-      digest() { return 'abc123' },
-    }),
+  const sink = await makeTestStreamingSink({
+    writer: { async write(chunk) { writes.push([...chunk]) } },
   })
 
   await sink.append(new Uint8Array([1, 2, 3, 4, 5, 6]))
@@ -57,19 +54,11 @@ test('createStreamingSink retains the last tailBytes when a single append exceed
 test('createStreamingSink finalizes as intact when SHA-1 matches', async () => {
   const writes = []
   let closed = false
-  const sink = await createStreamingSink({
-    fileName: 'video.mov',
-    mimeType: 'video/quicktime',
-    tailBytes: 4,
-    createWriter: async () => ({
+  const sink = await makeTestStreamingSink({
+    writer: {
       async write(chunk) { writes.push([...chunk]) },
       async close() { closed = true },
-      async abort() {},
-    }),
-    createHasher: async () => ({
-      update() {},
-      digest() { return 'abc123' },
-    }),
+    },
   })
 
   await sink.append(new Uint8Array([1, 2, 3]))
@@ -83,23 +72,16 @@ test('createStreamingSink finalizes as intact when SHA-1 matches', async () => {
 
 test('createStreamingSink can finalize without waiting for writer close settlement', async () => {
   let closeCalls = 0
-  const sink = await createStreamingSink({
+  const sink = await makeTestStreamingSink({
     fileName: 'album.zip',
     mimeType: 'application/zip',
-    tailBytes: 4,
     deferCloseSettlement: true,
-    createWriter: async () => ({
-      async write() {},
+    writer: {
       close() {
         closeCalls += 1
         return new Promise(() => {})
       },
-      async abort() {},
-    }),
-    createHasher: async () => ({
-      update() {},
-      digest() { return 'abc123' },
-    }),
+    },
   })
 
   await sink.append(new Uint8Array([1, 2, 3, 4]))
@@ -114,21 +96,12 @@ test('createStreamingSink can finalize without waiting for writer close settleme
 
 test('createStreamingSink consumes and reports a deferred writer close rejection', async () => {
   const closeErrors = []
-  const sink = await createStreamingSink({
+  const sink = await makeTestStreamingSink({
     fileName: 'album.zip',
     mimeType: 'application/zip',
-    tailBytes: 4,
     deferCloseSettlement: true,
     onDeferredCloseError(error) { closeErrors.push(error.message) },
-    createWriter: async () => ({
-      async write() {},
-      close() { return Promise.reject(new Error('late close failure')) },
-      async abort() {},
-    }),
-    createHasher: async () => ({
-      update() {},
-      digest() { return 'abc123' },
-    }),
+    writer: { close: () => Promise.reject(new Error('late close failure')) },
   })
 
   await sink.append(new Uint8Array([1, 2, 3, 4]))
@@ -140,19 +113,10 @@ test('createStreamingSink consumes and reports a deferred writer close rejection
 })
 
 test('createStreamingSink waits for writer close by default', async () => {
-  const sink = await createStreamingSink({
+  const sink = await makeTestStreamingSink({
     fileName: 'ordinary.bin',
     mimeType: 'application/octet-stream',
-    tailBytes: 4,
-    createWriter: async () => ({
-      async write() {},
-      close() { return Promise.reject(new Error('close failed')) },
-      async abort() {},
-    }),
-    createHasher: async () => ({
-      update() {},
-      digest() { return 'abc123' },
-    }),
+    writer: { close: () => Promise.reject(new Error('close failed')) },
   })
 
   await sink.append(new Uint8Array([1, 2, 3, 4]))
@@ -164,19 +128,9 @@ test('createStreamingSink waits for writer close by default', async () => {
 
 test('createStreamingSink aborts when SHA-1 validation fails', async () => {
   let abortReason = null
-  const sink = await createStreamingSink({
-    fileName: 'video.mov',
-    mimeType: 'video/quicktime',
-    tailBytes: 4,
-    createWriter: async () => ({
-      async write() {},
-      async close() {},
-      async abort(reason) { abortReason = reason },
-    }),
-    createHasher: async () => ({
-      update() {},
-      digest() { return 'badbad' },
-    }),
+  const sink = await makeTestStreamingSink({
+    digest: 'badbad',
+    writer: { async abort(reason) { abortReason = reason } },
   })
 
   await sink.append(new Uint8Array([1, 2, 3, 4]))

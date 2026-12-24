@@ -3,23 +3,33 @@ import assert from 'node:assert/strict'
 import { createDownloadPipeline } from './downloadPipeline.js'
 import { createBlobSink } from './downloadSinks.js'
 
-test('small files that fit entirely inside the tail are not written before validation', async () => {
-  const events = []
-  const pipeline = await createDownloadPipeline({
-    header: { name: 'tiny.txt', size: 3, mimeType: 'text/plain', sha1: 'a9993e364706816aba3e25717850c26c9cd0d89d' },
+function makeTestPipeline({ header, sink = {}, ...options }) {
+  return createDownloadPipeline({
+    header,
     sinkFactory: async () => ({
-      append(bytes) {
-        events.push({ type: 'buffer', size: bytes.length })
-      },
-      finalize: async () => {
-        events.push({ type: 'flush' })
-        return { ok: true, code: 'intact' }
-      },
+      append() {},
+      finalize: async () => ({ ok: true, code: 'done', computedSha1: null }),
       abort() {},
+      ...sink,
     }),
     now: () => 1000,
     scheduleTimeout: () => 1,
     clearScheduledTimeout: () => {},
+    ...options,
+  })
+}
+
+test('small files that fit entirely inside the tail are not written before validation', async () => {
+  const events = []
+  const pipeline = await makeTestPipeline({
+    header: { name: 'tiny.txt', size: 3, mimeType: 'text/plain', sha1: 'a9993e364706816aba3e25717850c26c9cd0d89d' },
+    sink: {
+      append(bytes) { events.push({ type: 'buffer', size: bytes.length }) },
+      finalize: async () => {
+        events.push({ type: 'flush' })
+        return { ok: true, code: 'intact' }
+      },
+    },
   })
 
   await pipeline.append(new Uint8Array([97, 98, 99]))
@@ -31,16 +41,9 @@ test('small files that fit entirely inside the tail are not written before valid
 })
 
 test('checksum mismatch fails closed', async () => {
-  const pipeline = await createDownloadPipeline({
+  const pipeline = await makeTestPipeline({
     header: { name: 'bad.bin', size: 4, mimeType: 'application/octet-stream', sha1: 'deadbeef' },
-    sinkFactory: async () => ({
-      append() {},
-      finalize: async () => ({ ok: false, code: 'checksum-mismatch', computedSha1: 'cafebabe' }),
-      abort() {},
-    }),
-    now: () => 1000,
-    scheduleTimeout: () => 1,
-    clearScheduledTimeout: () => {},
+    sink: { finalize: async () => ({ ok: false, code: 'checksum-mismatch', computedSha1: 'cafebabe' }) },
   })
 
   await pipeline.append(new Uint8Array([1, 2, 3, 4]))
@@ -50,16 +53,8 @@ test('checksum mismatch fails closed', async () => {
 })
 
 test('missing checksum still resolves as done when byte count matches', async () => {
-  const pipeline = await createDownloadPipeline({
+  const pipeline = await makeTestPipeline({
     header: { name: 'plain.bin', size: 2, mimeType: 'application/octet-stream', sha1: '' },
-    sinkFactory: async () => ({
-      append() {},
-      finalize: async () => ({ ok: true, code: 'done', computedSha1: null }),
-      abort() {},
-    }),
-    now: () => 1000,
-    scheduleTimeout: () => 1,
-    clearScheduledTimeout: () => {},
   })
 
   await pipeline.append(new Uint8Array([9, 9]))
@@ -70,21 +65,16 @@ test('missing checksum still resolves as done when byte count matches', async ()
 
 test('streamed downloads use the exact size provided at completion', async () => {
   let finalizeOptions = null
-  const pipeline = await createDownloadPipeline({
+  const pipeline = await makeTestPipeline({
     header: { name: 'album.zip', size: 0, mimeType: 'application/zip', sha1: '' },
-    sinkFactory: async () => ({
-      append() {},
+    sink: {
       finalize: async (options) => {
         finalizeOptions = options
         return options.receivedBytes === options.expectedSize
           ? { ok: true, code: 'done', computedSha1: null }
           : { ok: false, code: 'size-mismatch', computedSha1: null }
       },
-      abort() {},
-    }),
-    now: () => 1000,
-    scheduleTimeout: () => 1,
-    clearScheduledTimeout: () => {},
+    },
   })
 
   await pipeline.append(new Uint8Array([1, 2, 3]))
@@ -96,21 +86,16 @@ test('streamed downloads use the exact size provided at completion', async () =>
 
 test('streamed downloads fail when the exact completion size does not match', async () => {
   let finalizeOptions = null
-  const pipeline = await createDownloadPipeline({
+  const pipeline = await makeTestPipeline({
     header: { name: 'album.zip', size: 0, mimeType: 'application/zip', sha1: '' },
-    sinkFactory: async () => ({
-      append() {},
+    sink: {
       finalize: async (options) => {
         finalizeOptions = options
         return options.receivedBytes === options.expectedSize
           ? { ok: true, code: 'done', computedSha1: null }
           : { ok: false, code: 'size-mismatch', computedSha1: null }
       },
-      abort() {},
-    }),
-    now: () => 1000,
-    scheduleTimeout: () => 1,
-    clearScheduledTimeout: () => {},
+    },
   })
 
   await pipeline.append(new Uint8Array([1, 2, 3]))
@@ -123,19 +108,14 @@ test('streamed downloads fail when the exact completion size does not match', as
 
 test('known-size downloads use the header size when completion omits an override', async () => {
   let finalizeOptions = null
-  const pipeline = await createDownloadPipeline({
+  const pipeline = await makeTestPipeline({
     header: { name: 'known.bin', size: 3, mimeType: 'application/octet-stream', sha1: '' },
-    sinkFactory: async () => ({
-      append() {},
+    sink: {
       finalize: async (options) => {
         finalizeOptions = options
         return { ok: true, code: 'done', computedSha1: null }
       },
-      abort() {},
-    }),
-    now: () => 1000,
-    scheduleTimeout: () => 1,
-    clearScheduledTimeout: () => {},
+    },
   })
 
   await pipeline.append(new Uint8Array([1, 2, 3]))

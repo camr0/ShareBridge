@@ -11,7 +11,6 @@ import {
 import {
   LaneScheduler,
   BULK_QUEUE_CAP_BYTES,
-  NATIVE_BUFFER_HIGH_WATER_BYTES,
 } from './laneScheduler.js';
 
 const Q = 64 * 1024;
@@ -123,12 +122,12 @@ test('idle lanes borrow service and media sublanes receive three to one service'
   }
 });
 
-test('scheduler copies payloads and exports native high water', async () => {
+test('scheduler copies payloads on enqueue', async () => {
   const gate = deferred(); let seen;
   const scheduler = new LaneScheduler({ write: async (request) => { await gate.promise; seen = request.payload[0]; } });
   const original = payload(7); const sent = scheduler.send({ className: TRAFFIC_CLASS_BULK, kind: FRAME_BINARY, payload: original });
   original[0] = 99; gate.resolve(); await sent;
-  assert.equal(seen, 7); assert.equal(NATIVE_BUFFER_HIGH_WATER_BYTES, 256 * 1024); await scheduler.close();
+  assert.equal(seen, 7); await scheduler.close();
 });
 
 test('blocked payload remains caller-owned until admission and is copied on enqueue', async () => {

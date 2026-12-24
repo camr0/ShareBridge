@@ -12,9 +12,8 @@ const (
 	ControlBurstLimit          = 8
 	ControlQueueCapBytes       = 8 * 1024 * 1024
 	InteractiveQueueCapBytes   = 512 * 1024
-	ThumbnailQueueCapBytes     = 2 * 1024 * 1024
-	BulkQueueCapBytes          = 256 * 1024
-	NativeBufferHighWaterBytes = 256 * 1024
+	ThumbnailQueueCapBytes   = 2 * 1024 * 1024
+	BulkQueueCapBytes        = 256 * 1024
 )
 
 var (

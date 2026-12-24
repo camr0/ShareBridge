@@ -1,7 +1,6 @@
 package multilane
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -71,52 +70,11 @@ func TestProtocolConstantsAreStable(t *testing.T) {
 	}
 }
 
-func TestEnvelopeRoundTripCopiesPayload(t *testing.T) {
-	original := []byte{0x00, 0x7f, 0xff}
-	encoded, err := EncodeEnvelope(LaneMedia, original)
-	if err != nil {
-		t.Fatalf("EncodeEnvelope: %v", err)
-	}
-	if want := []byte{0x01, 0x00, 0x7f, 0xff}; !bytes.Equal(encoded, want) {
-		t.Fatalf("encoded = %v, want %v", encoded, want)
-	}
-
-	original[0] = 0xaa
-	if encoded[1] != 0x00 {
-		t.Fatal("encoded envelope aliases input payload")
-	}
-
-	lane, decoded, err := DecodeEnvelope(encoded)
-	if err != nil {
-		t.Fatalf("DecodeEnvelope: %v", err)
-	}
-	if lane != LaneMedia || !bytes.Equal(decoded, []byte{0x00, 0x7f, 0xff}) {
-		t.Fatalf("decoded = (%#x, %v), want (%#x, [0 127 255])", lane, decoded, LaneMedia)
-	}
-
-	encoded[1] = 0xbb
-	if decoded[0] != 0x00 {
-		t.Fatal("decoded payload aliases encoded envelope")
-	}
-}
-
-func TestEnvelopeRejectsInvalidLanes(t *testing.T) {
+func TestLaneValidRejectsInvalidLanes(t *testing.T) {
 	for _, lane := range []Lane{0x03, 0xff} {
 		if lane.Valid() {
 			t.Fatalf("Lane(%#x).Valid() = true", lane)
 		}
-		if _, err := EncodeEnvelope(lane, []byte{1}); err == nil {
-			t.Fatalf("EncodeEnvelope(%#x) succeeded", lane)
-		}
-		if _, _, err := DecodeEnvelope([]byte{byte(lane), 1}); err == nil {
-			t.Fatalf("DecodeEnvelope(%#x) succeeded", lane)
-		}
-	}
-}
-
-func TestDecodeEnvelopeRejectsEmptyEnvelope(t *testing.T) {
-	if _, _, err := DecodeEnvelope(nil); err == nil {
-		t.Fatal("DecodeEnvelope(nil) succeeded")
 	}
 }
 

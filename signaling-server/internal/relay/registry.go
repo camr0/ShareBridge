@@ -206,12 +206,6 @@ func (r *Registry) Get(sid string) (PendingSession, error) {
 	return entry.session, nil
 }
 
-func (r *Registry) MarkDirectSuccess(sid string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.cleanupSessionLocked(sid)
-}
-
 func (r *Registry) CloseSession(sid string) (string, int64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

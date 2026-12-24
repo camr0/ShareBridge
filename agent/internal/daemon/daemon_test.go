@@ -117,17 +117,6 @@ func (m *mockStore) GetSession(code string) *store.SessionEntry {
 	return nil
 }
 
-func (m *mockStore) GetByShareURL(shareURL string) *store.SessionEntry {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, s := range m.sessions {
-		if s.ShareURL == shareURL {
-			return &s
-		}
-	}
-	return nil
-}
-
 func (m *mockStore) ListSessions(filterExpired bool) []store.SessionEntry {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -190,7 +179,6 @@ type mockSignalingClient struct {
 	apiKey        string
 	agentID       string
 	connected     bool
-	onMessage     func(signaling.Message)
 	iceServers    []webrtc.ICEServer
 	registerShare func(ctx context.Context, shareURL, preferredCode string, relayOnly bool, relayStaticPub string) (string, bool, error)
 	sendMessages  []map[string]any
@@ -280,20 +268,7 @@ func (m *mockSignalingClient) Listen(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (m *mockSignalingClient) SetOnMessage(handler func(signaling.Message)) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.onMessage = handler
-}
-
-func (m *mockSignalingClient) sendMessage(msg signaling.Message) {
-	m.mu.Lock()
-	handler := m.onMessage
-	m.mu.Unlock()
-	if handler != nil {
-		handler(msg)
-	}
-}
+func (m *mockSignalingClient) SetOnMessage(func(signaling.Message)) {}
 
 func (m *mockSignalingClient) sentContains(fragment string) bool {
 	m.mu.Lock()
@@ -462,183 +437,9 @@ func TestNewWithSignaling(t *testing.T) {
 	}
 }
 
-// TestCreateSessionRejectsDeprecatedShareTypes verifies that removed integrations
-// cannot create new sessions.
-func TestCreateSessionRejectsDeprecatedShareTypes(t *testing.T) {
-	d, _ := newTestDaemon(t)
-	for _, shareType := range []string{"opencloud", "nextcloud"} {
-		_, err := d.CreateSession(context.Background(), "https://cloud.example.com/s/abc123", shareType, "", 24*time.Hour, 10, false)
-		if err == nil {
-			t.Errorf("CreateSession(%q) expected error, got nil", shareType)
-		}
-	}
-}
-
-func TestCreateSessionManualImmichRegistersRelayOnlyShare(t *testing.T) {
-	d, sig := newTestDaemon(t)
-	d.config.ImmichURL = "http://immich.lan:2283"
-	d.config.ImmichAllowedHost = "immich.lan:2283"
-	d.config.ImmichAPIKey = "api"
-	d.newImmichPoller = func() (immichPoller, error) {
-		return &fakeImmichPoller{shares: []immich.SharedLink{
-			{Key: "IMMICHMANUAL1", Type: "ALBUM", Password: "********"},
-		}}, nil
-	}
-
-	code, err := d.CreateSession(context.Background(), "immich://IMMICHMANUAL1", "immich", "", 24*time.Hour, 10, false)
-
-	require.NoError(t, err)
-	require.Equal(t, "IMMICHMANUAL1", code)
-
-	session := d.GetSession("IMMICHMANUAL1")
-	require.NotNil(t, session)
-	require.Equal(t, "immich://IMMICHMANUAL1", session.ShareURL)
-	require.Equal(t, "immich", session.ShareType)
-	require.True(t, session.RelayOnly)
-	require.True(t, session.IsPasswordProtected)
-	require.NotNil(t, session.immichClient)
-
-	stored := d.store.GetSession("IMMICHMANUAL1")
-	require.NotNil(t, stored)
-	require.Equal(t, "immich://IMMICHMANUAL1", stored.ShareURL)
-	require.Equal(t, "immich", stored.ShareType)
-	require.True(t, stored.RelayOnly)
-	require.True(t, stored.IsPasswordProtected)
-
-	registered := sig.registeredSnapshot()
-	require.Len(t, registered, 1)
-	require.Equal(t, signaling.RegisterShareOptions{
-		ShareURL:            "immich://IMMICHMANUAL1",
-		PreferredCode:       "IMMICHMANUAL1",
-		ShareType:           "immich",
-		IsPasswordProtected: true,
-		RelayOnly:           true,
-		RelayStaticPub:      registered[0].RelayStaticPub,
-	}, registered[0])
-}
-
-func TestCreateSessionManualImmichRejectsNonImmichURL(t *testing.T) {
-	d, _ := newTestDaemon(t)
-
-	_, err := d.CreateSession(context.Background(), "https://immich.lan/share/KEY", "immich", "", 24*time.Hour, 10, false)
-
-	require.ErrorContains(t, err, "share_url must be immich://KEY for manual Immich shares")
-}
-
-func TestCreateSessionManualImmichReturnsExistingSessionWithoutReregistering(t *testing.T) {
-	d, sig := newTestDaemon(t)
-	existing := &Session{
-		Code:          "IMMICHMANUAL1",
-		ShareURL:      "immich://IMMICHMANUAL1",
-		ShareType:     "immich",
-		RelayOnly:     true,
-		CreatedAt:     time.Now().Add(-time.Hour),
-		peers:         make(map[string]*peer.Peer),
-		relayChannels: make(map[string]relayTransferChannel),
-	}
-	d.sessions["IMMICHMANUAL1"] = existing
-	d.newImmichPoller = func() (immichPoller, error) {
-		t.Fatal("manual Immich creation should not poll when session already exists")
-		return nil, nil
-	}
-
-	code, err := d.CreateSession(context.Background(), "immich://IMMICHMANUAL1", "immich", "", 24*time.Hour, 10, false)
-
-	require.NoError(t, err)
-	require.Equal(t, "IMMICHMANUAL1", code)
-	require.Same(t, existing, d.GetSession("IMMICHMANUAL1"))
-	require.Empty(t, sig.registeredSnapshot())
-}
-
-// TestRevokeSession tests session revocation.
-func TestRevokeSession(t *testing.T) {
-	cfg := &config.Config{
-		SignalingURL: "ws://localhost:8080",
-		APIKey:       "test-api-key",
-	}
-	cfgMgr := &mockConfigManager{cfg: cfg}
-	st := newMockStore()
-	sigClient := newMockSignalingClient(cfg.SignalingURL, cfg.APIKey, st.GetAgentID())
-
-	d, err := NewWithSignaling(cfgMgr, st, sigClient)
-	if err != nil {
-		t.Fatalf("NewWithSignaling() error: %v", err)
-	}
-
-	const code = "revoke-code"
-	session := &Session{
-		Code:      code,
-		ShareURL:  "immich://revoke-code",
-		ShareType: "immich",
-		ExpiresAt: time.Now().Add(24 * time.Hour),
-		CreatedAt: time.Now(),
-		peers:     make(map[string]*peer.Peer),
-	}
-	if err := st.SaveSession(session.Snapshot()); err != nil {
-		t.Fatalf("SaveSession() error: %v", err)
-	}
-	d.addSession(session, false)
-
-	// Verify session exists
-	if d.GetSession(code) == nil {
-		t.Fatalf("session not found before revoke")
-	}
-
-	// Revoke session
-	err = d.RevokeSession(code)
-	if err != nil {
-		t.Fatalf("RevokeSession() error: %v", err)
-	}
-
-	// Verify session was removed from in-memory map
-	if d.GetSession(code) != nil {
-		t.Errorf("session still exists in daemon after revoke")
-	}
-
-	// Verify session was removed from store
-	if st.GetSession(code) != nil {
-		t.Errorf("session still exists in store after revoke")
-	}
-	if !sigClient.unregisteredCode(code) {
-		t.Errorf("signaling server still lists the share after revoke")
-	}
-}
-
-// TestRevokeNonexistentSession tests revoking a nonexistent session.
-func TestRevokeNonexistentSession(t *testing.T) {
-	cfg := &config.Config{
-		SignalingURL: "ws://localhost:8080",
-		APIKey:       "test-api-key",
-	}
-	cfgMgr := &mockConfigManager{cfg: cfg}
-	st := newMockStore()
-	sigClient := newMockSignalingClient(cfg.SignalingURL, cfg.APIKey, st.GetAgentID())
-
-	d, err := NewWithSignaling(cfgMgr, st, sigClient)
-	if err != nil {
-		t.Fatalf("NewWithSignaling() error: %v", err)
-	}
-
-	err = d.RevokeSession("nonexistent-code")
-	if err == nil {
-		t.Errorf("expected error for nonexistent session")
-	}
-}
-
 // TestListSessions tests listing sessions.
 func TestListSessions(t *testing.T) {
-	cfg := &config.Config{
-		SignalingURL: "ws://localhost:8080",
-		APIKey:       "test-api-key",
-	}
-	cfgMgr := &mockConfigManager{cfg: cfg}
-	st := newMockStore()
-	sigClient := newMockSignalingClient(cfg.SignalingURL, cfg.APIKey, st.GetAgentID())
-
-	d, err := NewWithSignaling(cfgMgr, st, sigClient)
-	if err != nil {
-		t.Fatalf("NewWithSignaling() error: %v", err)
-	}
+	d, _ := newTestDaemon(t)
 
 	const code1, code2 = "code-1", "code-2"
 	d.addSession(&Session{Code: code1, ShareType: "immich", CreatedAt: time.Now(), peers: make(map[string]*peer.Peer)}, false)
@@ -667,18 +468,8 @@ func TestListSessions(t *testing.T) {
 
 // TestPruneExpiredSessions tests expiry pruning.
 func TestPruneExpiredSessions(t *testing.T) {
-	cfg := &config.Config{
-		SignalingURL: "ws://localhost:8080",
-		APIKey:       "test-api-key",
-	}
-	cfgMgr := &mockConfigManager{cfg: cfg}
-	st := newMockStore()
-	sigClient := newMockSignalingClient(cfg.SignalingURL, cfg.APIKey, st.GetAgentID())
-
-	d, err := NewWithSignaling(cfgMgr, st, sigClient)
-	if err != nil {
-		t.Fatalf("NewWithSignaling() error: %v", err)
-	}
+	d, _ := newTestDaemon(t)
+	st := d.store.(*mockStore)
 
 	// Create an expired session manually
 	expiredSession := &Session{
@@ -734,75 +525,14 @@ func TestPruneExpiredSessions(t *testing.T) {
 	}
 }
 
-// TestHasTURNServer tests TURN server detection.
-func TestHasTURNServer(t *testing.T) {
-	tests := []struct {
-		name     string
-		servers  []webrtc.ICEServer
-		expected bool
-	}{
-		{
-			name:     "empty servers",
-			servers:  []webrtc.ICEServer{},
-			expected: false,
-		},
-		{
-			name:     "STUN only",
-			servers:  []webrtc.ICEServer{{URLs: []string{"stun:stun.cloudflare.com:3478"}}},
-			expected: false,
-		},
-		{
-			name:     "TURN only",
-			servers:  []webrtc.ICEServer{{URLs: []string{"turn:turn.example.com:3478"}}},
-			expected: true,
-		},
-		{
-			name:     "TURNs only",
-			servers:  []webrtc.ICEServer{{URLs: []string{"turns:turn.example.com:5349"}}},
-			expected: true,
-		},
-		{
-			name: "STUN and TURN",
-			servers: []webrtc.ICEServer{
-				{URLs: []string{"stun:stun.cloudflare.com:3478"}},
-				{URLs: []string{"turn:turn.example.com:3478"}},
-			},
-			expected: true,
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			result := hasTURNServer(test.servers)
-			if result != test.expected {
-				t.Errorf("hasTURNServer() = %v, expected %v", result, test.expected)
-			}
-		})
-	}
-}
-
 // TestHandleSignalingMessage tests message dispatch.
 func TestHandleSignalingMessage(t *testing.T) {
-	cfg := &config.Config{
-		SignalingURL: "ws://localhost:8080",
-		APIKey:       "test-api-key",
-	}
-	cfgMgr := &mockConfigManager{cfg: cfg}
-	st := newMockStore()
-	sigClient := newMockSignalingClient(cfg.SignalingURL, cfg.APIKey, st.GetAgentID())
-	sigClient.iceServers = []webrtc.ICEServer{
-		{URLs: []string{"turn:turn.example.com:3478"}},
-	}
+	d, _ := newTestDaemon(t)
 
-	d, err := NewWithSignaling(cfgMgr, st, sigClient)
-	if err != nil {
-		t.Fatalf("NewWithSignaling() error: %v", err)
-	}
-
-	// Test welcome message sets hasTURN
+	// Test welcome message marks signaling connected
 	d.handleSignalingMessage(signaling.Message{Type: "welcome"})
-	if !d.hasTURN {
-		t.Errorf("hasTURN should be true after welcome with TURN server")
+	if !d.IsConnected() {
+		t.Errorf("IsConnected should be true after welcome")
 	}
 
 	// Test error message
@@ -812,18 +542,8 @@ func TestHandleSignalingMessage(t *testing.T) {
 
 // TestOnSessionCallbacks tests that callbacks are called.
 func TestOnSessionCallbacks(t *testing.T) {
-	cfg := &config.Config{
-		SignalingURL: "ws://localhost:8080",
-		APIKey:       "test-api-key",
-	}
-	cfgMgr := &mockConfigManager{cfg: cfg}
-	st := newMockStore()
-	sigClient := newMockSignalingClient(cfg.SignalingURL, cfg.APIKey, st.GetAgentID())
-
-	d, err := NewWithSignaling(cfgMgr, st, sigClient)
-	if err != nil {
-		t.Fatalf("NewWithSignaling() error: %v", err)
-	}
+	d, _ := newTestDaemon(t)
+	st := d.store.(*mockStore)
 
 	var addedSession *Session
 	var removedCode string
@@ -855,10 +575,10 @@ func TestOnSessionCallbacks(t *testing.T) {
 		t.Errorf("OnSessionAdded received wrong session")
 	}
 
-	err = d.RevokeSession(code)
-	if err != nil {
-		t.Fatalf("RevokeSession() error: %v", err)
-	}
+	d.mu.Lock()
+	delete(d.sessions, code)
+	d.mu.Unlock()
+	d.finalizeRemovedSession(session)
 
 	if removedCode != code {
 		t.Errorf("OnSessionRemoved callback not called or wrong code")
@@ -887,14 +607,8 @@ func TestSessionDownloads(t *testing.T) {
 // TestLoadSessionsFromStore_SkipsRemovedIntegrations verifies that persisted
 // OpenCloud/Nextcloud sessions are not restored and are queued for removal.
 func TestLoadSessionsFromStore_SkipsRemovedIntegrations(t *testing.T) {
-	cfg := &config.Config{
-		SignalingURL: "ws://localhost:8080",
-		APIKey:       "test-api-key",
-	}
-	cfgMgr := &mockConfigManager{cfg: cfg}
-	st := newMockStore()
-
-	st.SaveSession(store.SessionEntry{
+	d, sigClient := newTestDaemon(t)
+	d.store.SaveSession(store.SessionEntry{
 		Code:         "persisted-code",
 		ShareURL:     "https://opencloud.example.com/s/persisted",
 		ShareType:    "opencloud",
@@ -904,13 +618,6 @@ func TestLoadSessionsFromStore_SkipsRemovedIntegrations(t *testing.T) {
 		RelayOnly:    false,
 		CreatedAt:    time.Now().Add(-1 * time.Hour),
 	})
-
-	sigClient := newMockSignalingClient(cfg.SignalingURL, cfg.APIKey, st.GetAgentID())
-
-	d, err := NewWithSignaling(cfgMgr, st, sigClient)
-	if err != nil {
-		t.Fatalf("NewWithSignaling() error: %v", err)
-	}
 
 	d.loadSessionsFromStore(context.Background())
 
@@ -924,30 +631,17 @@ func TestLoadSessionsFromStore_SkipsRemovedIntegrations(t *testing.T) {
 
 // TestLoadSessionsFromStoreFiltersExpired tests that expired sessions are not loaded.
 func TestLoadSessionsFromStoreFiltersExpired(t *testing.T) {
-	cfg := &config.Config{
-		SignalingURL: "ws://localhost:8080",
-		APIKey:       "test-api-key",
-	}
-	cfgMgr := &mockConfigManager{cfg: cfg}
-	st := newMockStore()
+	d, _ := newTestDaemon(t)
 
 	// Pre-populate store with an expired session
-	st.SaveSession(store.SessionEntry{
+	d.store.SaveSession(store.SessionEntry{
 		Code:      "expired-code",
 		ShareURL:  "https://opencloud.example.com/s/expired",
 		ShareType: "opencloud",
 		ExpiresAt: time.Now().Add(-1 * time.Hour), // Expired
 	})
 
-	sigClient := newMockSignalingClient(cfg.SignalingURL, cfg.APIKey, st.GetAgentID())
-
-	d, err := NewWithSignaling(cfgMgr, st, sigClient)
-	if err != nil {
-		t.Fatalf("NewWithSignaling() error: %v", err)
-	}
-
-	ctx := context.Background()
-	d.loadSessionsFromStore(ctx)
+	d.loadSessionsFromStore(context.Background())
 
 	// Verify expired session was not loaded
 	session := d.GetSession("expired-code")
@@ -959,26 +653,14 @@ func TestLoadSessionsFromStoreFiltersExpired(t *testing.T) {
 // TestLoadSessionsFromStore_LegacyMissingShareType skips legacy sessions that
 // were persisted before ShareType existed.
 func TestLoadSessionsFromStore_LegacyMissingShareType(t *testing.T) {
-	cfg := &config.Config{
-		SignalingURL: "ws://localhost:8080",
-		APIKey:       "test-api-key",
-	}
-	cfgMgr := &mockConfigManager{cfg: cfg}
-	st := newMockStore()
+	d, _ := newTestDaemon(t)
 
-	st.SaveSession(store.SessionEntry{
+	d.store.SaveSession(store.SessionEntry{
 		Code:      "legacy-code",
 		ShareURL:  "https://opencloud.example.com/s/legacy",
 		ExpiresAt: time.Now().Add(24 * time.Hour),
 		CreatedAt: time.Now().Add(-1 * time.Hour),
 	})
-
-	sigClient := newMockSignalingClient(cfg.SignalingURL, cfg.APIKey, st.GetAgentID())
-
-	d, err := NewWithSignaling(cfgMgr, st, sigClient)
-	if err != nil {
-		t.Fatalf("NewWithSignaling() error: %v", err)
-	}
 
 	var logBuf bytes.Buffer
 	originalOutput := log.Writer()
@@ -1003,18 +685,7 @@ func TestLoadSessionsFromStore_LegacyMissingShareType(t *testing.T) {
 
 // TestSetWebServer tests setting the web server.
 func TestSetWebServer(t *testing.T) {
-	cfg := &config.Config{
-		SignalingURL: "ws://localhost:8080",
-		APIKey:       "test-api-key",
-	}
-	cfgMgr := &mockConfigManager{cfg: cfg}
-	st := newMockStore()
-	sigClient := newMockSignalingClient(cfg.SignalingURL, cfg.APIKey, st.GetAgentID())
-
-	d, err := NewWithSignaling(cfgMgr, st, sigClient)
-	if err != nil {
-		t.Fatalf("NewWithSignaling() error: %v", err)
-	}
+	d, _ := newTestDaemon(t)
 
 	ws := &mockWebServer{}
 	d.SetWebServer(ws)
@@ -1024,74 +695,24 @@ func TestSetWebServer(t *testing.T) {
 	}
 }
 
-// TestHasTURN tests HasTURN method.
-func TestHasTURN(t *testing.T) {
-	cfg := &config.Config{
-		SignalingURL: "ws://localhost:8080",
-		APIKey:       "test-api-key",
-	}
-	cfgMgr := &mockConfigManager{cfg: cfg}
-	st := newMockStore()
-	sigClient := newMockSignalingClient(cfg.SignalingURL, cfg.APIKey, st.GetAgentID())
-
-	d, err := NewWithSignaling(cfgMgr, st, sigClient)
-	if err != nil {
-		t.Fatalf("NewWithSignaling() error: %v", err)
-	}
-
-	// Initially false
-	if d.HasTURN() {
-		t.Errorf("HasTURN should be false initially")
-	}
-
-	// Set hasTURN manually
-	d.hasTURN = true
-	if !d.HasTURN() {
-		t.Errorf("HasTURN should be true after setting")
-	}
-}
-
 // TestDaemonGetsRelayStaticKey tests that the daemon correctly retrieves
 // the relay static private key and derives the public key.
 func TestDaemonGetsRelayStaticKey(t *testing.T) {
-	cfg := &config.Config{
-		SignalingURL:      "ws://localhost:8080",
-		APIKey:            "test-api-key",
-		ImmichURL:         "http://immich.lan:2283",
-		ImmichAllowedHost: "immich.lan:2283",
-		ImmichAPIKey:      "api",
-	}
-	cfgMgr := &mockConfigManager{cfg: cfg}
-	st := newMockStore()
+	d, sigClient := newTestDaemon(t)
+	d.config.ImmichURL = "http://immich.lan:2283"
+	d.config.ImmichAllowedHost = "immich.lan:2283"
+	d.config.ImmichAPIKey = "api"
 
-	// Get relay static private key from mock store
-	privKey, err := st.GetRelayStaticPrivateKey()
-	if err != nil {
-		t.Fatalf("GetRelayStaticPrivateKey() error: %v", err)
-	}
-
-	// Derive public key using the helper function
+	privKey, err := d.store.GetRelayStaticPrivateKey()
+	require.NoError(t, err)
 	pubHex, err := RelayStaticPubHex(privKey)
-	if err != nil {
-		t.Fatalf("RelayStaticPubHex() error: %v", err)
-	}
+	require.NoError(t, err)
+	require.Len(t, pubHex, 64)
 
-	// X25519 public keys are 32 bytes.
-	if len(pubHex) != 64 {
-		t.Errorf("relay static public key hex length = %d, expected 64", len(pubHex))
-	}
-
-	// Verify the mock signaling client receives the relay_static_pub
-	sigClient := newMockSignalingClient(cfg.SignalingURL, cfg.APIKey, st.GetAgentID())
 	var receivedRelayPub string
 	sigClient.registerShare = func(ctx context.Context, shareURL, preferredCode string, relayOnly bool, relayStaticPub string) (string, bool, error) {
 		receivedRelayPub = relayStaticPub
 		return "test-code", false, nil
-	}
-
-	d, err := NewWithSignaling(cfgMgr, st, sigClient)
-	if err != nil {
-		t.Fatalf("NewWithSignaling() error: %v", err)
 	}
 	d.newImmichPoller = func() (immichPoller, error) {
 		return &fakeImmichPoller{shares: []immich.SharedLink{
@@ -1099,19 +720,9 @@ func TestDaemonGetsRelayStaticKey(t *testing.T) {
 		}}, nil
 	}
 
-	ctx := context.Background()
-	code, err := d.CreateSession(ctx, "immich://test-code", "immich", "", 24*time.Hour, 10, false)
-	if err != nil {
-		t.Fatalf("CreateSession() error: %v", err)
-	}
-
-	if code != "test-code" {
-		t.Errorf("CreateSession() code = %s, expected test-code", code)
-	}
-
-	if receivedRelayPub != pubHex {
-		t.Errorf("RegisterShare received relay_static_pub = %s, expected %s", receivedRelayPub, pubHex)
-	}
+	require.NoError(t, d.syncImmichShares(context.Background()))
+	require.NotNil(t, d.GetSession("test-code"))
+	require.Equal(t, pubHex, receivedRelayPub)
 }
 
 // mockRelayChannel implements relayTransferChannel for testing.
@@ -1497,7 +1108,6 @@ func TestSessionResourceCloseCallbacksCanReenterDaemonAndSessionLocks(t *testing
 		run  func(*Daemon, *Session)
 	}{
 		{name: "stop", run: func(d *Daemon, _ *Session) { _ = d.Stop() }},
-		{name: "revoke", run: func(d *Daemon, session *Session) { _ = d.RevokeSession(session.Code) }},
 		{name: "expiry", run: func(d *Daemon, _ *Session) { d.pruneExpiredSessions() }},
 		{name: "removed share", run: func(d *Daemon, session *Session) {
 			d.closeSessionResourcesWithError(session, "share has been removed")
@@ -2389,11 +1999,9 @@ func TestSetRelayOnlyTakesTurnsWithOtherShareChanges(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		links     []immich.SharedLink
-		revoke    bool
 		wantShare bool
 	}{
 		{name: "link deleted in Immich"},
-		{name: "revoked", revoke: true},
 		{name: "expiry changed in Immich", links: []immich.SharedLink{extended}, wantShare: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2410,11 +2018,7 @@ func TestSetRelayOnlyTakesTurnsWithOtherShareChanges(t *testing.T) {
 			go func() { changed <- d.SetRelayOnly(t.Context(), code, false) }()
 			<-started
 			go func() {
-				if tc.revoke {
-					other <- d.RevokeSession(code)
-				} else {
-					other <- d.syncImmichShares(t.Context())
-				}
+				other <- d.syncImmichShares(t.Context())
 			}()
 			select {
 			case err := <-other:

@@ -1,7 +1,6 @@
 // signaling-server/web/src/app.test.js
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
 import vm from 'node:vm'
 import {
   decodeBulkAck,
@@ -10,7 +9,7 @@ import {
   encodeThumbnailEnvelope,
 } from './binaryEnvelope.js'
 import { createDownloadPipeline } from './downloadPipeline.js'
-import { createBlobSink, createStreamingSinkFixed } from './downloadSinks.js'
+import { createStreamingSinkFixed } from './downloadSinks.js'
 import {
   installSessionMessageHandler,
   applyConnectionBadge,

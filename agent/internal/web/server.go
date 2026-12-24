@@ -32,7 +32,6 @@ type daemonProvider interface {
 	GetSession(code string) *daemon.Session
 	GetConfig() *config.Config
 	SetRelayOnly(ctx context.Context, code string, relayOnly bool) error
-	HasTURN() bool
 	IsConnected() bool
 	IntegrationStatus(string) string
 	GetUptime() time.Duration
@@ -246,11 +245,6 @@ func parseAllowedHosts(rawValues ...string) map[string]struct{} {
 	return allowed
 }
 
-func isLoopbackHost(hostHeader string) bool {
-	host := normalizeHost(hostHeader)
-	return host != "" && isLoopbackAddr(host)
-}
-
 func clientIP(remoteAddr string) string {
 	host, _, err := net.SplitHostPort(remoteAddr)
 	if err != nil {
@@ -392,11 +386,9 @@ func (ws *WebServer) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/shares/{code}/details", ws.shareDetailsHandler)
 	mux.Handle("PUT /api/shares/{code}/mode", http.NewCrossOriginProtection().Handler(ws.csrfMiddleware(ws.setShareModeHandler)))
 	mux.HandleFunc("GET /api/status", ws.statusHandler)
-	mux.HandleFunc("GET /api/turn-status", ws.turnStatusHandler)
 	mux.Handle("POST /api/settings/immich/test", http.NewCrossOriginProtection().Handler(ws.csrfMiddleware(ws.testImmichHandler)))
 	mux.HandleFunc("GET /api/settings/integrations", ws.integrationStatusHandler)
 	mux.Handle("PUT /api/settings", http.NewCrossOriginProtection().Handler(ws.csrfMiddleware(ws.saveSettingsHandler)))
-	mux.HandleFunc("GET /api/relay-quota", ws.relayQuotaHandler)
 	mux.HandleFunc("GET /api/quota-inline", ws.quotaInlineHandler)
 	mux.HandleFunc("GET /api/traffic-widget", ws.trafficWidgetHandler)
 }

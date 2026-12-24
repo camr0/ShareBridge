@@ -150,8 +150,7 @@ func TestDownloadQuota_ConcurrentStartsAdmitOnlyOne(t *testing.T) {
 
 	for i := 0; i < contenders; i++ {
 		cs := newMockChannelSet()
-		mgr := NewManager(cs, backend, 1)
-		mgr.SetDownloadQuota(quota)
+		mgr := NewManagerWithQuota(cs, backend, 1, quota)
 		mgr.OnSessionExpired = func() { expiredCount.Add(1) }
 		mgr.OnDownloadComplete = func(int64) { completedCount.Add(1) }
 		managers[i] = mgr
@@ -216,8 +215,7 @@ func TestDownloadQuota_ReleaseOnFailureAllowsNextDownload(t *testing.T) {
 	close(failBackend.release)
 
 	cs1 := newMockChannelSet()
-	mgr1 := NewManager(cs1, failBackend, 1)
-	mgr1.SetDownloadQuota(quota)
+	mgr1 := NewManagerWithQuota(cs1, failBackend, 1, quota)
 
 	req, _ := json.Marshal(map[string]string{
 		"type": "file_request",
@@ -238,8 +236,7 @@ func TestDownloadQuota_ReleaseOnFailureAllowsNextDownload(t *testing.T) {
 	close(okBackend.release)
 
 	cs2 := newMockChannelSet()
-	mgr2 := NewManager(cs2, okBackend, 1)
-	mgr2.SetDownloadQuota(quota)
+	mgr2 := NewManagerWithQuota(cs2, okBackend, 1, quota)
 	var completed atomic.Int32
 	mgr2.OnDownloadComplete = func(int64) { completed.Add(1) }
 
@@ -331,12 +328,10 @@ func TestDownloadQuota_AlbumDownloadRejectsConcurrentAndReleasesOnFailure(t *tes
 	backend := &mockQuotaAlbumBackend{started: started, release: release, err: io.ErrUnexpectedEOF}
 
 	cs1 := newMockChannelSet()
-	mgr1 := NewGalleryManager(cs1, backend, 1)
-	mgr1.SetDownloadQuota(quota)
+	mgr1 := NewGalleryManagerWithQuota(cs1, backend, 1, quota)
 
 	cs2 := newMockChannelSet()
-	mgr2 := NewGalleryManager(cs2, backend, 1)
-	mgr2.SetDownloadQuota(quota)
+	mgr2 := NewGalleryManagerWithQuota(cs2, backend, 1, quota)
 	var expired2 atomic.Bool
 	mgr2.OnSessionExpired = func() { expired2.Store(true) }
 

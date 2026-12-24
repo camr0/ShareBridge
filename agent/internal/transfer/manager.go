@@ -1599,14 +1599,3 @@ func (m *Manager) sendErrorOp(scope, requestID string, operation uint64, message
 	}
 	_ = m.sendControl(msg)
 }
-
-// SetDownloadCount initializes the download counter from persisted state.
-func (m *Manager) SetDownloadCount(n int) {
-	m.downloads.Store(int32(n))
-}
-
-// SetDownloadQuota installs a share-wide atomic download quota.
-// When nil, Manager enforces maxDownloads using its local counters.
-func (m *Manager) SetDownloadQuota(q DownloadQuota) {
-	m.quota = q
-}

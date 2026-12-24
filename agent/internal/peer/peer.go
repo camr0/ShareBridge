@@ -115,25 +115,7 @@ func NewWithOptions(iceServers []webrtc.ICEServer, relayOnly bool, opts NewOptio
 // the CA step alone lifted a 300 MB transfer from 27.5 to 37.2 Mbps and lifted the
 // 8 MiB case from 8.4 to 20.8 Mbps. See docs/superpowers/spikes/.
 
-var (
-	defaultAPIOnce sync.Once
-	defaultAPI     *webrtc.API
-)
-
-// apiForPeers returns a pion API carrying the configured SCTP tuning, or nil
-// when nothing is configured — retained for tests verifying default API parity.
-func apiForPeers() *webrtc.API {
-	defaultAPIOnce.Do(func() {
-		se := webrtc.SettingEngine{}
-		applied := applySCTPTuning(&se, os.Getenv)
-		if len(applied) == 0 {
-			return
-		}
-		log.Printf("peer: enabling custom SCTP tuning: %v", applied)
-		defaultAPI = webrtc.NewAPI(webrtc.WithSettingEngine(se))
-	})
-	return defaultAPI
-}
+var logSCTPTuningOnce sync.Once
 
 // sctpEnvUint reads an unsigned integer setting via the supplied lookup, so that
 // tests can pass a hermetic environment instead of depending on the process's.
@@ -209,7 +191,7 @@ func newPeerConnectionWithOptions(config webrtc.Configuration, pacer *UDPPacer, 
 	}
 	applied := applySCTPTuning(&se, os.Getenv)
 	if len(applied) > 0 {
-		defaultAPIOnce.Do(func() {
+		logSCTPTuningOnce.Do(func() {
 			log.Printf("peer: enabling custom SCTP tuning: %v", applied)
 		})
 	}
