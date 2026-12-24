@@ -334,3 +334,30 @@ func TestSaveSettings_RequiresNewKeyWhenChangingDestinationOrigin(t *testing.T) 
 	require.Equal(t, "https://immich-b.example", d.cfg.ImmichURL)
 	require.Equal(t, "new-immich-key", d.cfg.ImmichAPIKey)
 }
+
+func TestHealthEndpoint_UnauthenticatedAndOK(t *testing.T) {
+	ws, err := NewWebServer(nil, "127.0.0.1", 7878, "secret-password")
+	require.NoError(t, err)
+
+	mux := http.NewServeMux()
+	ws.registerRoutes(mux)
+	handler := ws.authMiddleware(hostCheckMiddleware(mux, ws.allowedHosts))
+
+	// GET /health succeeds without Authorization even when UI_PASSWORD is set.
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7878/health", nil)
+	req.Host = "127.0.0.1:7878"
+	req.RemoteAddr = "127.0.0.1:54321"
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+	require.JSONEq(t, `{"status":"ok"}`, rec.Body.String())
+
+	// Non-GET requests to /health are rejected by the route method pattern.
+	postReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7878/health", nil)
+	postReq.Host = "127.0.0.1:7878"
+	postRec := httptest.NewRecorder()
+	handler.ServeHTTP(postRec, postReq)
+	require.Equal(t, http.StatusMethodNotAllowed, postRec.Code)
+}
