@@ -10,17 +10,26 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -o agent ./cmd/agent
 
 # Final stage
-FROM alpine:latest
+FROM alpine:3.25
 
-RUN apk --no-cache add ca-certificates
+RUN apk --no-cache add ca-certificates su-exec && \
+    addgroup -g 10001 -S sharebridge && \
+    adduser -u 10001 -S -G sharebridge -h /home/sharebridge -s /sbin/nologin sharebridge && \
+    mkdir -p /home/sharebridge/.sharebridge && \
+    chown -R sharebridge:sharebridge /home/sharebridge
 
 WORKDIR /app
 
 COPY --from=builder /app/agent .
+COPY --chmod=0755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 # Amortize GC/madvise overhead from pion's ~14 MB/MB short-lived buffer churn while bounding RSS.
-ENV GOGC=400 GOMEMLIMIT=256MiB
+ENV GOGC=400 GOMEMLIMIT=256MiB HOME=/home/sharebridge
 
 EXPOSE 7878
 
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD wget -q -O /dev/null "http://127.0.0.1:${UI_PORT:-7878}/health" || exit 1
+
+ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["./agent", "daemon"]

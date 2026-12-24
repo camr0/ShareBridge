@@ -375,6 +375,7 @@ func (ws *WebServer) Stop() error {
 
 func (ws *WebServer) registerRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(ws.staticFS)))
+	mux.HandleFunc("GET /health", ws.healthHandler)
 
 	mux.HandleFunc("GET /", ws.pageHandler("Dashboard", "dashboard", "dashboard.html"))
 	mux.HandleFunc("GET /settings", ws.settingsHandler)
@@ -423,9 +424,13 @@ func hostCheckMiddleware(next http.Handler, allowedHosts map[string]struct{}) ht
 	})
 }
 
+func (ws *WebServer) healthHandler(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
 func (ws *WebServer) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/static/") {
+		if r.URL.Path == "/health" || strings.HasPrefix(r.URL.Path, "/static/") {
 			next.ServeHTTP(w, r)
 			return
 		}
