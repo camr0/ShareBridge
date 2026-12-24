@@ -28,34 +28,6 @@ func (lane Lane) Valid() bool {
 	}
 }
 
-// EncodeEnvelope prefixes a copied payload with its lane ID.
-func EncodeEnvelope(lane Lane, payload []byte) ([]byte, error) {
-	if !lane.Valid() {
-		return nil, fmt.Errorf("invalid lane: %#x", byte(lane))
-	}
-
-	encoded := make([]byte, len(payload)+1)
-	encoded[0] = byte(lane)
-	copy(encoded[1:], payload)
-	return encoded, nil
-}
-
-// DecodeEnvelope separates a lane ID from a copied payload.
-func DecodeEnvelope(encoded []byte) (Lane, []byte, error) {
-	if len(encoded) == 0 {
-		return 0, nil, fmt.Errorf("empty lane envelope")
-	}
-
-	lane := Lane(encoded[0])
-	if !lane.Valid() {
-		return 0, nil, fmt.Errorf("invalid lane: %#x", encoded[0])
-	}
-
-	payload := make([]byte, len(encoded)-1)
-	copy(payload, encoded[1:])
-	return lane, payload, nil
-}
-
 // Kind identifies the application payload representation.
 type Kind byte
 

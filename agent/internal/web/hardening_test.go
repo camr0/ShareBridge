@@ -23,20 +23,13 @@ func TestStart_RefusesNonLoopbackWithoutPassword(t *testing.T) {
 	require.Contains(t, err.Error(), "UI_PASSWORD")
 }
 
-func TestIsLoopbackAddrAndHost(t *testing.T) {
+func TestIsLoopbackAddr(t *testing.T) {
 	for _, addr := range []string{"127.0.0.1", "::1", "localhost", "LOCALHOST", "localhost."} {
 		require.True(t, isLoopbackAddr(addr), addr)
 	}
 	for _, addr := range []string{"0.0.0.0", "::", "192.168.1.10", "example.com", ""} {
 		require.False(t, isLoopbackAddr(addr), addr)
 	}
-
-	require.True(t, isLoopbackHost("localhost:7878"))
-	require.True(t, isLoopbackHost("localhost.:7878"))
-	require.True(t, isLoopbackHost("127.0.0.1:7878"))
-	require.True(t, isLoopbackHost("[::1]:7878"))
-	require.False(t, isLoopbackHost("evil.example:7878"))
-	require.False(t, isLoopbackHost("0.0.0.0:7878"))
 }
 
 func TestHostCheckMiddleware(t *testing.T) {

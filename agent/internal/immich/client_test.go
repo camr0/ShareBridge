@@ -244,7 +244,7 @@ func TestListGalleryConvertsImmichAssetsToGalleryItems(t *testing.T) {
 				ExifInfo: &ExifInfo{ExifImageWidth: 4000, ExifImageHeight: 3000, FileSizeInByte: 1234},
 			}, {
 				ID: "asset-2", OriginalFileName: "clip.mp4", OriginalMimeType: "video/mp4",
-				Type: "VIDEO", Duration: legacyAssetDuration("00:01:34.500"),
+				Type: "VIDEO", Duration: assetDuration{legacy: "00:01:34.500"},
 				ExifInfo: &ExifInfo{FileSizeInByte: 4567},
 			}},
 		})

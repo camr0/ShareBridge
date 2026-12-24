@@ -245,11 +245,6 @@ func parseAllowedHosts(rawValues ...string) map[string]struct{} {
 	return allowed
 }
 
-func isLoopbackHost(hostHeader string) bool {
-	host := normalizeHost(hostHeader)
-	return host != "" && isLoopbackAddr(host)
-}
-
 func clientIP(remoteAddr string) string {
 	host, _, err := net.SplitHostPort(remoteAddr)
 	if err != nil {

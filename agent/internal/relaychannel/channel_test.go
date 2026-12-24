@@ -641,9 +641,8 @@ func TestSecureRelayChannel_HandshakeAndRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Decrypt reply: %v", err)
 		}
-		replyLane, replyPayload, err := multilane.DecodeEnvelope(replyPlain)
-		if err != nil || replyLane != multilane.LaneControl || string(replyPayload) != `{"type":"hello"}` {
-			t.Fatalf("reply envelope lane=%d payload=%s err=%v", replyLane, replyPayload, err)
+		if len(replyPlain) < 1 || multilane.Lane(replyPlain[0]) != multilane.LaneControl || string(replyPlain[1:]) != `{"type":"hello"}` {
+			t.Fatalf("reply envelope=%q", replyPlain)
 		}
 	}))
 	defer relayServer.Close()
@@ -728,9 +727,8 @@ func TestSecureRelayChannel_SendBinary(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Decrypt binary: %v", err)
 		}
-		binLane, binPayload, err := multilane.DecodeEnvelope(binPlain)
-		if err != nil || binLane != multilane.LaneMedia || string(binPayload) != "binary-data" {
-			t.Fatalf("binary envelope lane=%d payload=%s err=%v", binLane, binPayload, err)
+		if len(binPlain) < 1 || multilane.Lane(binPlain[0]) != multilane.LaneMedia || string(binPlain[1:]) != "binary-data" {
+			t.Fatalf("binary envelope=%q", binPlain)
 		}
 
 		// Send reply
@@ -801,9 +799,12 @@ func TestSecureRelayChannel_ConcurrentSendsAreSerialized(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Decrypt encrypted frame %d: %v", i, err)
 			}
-			lane, decoded, err := multilane.DecodeEnvelope(plain)
-			if err != nil || (lane != multilane.LaneMedia && lane != multilane.LaneBulk) {
-				t.Fatalf("DecodeEnvelope frame %d: lane=%d err=%v", i, lane, err)
+			if len(plain) < 1 {
+				t.Fatalf("empty envelope frame %d", i)
+			}
+			lane, decoded := multilane.Lane(plain[0]), plain[1:]
+			if lane != multilane.LaneMedia && lane != multilane.LaneBulk {
+				t.Fatalf("envelope frame %d: lane=%d", i, lane)
 			}
 			out = append(out, fmt.Sprintf("%d:%s", lane, decoded))
 		}
@@ -1050,11 +1051,7 @@ func TestSecureRelayChannelRejectsTrailingFrameInWebSocketMessage(t *testing.T) 
 
 func mustEnvelope(t *testing.T, lane multilane.Lane, payload []byte) []byte {
 	t.Helper()
-	encoded, err := multilane.EncodeEnvelope(lane, payload)
-	if err != nil {
-		t.Fatalf("EncodeEnvelope: %v", err)
-	}
-	return encoded
+	return append([]byte{byte(lane)}, payload...)
 }
 
 func mustFrame(kind byte, payload []byte) []byte {
