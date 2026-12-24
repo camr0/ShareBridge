@@ -20,17 +20,19 @@ type SecureRelayConfig struct {
 }
 
 type SecureRelayChannel struct {
-	cfg       SecureRelayConfig
-	static    noise.DHKey
-	conn      *websocket.Conn
-	send      *noise.CipherState
-	recv      *noise.CipherState
-	assembler fragmentAssembler
-	scheduler *multilane.Scheduler
-	endpoints map[multilane.Lane]*relayEndpoint
-	closeOnce sync.Once
-	closeMu   sync.Mutex
-	closed    bool
+	cfg              SecureRelayConfig
+	static           noise.DHKey
+	conn             *websocket.Conn
+	send             *noise.CipherState
+	recv             *noise.CipherState
+	assembler        fragmentAssembler
+	scheduler        *multilane.Scheduler
+	endpoints        map[multilane.Lane]*relayEndpoint
+	closeMu          sync.Mutex
+	closed           bool
+	activeDeliveries int
+	closeNotified    bool
+	closeTransport   func() error // optional test seam for transport shutdown
 
 	onOpen         func()
 	onClose        func()
@@ -80,12 +82,16 @@ func (c *SecureRelayChannel) SetOnClose(handler func()) {
 	c.onClose = handler
 	c.closeMu.Unlock()
 }
+
+// AddOnClose registers a listener to run after close has been initiated and all
+// already-admitted message deliveries have finished. If close callbacks have
+// already been dispatched, handler runs immediately.
 func (c *SecureRelayChannel) AddOnClose(handler func()) {
 	if handler == nil {
 		return
 	}
 	c.closeMu.Lock()
-	if c.closed {
+	if c.closeNotified {
 		c.closeMu.Unlock()
 		handler()
 		return
@@ -186,9 +192,15 @@ func (c *SecureRelayChannel) readLoop(ctx context.Context) {
 	}()
 
 	for {
+		if c.isClosed() {
+			return
+		}
 		typ, data, err := c.conn.Read(ctx)
 		if err != nil {
 			log.Printf("relaychannel: read loop ended: %v", err)
+			return
+		}
+		if c.isClosed() {
 			return
 		}
 		frame, err := decodeNoiseFrame(typ, data, false)
@@ -233,13 +245,20 @@ func (c *SecureRelayChannel) SendBinary(data []byte) error {
 
 func (c *SecureRelayChannel) BufferedAmount() uint64 { return 0 }
 
+// Close initiates channel shutdown and stops admitting new message deliveries
+// before closing the underlying transport. Close does not block waiting for
+// already-admitted deliveries to finish so re-entrant Close calls from inside
+// a delivery handler cannot deadlock; callers that need to wait until all
+// admitted deliveries have drained should synchronize on SetOnClose/AddOnClose.
 func (c *SecureRelayChannel) Close() error {
+	c.markClosed()
 	_ = c.scheduler.Close()
-	if c.conn == nil {
-		c.notifyClose()
-		return nil
+	var err error
+	if c.closeTransport != nil {
+		err = c.closeTransport()
+	} else if c.conn != nil {
+		err = c.conn.Close(websocket.StatusNormalClosure, "relay closed")
 	}
-	err := c.conn.Close(websocket.StatusNormalClosure, "relay closed")
 	c.notifyClose()
 	return err
 }
@@ -286,26 +305,84 @@ func (c *SecureRelayChannel) writeScheduled(class multilane.TrafficClass, kind m
 }
 
 func (c *SecureRelayChannel) abortTransport() {
+	c.markClosed()
 	if c.conn != nil {
 		c.conn.CloseNow()
 	}
 	c.notifyClose()
 }
 
-func (c *SecureRelayChannel) notifyClose() {
-	var callbacks []func()
-	c.closeOnce.Do(func() {
-		c.closeMu.Lock()
-		c.closed = true
-		if c.onClose != nil {
-			callbacks = append(callbacks, c.onClose)
-		}
-		callbacks = append(callbacks, c.closeListeners...)
+func (c *SecureRelayChannel) markClosed() {
+	c.closeMu.Lock()
+	c.closed = true
+	c.closeMu.Unlock()
+}
+
+func (c *SecureRelayChannel) isClosed() bool {
+	c.closeMu.Lock()
+	closed := c.closed
+	c.closeMu.Unlock()
+	return closed
+}
+
+// beginDelivery admits an inbound message delivery only if close has not been
+// initiated. Delivery admission and close initiation serialize on closeMu so
+// once closed is true no new delivery is admitted, and close callbacks are
+// deferred until all already-admitted deliveries finish in endDelivery.
+func (c *SecureRelayChannel) beginDelivery() bool {
+	c.closeMu.Lock()
+	if c.closed {
 		c.closeMu.Unlock()
-	})
+		return false
+	}
+	c.activeDeliveries++
+	c.closeMu.Unlock()
+	return true
+}
+
+func (c *SecureRelayChannel) endDelivery() {
+	var callbacks []func()
+	c.closeMu.Lock()
+	c.activeDeliveries--
+	if c.activeDeliveries == 0 && c.closed && !c.closeNotified {
+		callbacks = c.takeCloseCallbacksLocked()
+	}
+	c.closeMu.Unlock()
 	for _, callback := range callbacks {
 		callback()
 	}
+}
+
+// notifyClose marks the channel closed and fires close callbacks once no
+// admitted deliveries remain in flight. Because closeMu is never held across
+// callbacks and notifyClose does not block on activeDeliveries, re-entrant
+// Close() calls from inside a delivery handler or close callback cannot
+// deadlock; the last finishing delivery fires the deferred close callbacks.
+func (c *SecureRelayChannel) notifyClose() {
+	var callbacks []func()
+	c.closeMu.Lock()
+	c.closed = true
+	if c.activeDeliveries == 0 && !c.closeNotified {
+		callbacks = c.takeCloseCallbacksLocked()
+	}
+	c.closeMu.Unlock()
+	for _, callback := range callbacks {
+		callback()
+	}
+}
+
+func (c *SecureRelayChannel) takeCloseCallbacksLocked() []func() {
+	c.closeNotified = true
+	callbacks := make([]func(), 0, 1+len(c.closeListeners))
+	if c.onClose != nil {
+		callbacks = append(callbacks, c.onClose)
+		c.onClose = nil
+	}
+	if len(c.closeListeners) > 0 {
+		callbacks = append(callbacks, c.closeListeners...)
+		c.closeListeners = nil
+	}
+	return callbacks
 }
 
 type relayEndpoint struct {
@@ -349,13 +426,25 @@ func (e *relayEndpoint) SetOnMessage(handler func([]byte)) {
 	e.mu.Unlock()
 }
 
+// deliver admits and invokes the lane's message handler if close has not been
+// initiated. Admission (beginDelivery) defines the delivery boundary: once
+// Close begins and marks the channel closed, no new delivery is admitted.
+// Already-admitted deliveries finish before close callbacks run.
 func (e *relayEndpoint) deliver(payload []byte) {
 	e.mu.RLock()
 	handler := e.onMessage
 	e.mu.RUnlock()
-	if handler != nil {
-		handler(append([]byte(nil), payload...))
+	if handler == nil {
+		return
 	}
+	msg := append([]byte(nil), payload...)
+	if e.owner != nil {
+		if !e.owner.beginDelivery() {
+			return
+		}
+		defer e.owner.endDelivery()
+	}
+	handler(msg)
 }
 
 func classForLane(lane multilane.Lane) multilane.TrafficClass {
