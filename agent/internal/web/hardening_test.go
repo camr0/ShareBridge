@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,19 +40,44 @@ func TestIsLoopbackAddrAndHost(t *testing.T) {
 }
 
 func TestHostCheckMiddleware(t *testing.T) {
+	allowed := parseAllowedHosts("sbagent.tail1234.ts.net, Proxy.Internal:8443, [fd7a:115c:a1e0::1]:7878, , *, *.tail1234.ts.net, http://bad.example, bad.example:notaport")
 	h := hostCheckMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-	}))
+	}), allowed)
 
-	okReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7878/", nil)
-	okRec := httptest.NewRecorder()
-	h.ServeHTTP(okRec, okReq)
-	require.Equal(t, http.StatusOK, okRec.Code)
+	for _, host := range []string{
+		"127.0.0.1:7878",
+		"localhost:7878",
+		"[::1]:7878",
+		"sbagent.tail1234.ts.net",
+		"sbagent.tail1234.ts.net:443",
+		"SBAGENT.TAIL1234.TS.NET:7878",
+		"sbagent.tail1234.ts.net.",
+		"proxy.internal",
+		"proxy.internal:8443",
+		"[fd7a:115c:a1e0::1]:7878",
+	} {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7878/", nil)
+		req.Host = host
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, "expected 200 for host %q", host)
+	}
 
-	badReq := httptest.NewRequest(http.MethodGet, "http://evil.example:7878/", nil)
-	badRec := httptest.NewRecorder()
-	h.ServeHTTP(badRec, badReq)
-	require.Equal(t, http.StatusForbidden, badRec.Code)
+	for _, host := range []string{
+		"evil.example:7878",
+		"other.tail1234.ts.net",
+		"sub.sbagent.tail1234.ts.net",
+		"bad.example",
+		"sbagent.tail1234.ts.net:notaport",
+		"",
+	} {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7878/", nil)
+		req.Host = host
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusForbidden, rec.Code, "expected 403 for host %q", host)
+	}
 }
 
 func TestAuthMiddleware_RateLimitsFailedAttempts(t *testing.T) {
@@ -125,6 +152,10 @@ func TestSettingsPage_DoesNotRenderSavedCredentials(t *testing.T) {
 		require.NotContains(t, body, secret)
 	}
 	require.Contains(t, body, "Saved — enter a new key to replace")
+	require.Contains(t, body, `data-has-saved="true"`)
+
+	_, emptyMux := newSettingsTest(t, &config.Config{SignalingURL: "wss://example.org"})
+	require.NotContains(t, settingsPage(t, emptyMux), `data-has-saved="true"`)
 }
 
 func TestAuthRateLimiter_EvictsExpiredAndCapsSize(t *testing.T) {
@@ -133,18 +164,119 @@ func TestAuthRateLimiter_EvictsExpiredAndCapsSize(t *testing.T) {
 	l.now = func() time.Time { return now }
 
 	for i := 0; i < authMaxEntries; i++ {
-		l.fail(fmt.Sprintf("10.0.%d.%d", i/256, i%256))
+		l.check(fmt.Sprintf("10.0.%d.%d", i/256, i%256), func() bool { return false })
 	}
 	require.Len(t, l.attempts, authMaxEntries)
 
 	// One more IP evicts oldest while keeping map bounded.
-	l.fail("10.1.0.1")
+	l.check("10.1.0.1", func() bool { return false })
 	require.Len(t, l.attempts, authMaxEntries)
 
 	// Advancing past window causes next fail to prune expired entries.
 	now = now.Add(authWindow + time.Second)
-	l.fail("10.2.0.1")
+	l.check("10.2.0.1", func() bool { return false })
 	require.Len(t, l.attempts, 1)
+}
+
+func TestAuthRateLimiter_ConcurrentAttemptsDoNotExceedLimit(t *testing.T) {
+	l := newAuthRateLimiter()
+	const goroutines = 40
+	var evals atomic.Int32
+	var unauthorized atomic.Int32
+	var rateLimited atomic.Int32
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(goroutines)
+	for i := 0; i < goroutines; i++ {
+		go func() {
+			defer wg.Done()
+			<-start
+			decision := l.check("198.51.100.55", func() bool {
+				evals.Add(1)
+				return false
+			})
+			switch decision {
+			case authUnauthorized:
+				unauthorized.Add(1)
+			case authRateLimited:
+				rateLimited.Add(1)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	require.Equal(t, int32(authMaxFailures), evals.Load(), "password check must not run more than authMaxFailures times")
+	require.Equal(t, int32(authMaxFailures-1), unauthorized.Load())
+	require.Equal(t, int32(goroutines-(authMaxFailures-1)), rateLimited.Load())
+}
+
+func TestAuthMiddleware_ProxyClientIsolationAndAntiSpoofing(t *testing.T) {
+	ws, err := NewWebServer(nil, "127.0.0.1", 7878, "correct-password")
+	require.NoError(t, err)
+
+	h := ws.authMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// Client A behind a loopback proxy (e.g. Tailscale Serve) exhausts its limit.
+	for i := 0; i < authMaxFailures; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = "127.0.0.1:54321"
+		req.Header.Set("X-Forwarded-For", "100.64.0.10")
+		req.SetBasicAuth("admin", "wrong")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if i < authMaxFailures-1 {
+			require.Equal(t, http.StatusUnauthorized, rec.Code)
+		} else {
+			require.Equal(t, http.StatusTooManyRequests, rec.Code)
+		}
+	}
+
+	// Client A cannot bypass lockout by prepending a spoofed X-Forwarded-For entry.
+	spoofed := httptest.NewRequest(http.MethodGet, "/", nil)
+	spoofed.RemoteAddr = "127.0.0.1:54322"
+	spoofed.Header.Set("X-Forwarded-For", "203.0.113.9, 100.64.0.10")
+	spoofed.SetBasicAuth("admin", "correct-password")
+	spoofedRec := httptest.NewRecorder()
+	h.ServeHTTP(spoofedRec, spoofed)
+	require.Equal(t, http.StatusTooManyRequests, spoofedRec.Code)
+
+	// Multi-header X-Forwarded-For also uses the rightmost entry added by the local proxy.
+	multi := httptest.NewRequest(http.MethodGet, "/", nil)
+	multi.RemoteAddr = "127.0.0.1:54323"
+	multi.Header.Add("X-Forwarded-For", "203.0.113.9")
+	multi.Header.Add("X-Forwarded-For", "100.64.0.10")
+	multi.SetBasicAuth("admin", "correct-password")
+	multiRec := httptest.NewRecorder()
+	h.ServeHTTP(multiRec, multi)
+	require.Equal(t, http.StatusTooManyRequests, multiRec.Code)
+
+	// Client B behind the same loopback proxy is unaffected by Client A's lockout.
+	clientB := httptest.NewRequest(http.MethodGet, "/", nil)
+	clientB.RemoteAddr = "127.0.0.1:54324"
+	clientB.Header.Set("X-Forwarded-For", "100.64.0.11")
+	clientB.SetBasicAuth("admin", "correct-password")
+	clientBRec := httptest.NewRecorder()
+	h.ServeHTTP(clientBRec, clientB)
+	require.Equal(t, http.StatusOK, clientBRec.Code)
+
+	// Non-loopback peer cannot bypass rate limiting by rotating X-Forwarded-For.
+	for i := 0; i < authMaxFailures; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = "198.51.100.20:54321"
+		req.Header.Set("X-Forwarded-For", fmt.Sprintf("10.0.0.%d", i+1))
+		req.SetBasicAuth("admin", "wrong")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if i < authMaxFailures-1 {
+			require.Equal(t, http.StatusUnauthorized, rec.Code)
+		} else {
+			require.Equal(t, http.StatusTooManyRequests, rec.Code)
+		}
+	}
 }
 
 func TestSaveSettings_RequiresNewKeyWhenChangingDestinationOrigin(t *testing.T) {
@@ -156,6 +288,7 @@ func TestSaveSettings_RequiresNewKeyWhenChangingDestinationOrigin(t *testing.T) 
 	}
 	d, mux := newSettingsTest(t, cfg)
 
+	// Changing origin without replacement key is rejected.
 	rec := putSettings(mux, url.Values{"signaling_url": {"wss://sig-b.example"}}, "")
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.Equal(t, "wss://sig-a.example", d.cfg.SignalingURL)
@@ -164,7 +297,32 @@ func TestSaveSettings_RequiresNewKeyWhenChangingDestinationOrigin(t *testing.T) 
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.Equal(t, "https://immich-a.example", d.cfg.ImmichURL)
 
-	// Providing a new key allows changing the origin.
+	// Changing origin with empty replacement key is rejected atomically.
+	rec = putSettings(mux, url.Values{"signaling_url": {"wss://sig-b.example"}, "api_key": {""}}, "")
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Equal(t, "wss://sig-a.example", d.cfg.SignalingURL)
+	require.Equal(t, "existing-sig-key", d.cfg.APIKey)
+
+	rec = putSettings(mux, url.Values{"immich_url": {"https://immich-b.example"}, "immich_api_key": {""}}, "")
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Equal(t, "https://immich-a.example", d.cfg.ImmichURL)
+	require.Equal(t, "existing-immich-key", d.cfg.ImmichAPIKey)
+
+	// Same-origin URL changes still work without a replacement key.
+	rec = putSettings(mux, url.Values{"signaling_url": {"wss://sig-a.example/ws"}}, "")
+	require.Equal(t, http.StatusNoContent, rec.Code)
+	require.Equal(t, "wss://sig-a.example/ws", d.cfg.SignalingURL)
+
+	rec = putSettings(mux, url.Values{"immich_url": {"https://immich-a.example/api"}}, "")
+	require.Equal(t, http.StatusNoContent, rec.Code)
+	require.Equal(t, "https://immich-a.example/api", d.cfg.ImmichURL)
+
+	// Atomic URL + replacement key updates succeed for both signaling and Immich.
+	rec = putSettings(mux, url.Values{"signaling_url": {"wss://sig-b.example"}, "api_key": {"new-sig-key"}}, "")
+	require.Equal(t, http.StatusNoContent, rec.Code)
+	require.Equal(t, "wss://sig-b.example", d.cfg.SignalingURL)
+	require.Equal(t, "new-sig-key", d.cfg.APIKey)
+
 	rec = putSettings(mux, url.Values{"immich_url": {"https://immich-b.example"}, "immich_api_key": {"new-immich-key"}}, "")
 	require.Equal(t, http.StatusNoContent, rec.Code)
 	require.Equal(t, "https://immich-b.example", d.cfg.ImmichURL)

@@ -483,3 +483,15 @@ func TestImmichPausePreservesOverriddenSettings(t *testing.T) {
 		t.Fatal("lost saved settings or pause")
 	}
 }
+
+func TestConfigLoadsUIAllowedHostsEnv(t *testing.T) {
+	t.Setenv("UI_ALLOWED_HOSTS", "sbagent.tail1234.ts.net, proxy.internal")
+	mgr := newTempConfigManager(t)
+	cfg := mgr.Get()
+	if cfg.UIAddr != "127.0.0.1" {
+		t.Fatalf("UIAddr = %q, want 127.0.0.1", cfg.UIAddr)
+	}
+	if cfg.UIAllowedHosts != "sbagent.tail1234.ts.net, proxy.internal" {
+		t.Fatalf("UIAllowedHosts = %q, want %q", cfg.UIAllowedHosts, "sbagent.tail1234.ts.net, proxy.internal")
+	}
+}

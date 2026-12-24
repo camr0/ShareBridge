@@ -33,6 +33,7 @@ type pageData struct {
 type textSetting struct {
 	Key, Label, Value, Placeholder, Help string
 	NeedsRestart                         bool
+	HasValue                             bool
 }
 
 // EnvVar names the environment variable that locks the setting, if any.
@@ -104,6 +105,7 @@ func (ws *WebServer) settingsHandler(w http.ResponseWriter, r *http.Request) {
 		},
 		APIKey: textSetting{
 			Key: "api_key", Label: "API key", NeedsRestart: true,
+			HasValue:    cfg.APIKey != "",
 			Placeholder: secretPlaceholder(cfg.APIKey, "ocs_..."),
 			Help:        "Create a key on the Account page of your ShareBridge signaling server. It is shown only once.",
 		},
@@ -168,7 +170,7 @@ func (ws *WebServer) integrationRows(cfg *config.Config) []integrationRow {
 	rows := []integrationRow{
 		{Integration: cfg.Integration("immich"), Fields: []textSetting{
 			{Key: "immich_url", Label: "Server URL", Value: cfg.ImmichURL, Placeholder: "https://photos.example.com"},
-			{Key: "immich_api_key", Label: "API key", Placeholder: secretPlaceholder(cfg.ImmichAPIKey, "Immich API key")},
+			{Key: "immich_api_key", Label: "API key", HasValue: cfg.ImmichAPIKey != "", Placeholder: secretPlaceholder(cfg.ImmichAPIKey, "Immich API key")},
 		}},
 	}
 	for index := range rows {

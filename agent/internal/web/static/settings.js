@@ -17,13 +17,13 @@
     if (text === 'Saved' || text === 'Copied') status.timer = setTimeout(say, 2500, box, '');
   };
 
-  const put = async (box, name, value) => {
+  const put = async (box, fields) => {
     const slow = setTimeout(say, 400, box, 'Saving…');
     try {
       const response = await fetch('/api/settings', {
         method: 'PUT',
         headers: { 'X-Requested-With': 'XMLHttpRequest' },
-        body: new URLSearchParams({ [name]: value }),
+        body: new URLSearchParams(fields),
         signal: AbortSignal.timeout(15000),
       }).catch(() => { throw new Error('Not saved. The agent did not respond.'); });
       if (response.ok) return;
@@ -34,6 +34,22 @@
       clearTimeout(slow);
     }
   };
+
+  const sameOrigin = (a, b) => {
+    if (a === b) return true;
+    try {
+      const ua = new URL(a);
+      const ub = new URL(b);
+      return ua.protocol.toLowerCase() === ub.protocol.toLowerCase() &&
+        ua.host.toLowerCase() === ub.host.toLowerCase();
+    } catch {
+      return false;
+    }
+  };
+
+  const PAIR_KEY = { signaling_url: 'api_key', immich_url: 'immich_api_key' };
+  const PAIR_URL = { api_key: 'signaling_url', immich_api_key: 'immich_url' };
+  const bindings = new Map();
 
   const dialog = document.getElementById('confirm-dialog');
   const confirmed = control => new Promise(resolve => {
@@ -119,16 +135,84 @@
 
     const isSecret = control.name === 'api_key' || control.name === 'immich_api_key';
 
+    const markSecretSaved = () => {
+      saved = '';
+      wanted = '';
+      control.value = '';
+      control.dataset.hasSaved = 'true';
+      control.placeholder = 'Saved — enter a new key to replace';
+      const btn = form.querySelector('[data-reveal]');
+      if (btn) reveal(btn, false);
+      showActions();
+    };
+
+    const savePair = async (urlBinding, keyBinding, statusForm) => {
+      if (urlBinding.isBusy() || keyBinding.isBusy()) return;
+      const urlVal = urlBinding.read();
+      const keyVal = keyBinding.read();
+      urlBinding.setBusy(true);
+      keyBinding.setBusy(true);
+      let failure = '';
+      try {
+        await put(statusForm, {
+          [urlBinding.control.name]: urlVal,
+          [keyBinding.control.name]: keyVal,
+        });
+        urlBinding.markSaved(urlVal);
+        keyBinding.markSecretSaved();
+      } catch (error) {
+        failure = error.message;
+      }
+      urlBinding.setBusy(false);
+      keyBinding.setBusy(false);
+      if (urlBinding.form.closest('.integration')) refreshIntegrations();
+      if (failure) {
+        say(statusForm, failure, 'error');
+      } else {
+        say(urlBinding.form, urlBinding.form.dataset.saved || 'Saved');
+        say(keyBinding.form, keyBinding.form.dataset.saved || 'Saved');
+      }
+      urlBinding.showActions();
+      keyBinding.showActions();
+    };
+
     // One request at a time, so `saved` always matches the agent and the last choice wins.
     const commit = async () => {
       wanted = read();
       if (busy || wanted === saved) return;
+
+      const keyName = PAIR_KEY[control.name];
+      if (keyName) {
+        const keyBinding = bindings.get(keyName);
+        if (keyBinding) {
+          const keyVal = keyBinding.read();
+          if (keyVal !== '') {
+            await savePair(binding, keyBinding, form);
+            return;
+          }
+          if (keyBinding.control.dataset.hasSaved === 'true' && !sameOrigin(saved, wanted)) {
+            say(form, 'Enter a new API key to change the server URL.', 'error');
+            keyBinding.control.focus();
+            return;
+          }
+        }
+      }
+
+      const urlName = PAIR_URL[control.name];
+      if (urlName) {
+        const urlBinding = bindings.get(urlName);
+        if (urlBinding && urlBinding.isDirty()) {
+          await savePair(urlBinding, binding, form);
+          return;
+        }
+      }
+
       busy = true;
       let failure = '';
       while (wanted !== saved) {
         const value = wanted;
         try {
-          await put(form, control.name, value);
+          await put(form, { [control.name]: value });
           saved = value;
         } catch (error) {
           if (wanted !== value) continue;
@@ -138,18 +222,26 @@
       }
       busy = false;
       if (!failure && isSecret) {
-        saved = '';
-        wanted = '';
-        control.value = '';
-        control.placeholder = 'Saved — enter a new key to replace';
-        const btn = form.querySelector('[data-reveal]');
-        if (btn) reveal(btn, false);
+        markSecretSaved();
       }
       if (form.closest('.integration')) refreshIntegrations();
       if (failure && !control.matches(TYPED)) write(saved);
       say(form, failure || form.dataset.saved || 'Saved', failure && 'error');
       showActions();
     };
+
+    const binding = {
+      form,
+      control,
+      read,
+      isDirty: () => read() !== saved,
+      isBusy: () => busy,
+      setBusy: next => { busy = next; },
+      markSaved: val => { saved = val; wanted = val; },
+      markSecretSaved,
+      showActions,
+    };
+    bindings.set(control.name, binding);
 
     const cancel = () => {
       write(saved);
@@ -217,7 +309,7 @@
     if (busy) return;
     busy = true;
     try {
-      await put(box, name, value);
+      await put(box, { [name]: value });
       isSet = name === 'share_password';
       show(false);
       say(row, 'Saved');
