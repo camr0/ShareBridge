@@ -288,6 +288,72 @@ func TestSecureRelayEndpointDoesNotDeliverAfterClose(t *testing.T) {
 		}
 	})
 
+	t.Run("rejects delivery during transport shutdown after close begins", func(t *testing.T) {
+		channel, err := NewSecureRelayChannel(SecureRelayConfig{
+			RelayURL:      "ws://relay.test",
+			RelayJWT:      "token",
+			StaticPrivate: mustGenerateKey(),
+		})
+		if err != nil {
+			t.Fatalf("NewSecureRelayChannel: %v", err)
+		}
+
+		transportClosing := make(chan struct{})
+		releaseTransport := make(chan struct{})
+		closeDone := make(chan struct{})
+		onCloseFired := make(chan struct{}, 1)
+		var handlerCalls atomic.Int32
+
+		channel.closeTransport = func() error {
+			close(transportClosing)
+			<-releaseTransport
+			return nil
+		}
+		channel.SetOnClose(func() {
+			onCloseFired <- struct{}{}
+		})
+
+		endpoint := channel.endpoints[multilane.LaneControl]
+		endpoint.SetOnMessage(func([]byte) {
+			handlerCalls.Add(1)
+		})
+
+		go func() {
+			_ = channel.Close()
+			close(closeDone)
+		}()
+
+		select {
+		case <-transportClosing:
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for transport shutdown to begin")
+		}
+
+		// Close has begun (marked closed) while transport shutdown is still in
+		// progress; new deliveries must be rejected immediately.
+		endpoint.deliver([]byte("during-transport-shutdown"))
+		if got := handlerCalls.Load(); got != 0 {
+			t.Fatalf("handler calls during transport shutdown = %d, want 0", got)
+		}
+
+		close(releaseTransport)
+
+		for name, ch := range map[string]<-chan struct{}{
+			"Close":   closeDone,
+			"onClose": onCloseFired,
+		} {
+			select {
+			case <-ch:
+			case <-time.After(time.Second):
+				t.Fatalf("timed out waiting for %s after releasing transport shutdown", name)
+			}
+		}
+
+		if got := handlerCalls.Load(); got != 0 {
+			t.Fatalf("handler calls after Close = %d, want 0", got)
+		}
+	})
+
 	t.Run("close defers callbacks until blocked delivery finishes and blocks new deliveries", func(t *testing.T) {
 		channel, err := NewSecureRelayChannel(SecureRelayConfig{
 			RelayURL:      "ws://relay.test",
