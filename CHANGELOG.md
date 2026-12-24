@@ -7,12 +7,43 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-24
+
+### Upgrade notes
+
+- **Admin UI bind and proxy settings:** the agent admin UI now defaults to `127.0.0.1` instead of `0.0.0.0` and refuses to bind to a non-loopback address unless `UI_PASSWORD` is set. Reverse-proxy setups targeting loopback (such as Tailscale Serve) must list their public hostname in `UI_ALLOWED_HOSTS`.
+- **Signaling API key auth:** agents now send the signaling API key in an `Authorization: Bearer` header instead of a WebSocket query parameter. Update the signaling server and agents together (legacy query keys remain redacted in logs).
+- **Removed features:** Direct WebTransport fast path and deprecated OpenCloud/Nextcloud agent settings and `/api/v1` endpoints are removed. Existing `config.json` files containing deprecated keys still load cleanly.
+
+### Added
+
+- `UI_ALLOWED_HOSTS` agent setting/environment variable to explicitly allow trusted reverse-proxy `Host` headers on loopback-bound admin UI listeners while blocking DNS rebinding.
+- Atomic URL and API key pairing in the agent Settings UI when changing a configured signaling or Immich origin.
+- In-process signaling WebSocket reconnection with capped backoff and `SIGTERM` graceful daemon shutdown.
+- Per-client HTTP Basic Auth rate limiting on the agent admin UI (loopback-proxy aware for `X-Forwarded-For`).
+
+### Changed
+
+- Agent admin UI defaults to `127.0.0.1`, requires `UI_PASSWORD` for non-loopback binds, locks secret/paired inputs while saves are in flight, and avoids rendering saved credentials into HTML.
+- Signaling API key authentication uses the `Authorization: Bearer` header with query-string redaction and auth-redirect blocking.
+- Upgraded `lightgallery` from `2.9.0` to `3.0.0` (including vendored assets and inline SVG download icon in the custom lightbox button).
+- Updated agent Docker build image to `golang:1.27-alpine` and updated signaling-server Go dependencies.
+
 ### Removed
 
+- Direct WebTransport fast path and the `quic-go` dependency.
 - The deprecated OpenCloud and Nextcloud agent settings (`allowed_host`, `nc_allowed_host`, `opencloud_enabled`, `nextcloud_enabled`, `agent_api_key`, `default_expiry`, `default_max_downloads`, and their corresponding `ALLOWED_SHAREBRIDGE_HOST`, `NC_ALLOWED_SHAREBRIDGE_HOST`, and `SHAREBRIDGE_AGENT_API_KEY` environment variables). Existing `config.json` files with those keys still load cleanly.
 - The **Extension connection details** section and deprecated OpenCloud/Nextcloud cards from the agent Settings UI.
 - The `/api/v1` extension REST endpoints (`GET/POST /api/v1/shares`, `DELETE /api/v1/shares/{code}`, `GET /api/v1/settings`, and `OPTIONS /api/v1/*`) and their CORS/API-key middleware.
 - OpenCloud/Nextcloud session creation and restoration in the daemon; leftover entries in `sessions.json` are skipped on startup and their stale signaling registrations are unregistered. (`agent/internal/cloudwebdav/` is kept because `cloudwebdav.FileInfo` is still used by the transfer layer and tests.)
+
+### Fixed
+
+- Enforced share-wide atomic `max_downloads` quotas across concurrent browser connections, prevented disconnect-before-complete from double-freeing quota, restored Immich `MaxDownloads` across session re-registration, and explicitly documented/tested album ZIP commit-on-ACK semantics.
+- Fixed relay registry `waitForPeer` timeout race, rejected empty/foreign JTIs on bind, and retained spent JTIs until JWT expiry.
+- Fixed signaling client stale-reply matching on `sendAndWait` timeout/cancellation (closes socket for clean reconnect) and rejected mismatched `RegisterShare` codes.
+- Serialized `relaychannel` delivery admission with close notification and marked channels closed before transport shutdown to prevent post-close delivery races while keeping re-entrant `Close()` deadlock-free.
+- Sanitized upstream Immich/WebDAV, request, decode, dial, status, and transfer error messages.
 
 ## [0.11.0] - 2026-12-21
 
