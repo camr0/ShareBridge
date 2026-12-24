@@ -1475,8 +1475,10 @@ test('gallery adds a lightbox download button for the active asset', () => {
   })
   toolbar.children[0].click({ preventDefault() {} })
 
-  assert.equal(toolbar.children[0].className, 'lg-icon lg-download sharebridge-lightbox-download')
+  assert.equal(toolbar.children[0].className, 'lg-icon lg-download lg-icon-custom sharebridge-lightbox-download')
   assert.equal(toolbar.children[0].textContent, '')
+  assert.match(toolbar.children[0].innerHTML, /class="lg-ci lg-ci-download"/)
+  assert.match(toolbar.children[0].innerHTML, /<svg\b/)
   assert.equal(toolbar.children[0]['aria-label'], 'Download')
   assert.deepEqual(downloaded, ['asset-1'])
 })
