@@ -76,7 +76,7 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 	if uiPassword == "" {
 		uiPassword = password
 	}
-	webServer, err := web.NewWebServer(nil, cfg.UIAddr, cfg.UIPort, uiPassword)
+	webServer, err := web.NewWebServer(nil, cfg.UIAddr, cfg.UIPort, uiPassword, cfg.UIAllowedHosts)
 	if err != nil {
 		return fmt.Errorf("create web server: %w", err)
 	}
