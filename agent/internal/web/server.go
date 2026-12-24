@@ -159,6 +159,11 @@ func normalizeHost(raw string) string {
 		if !isValidPort(port) {
 			return ""
 		}
+		// Bracketed host literals (e.g. [::1]:7878) must be valid IP addresses,
+		// not bracketed DNS names like [example.com]:443.
+		if strings.HasPrefix(raw, "[") && net.ParseIP(h) == nil {
+			return ""
+		}
 		host = h
 	} else if strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]") {
 		inner := raw[1 : len(raw)-1]
@@ -176,14 +181,35 @@ func normalizeHost(raw string) string {
 	} else {
 		host = raw
 	}
-	host = strings.TrimSuffix(strings.TrimSpace(host), ".")
-	if host == "" {
-		return ""
-	}
 	if ip := net.ParseIP(host); ip != nil {
 		return ip.String()
 	}
-	return strings.ToLower(host)
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if !isValidHostname(host) {
+		return ""
+	}
+	return host
+}
+
+func isValidHostname(host string) bool {
+	if len(host) == 0 || len(host) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func isValidPort(port string) bool {

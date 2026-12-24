@@ -146,12 +146,19 @@
       showActions();
     };
 
+    const setDisabled = disabled => {
+      control.disabled = disabled;
+      actions?.querySelectorAll('button').forEach(btn => { btn.disabled = disabled; });
+    };
+
     const savePair = async (urlBinding, keyBinding, statusForm) => {
       if (urlBinding.isBusy() || keyBinding.isBusy()) return;
       const urlVal = urlBinding.read();
       const keyVal = keyBinding.read();
       urlBinding.setBusy(true);
       keyBinding.setBusy(true);
+      urlBinding.setDisabled(true);
+      keyBinding.setDisabled(true);
       let failure = '';
       try {
         await put(statusForm, {
@@ -162,9 +169,12 @@
         keyBinding.markSecretSaved();
       } catch (error) {
         failure = error.message;
+      } finally {
+        urlBinding.setDisabled(false);
+        keyBinding.setDisabled(false);
+        urlBinding.setBusy(false);
+        keyBinding.setBusy(false);
       }
-      urlBinding.setBusy(false);
-      keyBinding.setBusy(false);
       if (urlBinding.form.closest('.integration')) refreshIntegrations();
       if (failure) {
         say(statusForm, failure, 'error');
@@ -237,6 +247,7 @@
       isDirty: () => read() !== saved,
       isBusy: () => busy,
       setBusy: next => { busy = next; },
+      setDisabled,
       markSaved: val => { saved = val; wanted = val; },
       markSecretSaved,
       showActions,
@@ -244,6 +255,7 @@
     bindings.set(control.name, binding);
 
     const cancel = () => {
+      if (busy) return;
       write(saved);
       say(form, '');
       commit();

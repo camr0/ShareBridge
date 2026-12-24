@@ -40,7 +40,12 @@ func TestIsLoopbackAddrAndHost(t *testing.T) {
 }
 
 func TestHostCheckMiddleware(t *testing.T) {
-	allowed := parseAllowedHosts("sbagent.tail1234.ts.net, Proxy.Internal:8443, [fd7a:115c:a1e0::1]:7878, , *, *.tail1234.ts.net, http://bad.example, bad.example:notaport")
+	allowed := parseAllowedHosts("sbagent.tail1234.ts.net, Proxy.Internal:8443, [fd7a:115c:a1e0::1]:7878, , *, *.tail1234.ts.net, http://bad.example, bad.example:notaport, [bracketed.example]:443, [not-an-ip], foo..bar, -bad.example, bad-.example")
+	require.NotContains(t, allowed, "bracketed.example")
+	require.NotContains(t, allowed, "foo..bar")
+	require.NotContains(t, allowed, "-bad.example")
+	require.NotContains(t, allowed, "bad-.example")
+
 	h := hostCheckMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}), allowed)
@@ -56,6 +61,7 @@ func TestHostCheckMiddleware(t *testing.T) {
 		"proxy.internal",
 		"proxy.internal:8443",
 		"[fd7a:115c:a1e0::1]:7878",
+		"fd7a:115c:a1e0::1",
 	} {
 		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7878/", nil)
 		req.Host = host
@@ -70,6 +76,13 @@ func TestHostCheckMiddleware(t *testing.T) {
 		"sub.sbagent.tail1234.ts.net",
 		"bad.example",
 		"sbagent.tail1234.ts.net:notaport",
+		"[example.com]:443",
+		"[sbagent.tail1234.ts.net]:443",
+		"[not-an-ip]",
+		"foo..bar",
+		"sbagent.tail1234.ts.net..",
+		"-bad.example",
+		"bad-.example",
 		"",
 	} {
 		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7878/", nil)
