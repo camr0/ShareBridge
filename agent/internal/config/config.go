@@ -27,8 +27,9 @@ type Config struct {
 	DefaultRelayOnly   bool   `json:"default_relay_only"`
 	HistoryEntries     int    `json:"history_entries"`
 	HistoryDays        int    `json:"history_days"`
-	UIPort             int    `json:"ui_port"`           // default: 7878
-	UIAddr             string `json:"ui_addr,omitempty"` // default: 0.0.0.0
+	UIPort             int    `json:"ui_port"`                    // default: 7878
+	UIAddr             string `json:"ui_addr,omitempty"`          // default: 127.0.0.1
+	UIAllowedHosts     string `json:"ui_allowed_hosts,omitempty"` // comma-separated trusted Host header hostnames
 	SharePassword      string `json:"share_password,omitempty"`
 	RequireAccount     bool   `json:"require_account,omitempty"` // recipients must sign in with a verified account
 	UIPassword         string `json:"ui_password,omitempty"`
@@ -195,6 +196,9 @@ func (m *Manager) load() (*Config, error) {
 	if v := os.Getenv("UI_ADDR"); v != "" {
 		cfg.UIAddr = v
 	}
+	if v := os.Getenv("UI_ALLOWED_HOSTS"); v != "" {
+		cfg.UIAllowedHosts = v
+	}
 
 	if cfg.SignalingURL == "" {
 		cfg.SignalingURL = "wss://sharebridge.app"
@@ -213,7 +217,7 @@ func (m *Manager) load() (*Config, error) {
 		cfg.HistoryDays = history.DefaultLimits.Days
 	}
 	if cfg.UIAddr == "" {
-		cfg.UIAddr = "0.0.0.0"
+		cfg.UIAddr = "127.0.0.1"
 	}
 
 	return cfg, nil

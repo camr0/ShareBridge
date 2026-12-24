@@ -2,6 +2,9 @@ let thumbnailRequestSequence = 0
 
 const THUMBNAIL_WINDOW_SIZE = 120
 const LIGHTBOX_PLACEHOLDER_SRC = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='
+// lightGallery 3.0.0 removed the lg icon font in favor of inline SVGs injected during buildStructure().
+// Because ShareBridge mounts its custom download button after init, include the matching SVG markup directly.
+const LIGHTBOX_DOWNLOAD_ICON_HTML = '<span class="lg-ci lg-ci-download" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="currentColor"><path transform="translate(0, 960) scale(1, -1)" d="M170 128.667h684v-86h-684v86zM682 384.667l-170-172-170 172h128v426h84v-426h128z"/></svg></span>'
 const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
 const isVideoItem = (item) => Boolean(item?.mimeType?.startsWith('video/'))
 
@@ -694,10 +697,11 @@ export function createGalleryController({
     const button = createEl('button')
     if (!button) return
     button.type = 'button'
-    button.className = 'lg-icon lg-download sharebridge-lightbox-download'
+    button.className = 'lg-icon lg-download lg-icon-custom sharebridge-lightbox-download'
     button.title = 'Download'
     button.setAttribute?.('aria-label', 'Download')
     button.textContent = ''
+    button.innerHTML = LIGHTBOX_DOWNLOAD_ICON_HTML
     button.addEventListener?.('click', (event) => {
       event.preventDefault?.()
       if (state.activePreviewID) onDownloadRequest?.(state.activePreviewID)

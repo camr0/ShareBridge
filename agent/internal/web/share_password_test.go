@@ -52,7 +52,7 @@ func TestSettingsUpdateOnlySubmittedFields(t *testing.T) {
 		key, value string
 		change     func(*config.Config)
 	}{
-		{"signaling_url", "ws://new.example:8080", func(c *config.Config) { c.SignalingURL = "ws://new.example:8080" }},
+		{"signaling_url", "wss://old.example/ws", func(c *config.Config) { c.SignalingURL = "wss://old.example/ws" }},
 		{"api_key", " ocs_new ", func(c *config.Config) { c.APIKey = "ocs_new" }},
 		{"default_relay_only", "false", func(c *config.Config) { c.DefaultRelayOnly = false }},
 		{"history_entries", "5000", func(c *config.Config) { c.HistoryEntries = 5000 }},

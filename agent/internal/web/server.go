@@ -8,7 +8,9 @@ import (
 	"html/template"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -40,20 +42,264 @@ type daemonProvider interface {
 	History() *history.Store
 }
 
+const (
+	authMaxFailures = 10
+	authWindow      = 5 * time.Minute
+	authMaxEntries  = 4096
+)
+
+type authAttempt struct {
+	failures int
+	resetAt  time.Time
+}
+
+type authRateLimiter struct {
+	mu       sync.Mutex
+	attempts map[string]authAttempt
+	now      func() time.Time
+}
+
+func newAuthRateLimiter() *authRateLimiter {
+	return &authRateLimiter{
+		attempts: make(map[string]authAttempt),
+		now:      time.Now,
+	}
+}
+
+func (l *authRateLimiter) pruneLocked(now time.Time) {
+	for ip, entry := range l.attempts {
+		if now.After(entry.resetAt) {
+			delete(l.attempts, ip)
+		}
+	}
+}
+
+func (l *authRateLimiter) evictIfFullLocked(now time.Time) {
+	if len(l.attempts) < authMaxEntries {
+		return
+	}
+	l.pruneLocked(now)
+	if len(l.attempts) < authMaxEntries {
+		return
+	}
+	var oldestIP string
+	var oldestReset time.Time
+	first := true
+	for ip, entry := range l.attempts {
+		if first || entry.resetAt.Before(oldestReset) {
+			oldestIP = ip
+			oldestReset = entry.resetAt
+			first = false
+		}
+	}
+	if !first {
+		delete(l.attempts, oldestIP)
+	}
+}
+
+type authDecision int
+
+const (
+	authAllowed authDecision = iota
+	authUnauthorized
+	authRateLimited
+)
+
+// check atomically checks the rate limit, evaluates valid(), and updates failure state
+// under a single lock so concurrent attempts cannot race past authMaxFailures.
+func (l *authRateLimiter) check(key string, valid func() bool) authDecision {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	now := l.now()
+	entry, ok := l.attempts[key]
+	if ok && now.After(entry.resetAt) {
+		delete(l.attempts, key)
+		ok = false
+	}
+	if ok && entry.failures >= authMaxFailures {
+		return authRateLimited
+	}
+	if valid() {
+		delete(l.attempts, key)
+		return authAllowed
+	}
+	if !ok {
+		l.evictIfFullLocked(now)
+		entry = authAttempt{resetAt: now.Add(authWindow)}
+	}
+	entry.failures++
+	l.attempts[key] = entry
+	if entry.failures >= authMaxFailures {
+		return authRateLimited
+	}
+	return authUnauthorized
+}
+
+func isLoopbackAddr(addr string) bool {
+	host := strings.TrimSuffix(strings.TrimSpace(addr), ".")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
+}
+
+// normalizeHost extracts and normalizes a hostname from a Host header or allowlist entry.
+// Returns "" for empty, wildcard, or malformed values.
+func normalizeHost(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.ContainsAny(raw, "* \t\r\n/@?\\") {
+		return ""
+	}
+	var host string
+	if h, port, err := net.SplitHostPort(raw); err == nil {
+		if !isValidPort(port) {
+			return ""
+		}
+		// Bracketed host literals (e.g. [::1]:7878) must be valid IP addresses,
+		// not bracketed DNS names like [example.com]:443.
+		if strings.HasPrefix(raw, "[") && net.ParseIP(h) == nil {
+			return ""
+		}
+		host = h
+	} else if strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]") {
+		inner := raw[1 : len(raw)-1]
+		if net.ParseIP(inner) == nil {
+			return ""
+		}
+		host = inner
+	} else if strings.ContainsAny(raw, "[]") {
+		return ""
+	} else if strings.Contains(raw, ":") {
+		if net.ParseIP(raw) == nil {
+			return ""
+		}
+		host = raw
+	} else {
+		host = raw
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.String()
+	}
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if !isValidHostname(host) {
+		return ""
+	}
+	return host
+}
+
+func isValidHostname(host string) bool {
+	if len(host) == 0 || len(host) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isValidPort(port string) bool {
+	if port == "" {
+		return false
+	}
+	for i := 0; i < len(port); i++ {
+		if port[i] < '0' || port[i] > '9' {
+			return false
+		}
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535
+}
+
+// parseAllowedHosts parses comma-separated trusted hostnames for hostCheckMiddleware.
+// Wildcards and malformed entries are ignored safely.
+func parseAllowedHosts(rawValues ...string) map[string]struct{} {
+	allowed := make(map[string]struct{})
+	for _, raw := range rawValues {
+		for _, part := range strings.Split(raw, ",") {
+			trimmed := strings.TrimSpace(part)
+			if trimmed == "" {
+				continue
+			}
+			host := normalizeHost(trimmed)
+			if host == "" {
+				log.Printf("web: ignoring invalid UI_ALLOWED_HOSTS entry %q", trimmed)
+				continue
+			}
+			allowed[host] = struct{}{}
+		}
+	}
+	return allowed
+}
+
+func isLoopbackHost(hostHeader string) bool {
+	host := normalizeHost(hostHeader)
+	return host != "" && isLoopbackAddr(host)
+}
+
+func clientIP(remoteAddr string) string {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		return remoteAddr
+	}
+	return host
+}
+
+// authClientKey returns the rate-limit key for a request.
+// It keys by the immediate peer IP from RemoteAddr. Only when the immediate peer
+// is a loopback address (e.g. a local reverse proxy such as Tailscale Serve)
+// does it inspect X-Forwarded-For, taking the rightmost valid IP appended by
+// the local proxy so proxied users are isolated without trusting spoofed headers.
+func authClientKey(r *http.Request) string {
+	peerIP := clientIP(r.RemoteAddr)
+	if !isLoopbackAddr(peerIP) {
+		return peerIP
+	}
+	headers := r.Header.Values("X-Forwarded-For")
+	for h := len(headers) - 1; h >= 0; h-- {
+		parts := strings.Split(headers[h], ",")
+		for i := len(parts) - 1; i >= 0; i-- {
+			candidate := strings.TrimSpace(parts[i])
+			if ip := net.ParseIP(candidate); ip != nil {
+				return ip.String()
+			}
+		}
+	}
+	return peerIP
+}
+
 // WebServer provides the HTTP server for the agent admin UI.
 type WebServer struct {
-	settingsMu sync.Mutex
-	daemon     daemonProvider
-	addr       string
-	port       int
-	password   string
-	server     *http.Server
-	layoutTmpl *template.Template
-	staticFS   http.FileSystem
+	settingsMu   sync.Mutex
+	daemon       daemonProvider
+	addr         string
+	port         int
+	password     string
+	allowedHosts map[string]struct{}
+	authLimiter  *authRateLimiter
+	server       *http.Server
+	layoutTmpl   *template.Template
+	staticFS     http.FileSystem
 }
 
 // NewWebServer creates a new web server instance.
-func NewWebServer(d daemonProvider, addr string, port int, password string) (*WebServer, error) {
+// Optional allowedHosts entries (each may be comma-separated) extend the loopback
+// Host header allowlist when listening on a loopback address.
+func NewWebServer(d daemonProvider, addr string, port int, password string, allowedHosts ...string) (*WebServer, error) {
 	layoutTmpl, err := template.ParseFS(embeddedFS, "templates/layout.html", "templates/activity.html")
 	if err != nil {
 		return nil, fmt.Errorf("parse layout template: %w", err)
@@ -63,12 +309,14 @@ func NewWebServer(d daemonProvider, addr string, port int, password string) (*We
 		return nil, fmt.Errorf("create static sub-filesystem: %w", err)
 	}
 	return &WebServer{
-		daemon:     d,
-		addr:       addr,
-		port:       port,
-		password:   password,
-		layoutTmpl: layoutTmpl,
-		staticFS:   http.FS(staticSubFS),
+		daemon:       d,
+		addr:         addr,
+		port:         port,
+		password:     password,
+		allowedHosts: parseAllowedHosts(allowedHosts...),
+		authLimiter:  newAuthRateLimiter(),
+		layoutTmpl:   layoutTmpl,
+		staticFS:     http.FS(staticSubFS),
 	}, nil
 }
 
@@ -77,15 +325,22 @@ func (ws *WebServer) SetDaemon(d *daemon.Daemon) { ws.daemon = d }
 
 // Start registers routes and starts the HTTP server until ctx is cancelled or Stop is called.
 func (ws *WebServer) Start(ctx context.Context) error {
+	if !isLoopbackAddr(ws.addr) && ws.password == "" {
+		return fmt.Errorf("refusing to bind admin UI to non-loopback address %q without UI_PASSWORD", ws.addr)
+	}
+
 	mux := http.NewServeMux()
 	ws.registerRoutes(mux)
 
 	var handler http.Handler = mux
+	if isLoopbackAddr(ws.addr) {
+		handler = hostCheckMiddleware(handler, ws.allowedHosts)
+	}
 	if ws.password != "" {
 		handler = ws.authMiddleware(handler)
 	}
 
-	listenAddr := fmt.Sprintf("%s:%d", ws.addr, ws.port)
+	listenAddr := net.JoinHostPort(ws.addr, fmt.Sprintf("%d", ws.port))
 	ws.server = &http.Server{
 		Addr:         listenAddr,
 		Handler:      handler,
@@ -159,14 +414,50 @@ func (ws *WebServer) csrfMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+func hostCheckMiddleware(next http.Handler, allowedHosts map[string]struct{}) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := normalizeHost(r.Host)
+		if host == "" {
+			http.Error(w, "Forbidden - invalid Host header", http.StatusForbidden)
+			return
+		}
+		if !isLoopbackAddr(host) {
+			if _, ok := allowedHosts[host]; !ok {
+				http.Error(w, "Forbidden - invalid Host header", http.StatusForbidden)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (ws *WebServer) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/static/") {
 			next.ServeHTTP(w, r)
 			return
 		}
-		_, password, ok := r.BasicAuth()
-		if !ok || subtle.ConstantTimeCompare([]byte(password), []byte(ws.password)) != 1 {
+		if r.Header.Get("Authorization") == "" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="ShareBridge Agent"`)
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+		checkPassword := func() bool {
+			_, password, ok := r.BasicAuth()
+			return ok && subtle.ConstantTimeCompare([]byte(password), []byte(ws.password)) == 1
+		}
+		if ws.authLimiter != nil {
+			switch ws.authLimiter.check(authClientKey(r), checkPassword) {
+			case authRateLimited:
+				w.Header().Set("Retry-After", fmt.Sprintf("%d", int(authWindow.Seconds())))
+				http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
+				return
+			case authUnauthorized:
+				w.Header().Set("WWW-Authenticate", `Basic realm="ShareBridge Agent"`)
+				http.Error(w, "Unauthorized", http.StatusUnauthorized)
+				return
+			}
+		} else if !checkPassword() {
 			w.Header().Set("WWW-Authenticate", `Basic realm="ShareBridge Agent"`)
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
