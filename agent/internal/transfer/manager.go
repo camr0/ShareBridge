@@ -512,28 +512,29 @@ func (m *Manager) reserveBulkDownload(operation uint64, requestID string) bool {
 	return true
 }
 
+// finishBulkDownload atomically transitions an active bulk reservation to
+// completed under bulkMu. Close (handleClose) and completion are mutually
+// exclusive: if the manager has already closed or the reservation was already
+// released, completion is rejected and OnDownloadComplete is not invoked.
 func (m *Manager) finishBulkDownload(operation uint64, totalBytes int64) bool {
 	m.bulkMu.Lock()
-	if m.bulkOperation.Load() != operation {
+	if m.bulkClosed || m.bulkOperation.Load() != operation || m.bulkReservation == nil {
 		m.bulkMu.Unlock()
 		return false
 	}
 	res := m.bulkReservation
 	m.bulkReservation = nil
+	newCount, ok := res.Complete()
+	if !ok {
+		m.bulkMu.Unlock()
+		return false
+	}
 	m.download.Result = "sent"
+	if m.quota != nil {
+		m.downloads.Store(int32(newCount))
+	}
 	m.bulkMu.Unlock()
 
-	if res != nil {
-		newCount, ok := res.Complete()
-		if !ok {
-			return false
-		}
-		if m.quota != nil {
-			m.downloads.Store(int32(newCount))
-		}
-	} else {
-		m.downloads.Add(1)
-	}
 	if m.OnDownloadComplete != nil {
 		m.OnDownloadComplete(totalBytes)
 	}
@@ -597,6 +598,14 @@ func (m *Manager) handleAlbumArchiveAck(batchID string, partIndex int, rawOperat
 	}
 }
 
+// streamAlbumDownload streams all ZIP archive parts for an Immich "Download All"
+// batch under a single download reservation.
+//
+// Quota accounting policy: max_downloads commits only after every archive part
+// has been streamed and acknowledged by the client via album_archive_ack
+// (completed batch). If any part fails, disconnects, receives a negative/invalid
+// ACK, or times out waiting for ACK, the reservation is released without
+// incrementing the completed download count.
 func (m *Manager) streamAlbumDownload(ctx context.Context, backend AlbumDownloadBackend, batch *albumBatch, operationID uint64, download AlbumDownload) {
 	m.download.ItemName = download.AlbumName
 	currentOp := operationID
@@ -1323,6 +1332,9 @@ func normalizePreviewQuality(quality string) (string, bool) {
 func (m *Manager) acquireBulk(requestID string) (uint64, bool) {
 	m.bulkMu.Lock()
 	defer m.bulkMu.Unlock()
+	if m.bulkClosed {
+		return 0, false
+	}
 	if m.bulkTransfer.Load() {
 		// Belongs to the rejected request, not the active download — omit active operation_id.
 		m.sendError("bulk", requestID, "transfer in progress")

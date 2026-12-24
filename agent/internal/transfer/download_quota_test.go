@@ -444,3 +444,279 @@ func TestDownloadQuota_DisconnectDuringPreflightReleasesReservation(t *testing.T
 	require.Equal(t, 1, c)
 	require.Equal(t, 0, inf)
 }
+
+func TestDownloadQuota_CloseBeforeCompleteDoesNotCommit(t *testing.T) {
+	quota := &testDownloadQuota{maxDownloads: 1}
+	cs := newMockChannelSet()
+	mgr := NewManagerWithQuota(cs, nil, 1, quota)
+
+	var completeCalls atomic.Int32
+	mgr.OnDownloadComplete = func(int64) { completeCalls.Add(1) }
+	var endedResult atomic.Value
+	mgr.OnDownloadEnded = func(d Download) { endedResult.Store(d.Result) }
+
+	op, ok := mgr.acquireBulk("req-1")
+	require.True(t, ok)
+	mgr.download.ItemType = "file"
+	require.True(t, mgr.reserveBulkDownload(op, "req-1"))
+
+	c, inf := quota.snapshot()
+	require.Equal(t, 0, c)
+	require.Equal(t, 1, inf)
+
+	// Disconnect releases the reservation before completion runs.
+	mgr.handleClose()
+	c, inf = quota.snapshot()
+	require.Equal(t, 0, c)
+	require.Equal(t, 0, inf)
+
+	// Subsequent completion for the same operation must fail and not touch quota or callbacks.
+	require.False(t, mgr.finishBulkDownload(op, 128))
+	mgr.releaseBulk(op)
+
+	c, inf = quota.snapshot()
+	require.Equal(t, 0, c)
+	require.Equal(t, 0, inf)
+	require.Equal(t, int32(0), mgr.downloads.Load())
+	require.Equal(t, int32(0), completeCalls.Load())
+	require.Equal(t, "failed", endedResult.Load())
+
+	// A second manager can still reserve and complete cleanly on the same quota.
+	cs2 := newMockChannelSet()
+	mgr2 := NewManagerWithQuota(cs2, nil, 1, quota)
+	op2, ok := mgr2.acquireBulk("req-2")
+	require.True(t, ok)
+	require.True(t, mgr2.reserveBulkDownload(op2, "req-2"))
+	require.True(t, mgr2.finishBulkDownload(op2, 64))
+	mgr2.releaseBulk(op2)
+
+	c, inf = quota.snapshot()
+	require.Equal(t, 1, c)
+	require.Equal(t, 0, inf)
+}
+
+func TestDownloadQuota_CompleteBeforeCloseCommitsOnce(t *testing.T) {
+	quota := &testDownloadQuota{maxDownloads: 1}
+	cs := newMockChannelSet()
+	mgr := NewManagerWithQuota(cs, nil, 1, quota)
+
+	var completeCalls atomic.Int32
+	var completedBytes atomic.Int64
+	mgr.OnDownloadComplete = func(n int64) {
+		completeCalls.Add(1)
+		completedBytes.Store(n)
+	}
+	var endedResult atomic.Value
+	mgr.OnDownloadEnded = func(d Download) { endedResult.Store(d.Result) }
+
+	op, ok := mgr.acquireBulk("req-1")
+	require.True(t, ok)
+	mgr.download.ItemType = "file"
+	require.True(t, mgr.reserveBulkDownload(op, "req-1"))
+
+	// Completion commits the reservation before disconnect.
+	require.True(t, mgr.finishBulkDownload(op, 256))
+	c, inf := quota.snapshot()
+	require.Equal(t, 1, c)
+	require.Equal(t, 0, inf)
+	require.Equal(t, int32(1), mgr.downloads.Load())
+	require.Equal(t, int32(1), completeCalls.Load())
+	require.Equal(t, int64(256), completedBytes.Load())
+
+	// Subsequent close and release must not undo or double-release the committed slot.
+	mgr.handleClose()
+	mgr.releaseBulk(op)
+
+	c, inf = quota.snapshot()
+	require.Equal(t, 1, c)
+	require.Equal(t, 0, inf)
+	require.Equal(t, int32(1), completeCalls.Load())
+	require.Equal(t, "sent", endedResult.Load())
+}
+
+func TestDownloadQuota_CloseAndCompleteMutuallyExclusiveRace(t *testing.T) {
+	for i := 0; i < 100; i++ {
+		quota := &testDownloadQuota{maxDownloads: 1}
+		cs := newMockChannelSet()
+		mgr := NewManagerWithQuota(cs, nil, 1, quota)
+
+		var completeCalls atomic.Int32
+		mgr.OnDownloadComplete = func(int64) { completeCalls.Add(1) }
+		var endedResult atomic.Value
+		mgr.OnDownloadEnded = func(d Download) { endedResult.Store(d.Result) }
+
+		op, ok := mgr.acquireBulk("req-race")
+		require.True(t, ok)
+		mgr.download.ItemType = "file"
+		require.True(t, mgr.reserveBulkDownload(op, "req-race"))
+
+		start := make(chan struct{})
+		var finished atomic.Bool
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			mgr.handleClose()
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			finished.Store(mgr.finishBulkDownload(op, 42))
+		}()
+		close(start)
+		wg.Wait()
+		mgr.releaseBulk(op)
+
+		c, inf := quota.snapshot()
+		require.Equal(t, 0, inf)
+		if finished.Load() {
+			require.Equal(t, 1, c)
+			require.Equal(t, int32(1), mgr.downloads.Load())
+			require.Equal(t, int32(1), completeCalls.Load())
+			require.Equal(t, "sent", endedResult.Load())
+		} else {
+			require.Equal(t, 0, c)
+			require.Equal(t, int32(0), mgr.downloads.Load())
+			require.Equal(t, int32(0), completeCalls.Load())
+			require.Equal(t, "failed", endedResult.Load())
+		}
+	}
+}
+
+func TestDownloadQuota_AlbumDownloadCommitsOnClientAck(t *testing.T) {
+	quota := &testDownloadQuota{maxDownloads: 1}
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	close(release)
+	backend := &mockQuotaAlbumBackend{started: started, release: release}
+
+	cs := newMockChannelSet()
+	mgr := NewGalleryManagerWithQuota(cs, backend, 1, quota)
+	var completeCalls atomic.Int32
+	mgr.OnDownloadComplete = func(int64) { completeCalls.Add(1) }
+
+	req, _ := json.Marshal(map[string]string{
+		"type":       "album_download_request",
+		"request_id": "album-ack-1",
+	})
+	mgr.HandleMessage(req)
+
+	var chunkEndRaw string
+	require.Eventually(t, func() bool {
+		chunkEndRaw = cs.control.getTextByType("chunk_end")
+		return chunkEndRaw != ""
+	}, 2*time.Second, 5*time.Millisecond)
+
+	// Final bytes were sent, but before client ACK the reservation must remain in flight
+	// and must not count as a completed download.
+	c, inf := quota.snapshot()
+	require.Equal(t, 0, c)
+	require.Equal(t, 1, inf)
+	require.Equal(t, int32(0), completeCalls.Load())
+	require.Empty(t, cs.control.getTextByType("album_download_complete"))
+
+	var chunkEnd struct {
+		OperationID string `json:"operation_id"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(chunkEndRaw), &chunkEnd))
+	require.NotEmpty(t, chunkEnd.OperationID)
+
+	ack, _ := json.Marshal(map[string]any{
+		"type":         "album_archive_ack",
+		"batch_id":     "album-ack-1",
+		"part_index":   1,
+		"operation_id": chunkEnd.OperationID,
+		"ok":           true,
+	})
+	mgr.HandleMessage(ack)
+
+	require.Eventually(t, func() bool {
+		c, inf := quota.snapshot()
+		return c == 1 && inf == 0 && completeCalls.Load() == 1 && cs.control.getTextByType("album_download_complete") != ""
+	}, 2*time.Second, 5*time.Millisecond)
+}
+
+func TestDownloadQuota_AlbumDownloadMissingAckReleasesReservation(t *testing.T) {
+	quota := &testDownloadQuota{maxDownloads: 1}
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	close(release)
+	backend := &mockQuotaAlbumBackend{started: started, release: release}
+
+	cs1 := newMockChannelSet()
+	mgr1 := NewGalleryManagerWithQuota(cs1, backend, 1, quota)
+	mgr1.albumAckTimeout = 30 * time.Millisecond
+	var completeCalls atomic.Int32
+	mgr1.OnDownloadComplete = func(int64) { completeCalls.Add(1) }
+
+	req, _ := json.Marshal(map[string]string{
+		"type":       "album_download_request",
+		"request_id": "album-timeout-1",
+	})
+	mgr1.HandleMessage(req)
+
+	require.Eventually(t, func() bool {
+		return cs1.control.getTextByType("chunk_end") != ""
+	}, 2*time.Second, 5*time.Millisecond)
+
+	// Do not send album_archive_ack; timeout must release reservation without counting.
+	require.Eventually(t, func() bool {
+		c, inf := quota.snapshot()
+		return c == 0 && inf == 0 && !mgr1.bulkTransfer.Load()
+	}, 2*time.Second, 5*time.Millisecond)
+
+	require.Equal(t, int32(0), completeCalls.Load())
+	require.Empty(t, cs1.control.getTextByType("album_download_complete"))
+	require.Contains(t, cs1.control.getLastTextMessage(), "acknowledgement timed out")
+
+	// Because the unacknowledged batch released its reservation, another download can proceed.
+	require.True(t, quota.CanDownload())
+}
+
+func TestDownloadQuota_AlbumDownloadNegativeAckReleasesReservation(t *testing.T) {
+	quota := &testDownloadQuota{maxDownloads: 1}
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	close(release)
+	backend := &mockQuotaAlbumBackend{started: started, release: release}
+
+	cs := newMockChannelSet()
+	mgr := NewGalleryManagerWithQuota(cs, backend, 1, quota)
+	var completeCalls atomic.Int32
+	mgr.OnDownloadComplete = func(int64) { completeCalls.Add(1) }
+
+	req, _ := json.Marshal(map[string]string{
+		"type":       "album_download_request",
+		"request_id": "album-nack-1",
+	})
+	mgr.HandleMessage(req)
+
+	var chunkEndRaw string
+	require.Eventually(t, func() bool {
+		chunkEndRaw = cs.control.getTextByType("chunk_end")
+		return chunkEndRaw != ""
+	}, 2*time.Second, 5*time.Millisecond)
+
+	var chunkEnd struct {
+		OperationID string `json:"operation_id"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(chunkEndRaw), &chunkEnd))
+
+	nack, _ := json.Marshal(map[string]any{
+		"type":         "album_archive_ack",
+		"batch_id":     "album-nack-1",
+		"part_index":   1,
+		"operation_id": chunkEnd.OperationID,
+		"ok":           false,
+	})
+	mgr.HandleMessage(nack)
+
+	require.Eventually(t, func() bool {
+		c, inf := quota.snapshot()
+		return c == 0 && inf == 0 && !mgr.bulkTransfer.Load()
+	}, 2*time.Second, 5*time.Millisecond)
+
+	require.Equal(t, int32(0), completeCalls.Load())
+	require.Empty(t, cs.control.getTextByType("album_download_complete"))
+}

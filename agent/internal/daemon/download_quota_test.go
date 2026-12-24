@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"sharebridge/agent/internal/config"
+	"sharebridge/agent/internal/immich"
 	"sharebridge/agent/internal/multilane"
 	"sharebridge/agent/internal/store"
 	"sharebridge/agent/internal/traffic"
@@ -282,4 +283,85 @@ func TestShareWideDownloadQuota_CancelFirstAllowsSecond(t *testing.T) {
 		defer st.mu.Unlock()
 		return session.Snapshot().Downloads == 1 && st.downloads[session.Code] == 1
 	}, 2*time.Second, 5*time.Millisecond)
+}
+
+func TestImmichSessionRestore_PreservesAndEnforcesMaxDownloads(t *testing.T) {
+	const code = "IMMICHQUOTA1"
+	d, sig := newTestDaemon(t)
+	d.config.ImmichURL = "http://immich.lan:2283"
+	d.config.ImmichAllowedHost = "immich.lan:2283"
+	d.config.ImmichAPIKey = "api"
+
+	created := time.Now().Add(-24 * time.Hour).UTC()
+	require.NoError(t, d.store.SaveSession(store.SessionEntry{
+		Code:         code,
+		ShareURL:     "immich://" + code,
+		ShareType:    "immich",
+		MaxDownloads: 2,
+		Downloads:    1,
+		Views:        4,
+		RelayOnly:    true,
+		CreatedAt:    created,
+	}))
+
+	poller := &fakeImmichPoller{
+		shares: []immich.SharedLink{
+			{Key: code, Type: "ALBUM", Album: &immich.Album{Name: "Vacation"}},
+		},
+	}
+	d.newImmichPoller = func() (immichPoller, error) { return poller, nil }
+
+	// Run the real Immich poll/register restore path.
+	require.NoError(t, d.syncImmichShares(t.Context()))
+
+	session := d.GetSession(code)
+	require.NotNil(t, session)
+	snap := session.Snapshot()
+	require.Equal(t, 2, snap.MaxDownloads)
+	require.Equal(t, 1, snap.Downloads)
+	require.Equal(t, 4, snap.Views)
+	require.True(t, snap.RelayOnly)
+
+	stored := d.store.GetSession(code)
+	require.NotNil(t, stored)
+	require.Equal(t, 2, stored.MaxDownloads)
+	require.Equal(t, 1, stored.Downloads)
+
+	// Wire a transfer manager on the restored session and verify the restored
+	// MaxDownloads (2) with 1 prior download allows exactly 1 more download.
+	started := make(chan struct{}, 2)
+	session.immichClient = &mockQuotaGalleryClient{started: started}
+
+	cs := newQuotaTestChannelSet()
+	d.activateTransferSession(session, "peer-1", traffic.Direct, cs)
+
+	req, _ := json.Marshal(map[string]string{
+		"type":       "asset_request",
+		"id":         "asset-1",
+		"quality":    "original",
+		"request_id": "dl-restored-1",
+	})
+
+	cs.control.deliver(req)
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected restored session download to start; messages=%v", cs.control.textMessages)
+	}
+	require.Eventually(t, func() bool {
+		return session.Snapshot().Downloads == 2
+	}, 2*time.Second, 5*time.Millisecond)
+
+	// Next request must be rejected because restored MaxDownloads (2) is now exhausted.
+	cs.control.deliver(req)
+	require.True(t, cs.control.hasText("share has reached its download limit"))
+	sig.mu.Lock()
+	var expired bool
+	for _, msg := range sig.sendMessages {
+		if msg["type"] == "session_expired" && msg["peer_id"] == "peer-1" {
+			expired = true
+		}
+	}
+	sig.mu.Unlock()
+	require.True(t, expired)
 }
