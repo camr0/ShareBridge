@@ -218,19 +218,24 @@
       }
 
       busy = true;
+      if (isSecret) setDisabled(true);
       let failure = '';
-      while (wanted !== saved) {
-        const value = wanted;
-        try {
-          await put(form, { [control.name]: value });
-          saved = value;
-        } catch (error) {
-          if (wanted !== value) continue;
-          wanted = saved;
-          failure = error.message;
+      try {
+        while (wanted !== saved) {
+          const value = wanted;
+          try {
+            await put(form, { [control.name]: value });
+            saved = value;
+          } catch (error) {
+            if (wanted !== value) continue;
+            wanted = saved;
+            failure = error.message;
+          }
         }
+      } finally {
+        if (isSecret) setDisabled(false);
+        busy = false;
       }
-      busy = false;
       if (!failure && isSecret) {
         markSecretSaved();
       }
