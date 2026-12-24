@@ -11,12 +11,6 @@ import (
 
 const testFrameSize = 64 * 1024
 
-type recordedWrite struct {
-	class   TrafficClass
-	kind    Kind
-	payload []byte
-}
-
 func waitFor(t *testing.T, what string, condition func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)

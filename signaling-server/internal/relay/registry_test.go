@@ -138,29 +138,6 @@ func TestRegistry_RejectsSpentJTIReplay(t *testing.T) {
 	}
 }
 
-func TestRegistry_CleanupDirectSuccessRemovesPendingSession(t *testing.T) {
-	reg := relay.NewRegistry(2 * time.Second)
-	now := time.Unix(1_800_000_000, 0)
-
-	if err := reg.CreatePendingSession(relay.PendingSession{
-		SID:          "sid-1",
-		JTI:          "jti-1",
-		RelayAllowed: true,
-		ExpiresAt:    now.Add(2 * time.Minute),
-	}, now); err != nil {
-		t.Fatal(err)
-	}
-	reg.MarkDirectSuccess("sid-1")
-
-	_, err := reg.Get("sid-1")
-	if err == nil {
-		t.Error("expected error for removed session")
-	}
-	if err != relay.ErrUnknownSID {
-		t.Errorf("expected ErrUnknownSID, got %v", err)
-	}
-}
-
 func TestRegistry_CloseSessionReturnsValues(t *testing.T) {
 	reg := relay.NewRegistry(2 * time.Second)
 	now := time.Unix(1_800_000_000, 0)

@@ -32,10 +32,6 @@ type Config struct {
 	SharePassword      string `json:"share_password,omitempty"`
 	RequireAccount     bool   `json:"require_account,omitempty"` // recipients must sign in with a verified account
 	UIPassword         string `json:"ui_password,omitempty"`
-
-	// Legacy fields for backward compatibility
-	SignalingServer string `json:"-"` // Deprecated: use SignalingURL
-	Password        string `json:"-"` // Deprecated: use UIPassword
 }
 
 type Integration struct {
@@ -258,22 +254,6 @@ func (m *Manager) save(cfg Config) error {
 
 	// Atomic rename
 	return os.Rename(tempPath, m.filePath)
-}
-
-// Load loads configuration for backward compatibility.
-// Deprecated: Use NewManager instead.
-func Load() *Config {
-	m, err := NewManager()
-	if err != nil {
-		// Fallback to env-only config on error
-		return &Config{
-			SignalingURL: getEnv("SIGNALING_SERVER", "wss://sharebridge.app"),
-			APIKey:       getEnv("SHAREBRIDGE_API_KEY", ""),
-			UIPort:       getEnvInt("UI_PORT", 7878),
-			UIPassword:   getEnv("UI_PASSWORD", ""),
-		}
-	}
-	return m.Get()
 }
 
 // getEnv retrieves an environment variable or returns the default value.

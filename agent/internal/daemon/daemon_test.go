@@ -190,7 +190,6 @@ type mockSignalingClient struct {
 	apiKey        string
 	agentID       string
 	connected     bool
-	onMessage     func(signaling.Message)
 	iceServers    []webrtc.ICEServer
 	registerShare func(ctx context.Context, shareURL, preferredCode string, relayOnly bool, relayStaticPub string) (string, bool, error)
 	sendMessages  []map[string]any
@@ -280,20 +279,7 @@ func (m *mockSignalingClient) Listen(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (m *mockSignalingClient) SetOnMessage(handler func(signaling.Message)) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.onMessage = handler
-}
-
-func (m *mockSignalingClient) sendMessage(msg signaling.Message) {
-	m.mu.Lock()
-	handler := m.onMessage
-	m.mu.Unlock()
-	if handler != nil {
-		handler(msg)
-	}
-}
+func (m *mockSignalingClient) SetOnMessage(func(signaling.Message)) {}
 
 func (m *mockSignalingClient) sentContains(fragment string) bool {
 	m.mu.Lock()

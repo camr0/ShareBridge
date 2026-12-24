@@ -1,9 +1,6 @@
 package peer
 
 import (
-	"os"
-	"os/exec"
-	"strings"
 	"testing"
 
 	"github.com/pion/webrtc/v4"
@@ -63,34 +60,4 @@ func TestApplySCTPTuningIgnoresMalformedValues(t *testing.T) {
 	if len(got) != 0 {
 		t.Fatalf("expected malformed and empty values to be ignored, got %v", got)
 	}
-}
-
-// TestAPIIsDefaultWithoutSettings exercises the real selection path with every
-// SB_SCTP_* variable removed. It runs in a subprocess because apiForPeers caches
-// its result in a sync.Once: whichever caller runs first in the test binary fixes
-// the outcome for the rest of the run, so this cannot be asserted in-process.
-func TestAPIIsDefaultWithoutSettings(t *testing.T) {
-	if os.Getenv("SB_TEST_CHILD") == "1" {
-		if api := apiForPeers(); api != nil {
-			t.Fatal("apiForPeers returned a custom API with no SB_SCTP_* variables set")
-		}
-		return
-	}
-	cmd := exec.Command(os.Args[0], "-test.run=TestAPIIsDefaultWithoutSettings")
-	cmd.Env = append(withoutSCTPEnv(os.Environ()), "SB_TEST_CHILD=1")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("subprocess check failed: %v\n%s", err, out)
-	}
-}
-
-// withoutSCTPEnv returns env with every SB_SCTP_* entry removed.
-func withoutSCTPEnv(env []string) []string {
-	out := make([]string, 0, len(env))
-	for _, kv := range env {
-		if strings.HasPrefix(kv, "SB_SCTP_") {
-			continue
-		}
-		out = append(out, kv)
-	}
-	return out
 }

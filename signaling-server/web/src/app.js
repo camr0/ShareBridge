@@ -66,7 +66,6 @@ const directAttemptCancels = new WeakMap()
 
 const $ = (id) => document.getElementById(id)
 const isThenable = (v) => Boolean(v && typeof v.then === 'function')
-const toError = (err, fallback) => (err instanceof Error ? err : new Error(err ? String(err) : fallback))
 const nextRequestId = (scope) => `${scope}-${++requestSequence}`
 const controlEndpoint = () => transferChannels?.control ?? null
 

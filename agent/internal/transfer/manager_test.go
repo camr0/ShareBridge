@@ -26,7 +26,6 @@ type mockDC struct {
 	binaryData    [][]byte
 	binaryClasses []multilane.TrafficClass
 	buffered      uint64
-	closed        bool
 	onMessage     func([]byte)
 	textErrorType string
 	binaryError   bool
@@ -68,9 +67,6 @@ func (m *mockDC) BufferedAmount() uint64 {
 }
 
 func (m *mockDC) Close() error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.closed = true
 	return nil
 }
 
@@ -96,21 +92,6 @@ func (m *mockDC) getLastTextMessage() string {
 		return ""
 	}
 	return m.textMessages[len(m.textMessages)-1]
-}
-
-func (m *mockDC) isClosed() bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.closed
-}
-
-func (m *mockDC) reset() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.textMessages = nil
-	m.binaryData = nil
-	m.binaryClasses = nil
-	m.closed = false
 }
 
 type mockChannelSet struct {

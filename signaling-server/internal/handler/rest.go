@@ -84,18 +84,13 @@ func ServeSessionFileNoCache(app core.App, path, routeParam, shareType string) f
 	}
 }
 
-func ServeDir(root string) func(*core.RequestEvent) error        { return serveDir(root, false) }
-func ServeDirNoCache(root string) func(*core.RequestEvent) error { return serveDir(root, true) }
-
-func serveDir(root string, noCache bool) func(*core.RequestEvent) error {
+func ServeDirNoCache(root string) func(*core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
 		relPath := filepath.Clean(e.Request.PathValue("path"))
 		if relPath == "." || relPath == "" || relPath == ".." || strings.HasPrefix(relPath, ".."+string(filepath.Separator)) {
 			return e.NotFoundError("file not found", nil)
 		}
-		if noCache {
-			e.Response.Header().Set("Cache-Control", "no-store")
-		}
+		e.Response.Header().Set("Cache-Control", "no-store")
 		http.ServeFile(e.Response, e.Request, filepath.Join(root, relPath))
 		return nil
 	}
