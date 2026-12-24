@@ -4,9 +4,14 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strconv"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 	"sharebridge/agent/internal/config"
@@ -38,12 +43,62 @@ var (
 		Short: "Start the persistent daemon with web UI",
 		RunE:  runDaemon,
 	}
+	healthcheckCmd = &cobra.Command{
+		Use:   "healthcheck",
+		Short: "Check whether the local agent HTTP health endpoint responds 200 OK",
+		RunE:  runHealthcheck,
+	}
 )
 
 func init() {
-	rootCmd.AddCommand(shareCmd, daemonCmd)
+	rootCmd.AddCommand(shareCmd, daemonCmd, healthcheckCmd)
 
 	daemonCmd.Flags().StringVarP(&password, "password", "p", "", "Password for web UI (optional)")
+}
+
+func healthProbeURL(addr string, port int) string {
+	host := addr
+	switch host {
+	case "", "0.0.0.0":
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
+	}
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(port)) + "/health"
+}
+
+func runHealthcheck(cmd *cobra.Command, args []string) error {
+	// Match docker-entrypoint.sh's legacy /root/.sharebridge mount behavior
+	// when Docker executes HEALTHCHECK with the image's default HOME.
+	if home := os.Getenv("HOME"); home != "/root" {
+		legacyCfg := "/root/.sharebridge/config.json"
+		currentCfg := filepath.Join(home, ".sharebridge", "config.json")
+		if _, err := os.Stat(legacyCfg); err == nil {
+			if _, err := os.Stat(currentCfg); os.IsNotExist(err) {
+				if err := os.Setenv("HOME", "/root"); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	cfgMgr, err := config.NewManager()
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+	cfg := cfgMgr.Get()
+	probeURL := healthProbeURL(cfg.UIAddr, cfg.UIPort)
+
+	client := &http.Client{Timeout: 4 * time.Second}
+	resp, err := client.Get(probeURL)
+	if err != nil {
+		return fmt.Errorf("healthcheck %s: %w", probeURL, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("healthcheck %s: unexpected status %s", probeURL, resp.Status)
+	}
+	return nil
 }
 
 func main() {
