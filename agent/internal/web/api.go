@@ -125,10 +125,6 @@ func (ws *WebServer) statusHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (ws *WebServer) turnStatusHandler(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]bool{"available": ws.daemon != nil && ws.daemon.HasTURN()})
-}
-
 // settingEnvVars names the environment variable that can lock each setting.
 var settingEnvVars = map[string]string{
 	"immich_url":     "IMMICH_URL",
@@ -382,24 +378,6 @@ func (ws *WebServer) quotaInlineHandler(w http.ResponseWriter, r *http.Request) 
     <div class="quota-period">Resets %s</div>
 </div>`,
 		barClass, remainingPct, quota.RemainingGB, quota.LimitGB, remainingPct, periodEnd))
-}
-
-func (ws *WebServer) relayQuotaHandler(w http.ResponseWriter, r *http.Request) {
-	if ws.daemon == nil {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	cfg := ws.daemon.GetConfig()
-	if cfg.SignalingURL == "" || cfg.APIKey == "" {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	quota, err := ws.fetchQuotaFromSignalingServer(r.Context(), cfg)
-	if err != nil {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	writeJSON(w, http.StatusOK, quota)
 }
 
 func (ws *WebServer) testImmichHandler(w http.ResponseWriter, r *http.Request) {

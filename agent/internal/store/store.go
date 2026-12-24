@@ -135,20 +135,6 @@ func (s *Store) GetSession(code string) *SessionEntry {
 	return nil
 }
 
-// GetByShareURL returns the session for a given shareURL, or nil if not found.
-// Used for single-session mode persistence.
-func (s *Store) GetByShareURL(shareURL string) *SessionEntry {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	for i := range s.data.Sessions {
-		if s.data.Sessions[i].ShareURL == shareURL {
-			return &s.data.Sessions[i]
-		}
-	}
-	return nil
-}
-
 // ListSessions returns all sessions, optionally filtering out expired ones.
 func (s *Store) ListSessions(filterExpired bool) []SessionEntry {
 	s.mu.Lock()

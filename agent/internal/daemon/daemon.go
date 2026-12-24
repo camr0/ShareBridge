@@ -160,11 +160,6 @@ type shareUnregistrar interface {
 	UnregisterShare(ctx context.Context, code string) error
 }
 
-type validationError struct{ message string }
-
-func (e validationError) Error() string           { return e.message }
-func (e validationError) IsValidationError() bool { return true }
-
 // WebServer is the interface for the admin UI web server.
 // This interface avoids a circular import between daemon and web packages.
 type WebServer interface {
@@ -183,7 +178,6 @@ type StoreInterface interface {
 	GetAgentID() string
 	GetRelayStaticPrivateKey() ([]byte, error)
 	GetSession(code string) *store.SessionEntry
-	GetByShareURL(shareURL string) *store.SessionEntry
 	ListSessions(filterExpired bool) []store.SessionEntry
 	SaveSession(session store.SessionEntry) error
 	UpdateSession(code string, change func(*store.SessionEntry)) error
@@ -319,7 +313,6 @@ type Daemon struct {
 	startTime          time.Time
 	signalingConnected bool
 	authenticatedAt    time.Time
-	hasTURN            bool
 
 	nonces   map[string]nonceEntry // connID -> nonce
 	noncesMu sync.Mutex
@@ -427,93 +420,6 @@ func (d *Daemon) Stop() error {
 			log.Printf("stop web server: %v", err)
 		}
 	}
-	return nil
-}
-
-// CreateSession creates a new share session and registers it with the
-// signaling server. Only manual "immich" shares are supported.
-func (d *Daemon) CreateSession(ctx context.Context, shareURL, shareType, password string, expiryDuration time.Duration, maxDownloads int, relayOnly bool) (string, error) {
-	if shareType == "immich" {
-		return d.createManualImmichSession(ctx, shareURL)
-	}
-	return "", validationError{message: "Integration is off or not configured."}
-}
-
-func (d *Daemon) createManualImmichSession(ctx context.Context, shareURL string) (string, error) {
-	const prefix = "immich://"
-	key := strings.TrimPrefix(shareURL, prefix)
-	if !strings.HasPrefix(shareURL, prefix) || key == "" {
-		return "", validationError{message: "share_url must be immich://KEY for manual Immich shares"}
-	}
-
-	if existing := d.GetSession(key); existing != nil && existing.ShareType == "immich" {
-		if !existing.ExpiresAt.IsZero() && !existing.ExpiresAt.After(time.Now()) {
-			return "", validationError{message: "This Immich link has expired."}
-		}
-		return existing.Code, nil
-	}
-
-	cfg, changed := d.immichSettings()
-	if !cfg.Integration("immich").Enabled {
-		return "", validationError{message: "Immich is off or not configured."}
-	}
-	links, err := d.pollImmichShares(ctx, cfg)
-	if err != nil {
-		return "", err
-	}
-
-	var link immich.SharedLink
-	found := false
-	for _, candidate := range links {
-		if candidate.Key == key {
-			link, found = candidate, true
-			break
-		}
-	}
-	if !found {
-		return "", fmt.Errorf("immich share %q not found", key)
-	}
-
-	relayStaticPub, err := d.relayStaticPubHex()
-	if err != nil {
-		return "", err
-	}
-	if err := d.lockShares(ctx); err != nil {
-		return "", err
-	}
-	defer d.unlockShares()
-	if _, current := d.immichSettings(); current != changed {
-		return "", validationError{message: "Settings changed. Try again."}
-	}
-	// The poller may have registered it while we waited.
-	if existing := d.GetSession(key); existing != nil {
-		return existing.Code, nil
-	}
-	session, err := d.registerImmichShare(ctx, link, relayStaticPub)
-	if err != nil {
-		return "", err
-	}
-	return session.Code, nil
-}
-
-// RevokeSession removes a session by code, deregistering it from the
-// signaling server and closing all peer connections.
-func (d *Daemon) RevokeSession(code string) error {
-	_ = d.lockShares(context.Background())
-	defer d.unlockShares()
-
-	d.mu.Lock()
-	session, ok := d.sessions[code]
-	if ok {
-		delete(d.sessions, code)
-	}
-	d.mu.Unlock()
-	if !ok {
-		return fmt.Errorf("session %s not found", code)
-	}
-
-	d.finalizeRemovedSession(session)
-	log.Printf("session revoked: %s", code)
 	return nil
 }
 
@@ -662,7 +568,6 @@ func (d *Daemon) handleSignalingMessage(msg signaling.Message) {
 		d.mu.Lock()
 		d.signalingConnected = true
 		d.authenticatedAt = time.Now()
-		d.hasTURN = hasTURNServer(d.signaling.GetICEServers())
 		d.mu.Unlock()
 	case "knock":
 		go d.handleKnock(msg.ConnID, msg.Code)
@@ -1406,7 +1311,7 @@ func (d *Daemon) register(ctx context.Context, entry store.SessionEntry, relaySt
 
 func (d *Daemon) registerImmichShare(ctx context.Context, link immich.SharedLink, relayStaticPub string) (*Session, error) {
 	if !link.ExpiresAt.IsZero() && !link.ExpiresAt.After(time.Now()) {
-		return nil, validationError{message: "This Immich link has expired."}
+		return nil, errors.New("This Immich link has expired.")
 	}
 	session := &Session{
 		Code:                link.Key,
@@ -1585,13 +1490,6 @@ func (d *Daemon) IsConnected() bool {
 	return d.signalingConnected
 }
 
-// HasTURN returns whether TURN servers are available.
-func (d *Daemon) HasTURN() bool {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	return d.hasTURN
-}
-
 // GetConfig returns the current configuration.
 func (d *Daemon) GetConfig() *config.Config {
 	d.mu.RLock()
@@ -1611,17 +1509,6 @@ func (d *Daemon) GetConfigPath() string {
 		return mgr.FilePath()
 	}
 	return ""
-}
-
-func hasTURNServer(servers []webrtc.ICEServer) bool {
-	for _, server := range servers {
-		for _, url := range server.URLs {
-			if strings.HasPrefix(url, "turn:") || strings.HasPrefix(url, "turns:") {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // RelayStaticPubHex derives the hex-encoded X25519 public key from the raw private key bytes.

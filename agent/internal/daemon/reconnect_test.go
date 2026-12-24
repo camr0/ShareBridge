@@ -407,7 +407,10 @@ func TestRunSignalingLoop_DisconnectDuringReregisterAndPendingRemoval(t *testing
 		relayChannels: make(map[string]relayTransferChannel),
 	}
 	d.addSession(revoked, false)
-	require.NoError(t, d.RevokeSession("REVOKED1"))
+	d.mu.Lock()
+	delete(d.sessions, "REVOKED1")
+	d.mu.Unlock()
+	d.finalizeRemovedSession(revoked)
 	require.True(t, d.pendingRemoval["REVOKED1"])
 
 	active := &Session{

@@ -224,42 +224,6 @@ func TestSaveSession_MultipleSessions(t *testing.T) {
 	}
 }
 
-// TestGetByShareURL verifies that GetByShareURL correctly retrieves sessions by URL.
-func TestGetByShareURL(t *testing.T) {
-	tmpDir := t.TempDir()
-	t.Setenv("SHAREBRIDGE_DATA_DIR", tmpDir)
-
-	store, err := New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
-
-	session := SessionEntry{
-		Code:      "testcode",
-		ShareURL:  "https://example.com/share/abc",
-		CreatedAt: time.Now(),
-	}
-
-	if err := store.SaveSession(session); err != nil {
-		t.Fatalf("SaveSession failed: %v", err)
-	}
-
-	gotSession := store.GetByShareURL("https://example.com/share/abc")
-	if gotSession == nil {
-		t.Fatalf("GetByShareURL returned nil")
-	}
-
-	if gotSession.Code != "testcode" {
-		t.Errorf("GetByShareURL returned wrong code: got %q, expected %q", gotSession.Code, "testcode")
-	}
-
-	// Test non-existent URL
-	notFound := store.GetByShareURL("https://example.com/share/nonexistent")
-	if notFound != nil {
-		t.Errorf("Expected nil for non-existent URL, got %+v", notFound)
-	}
-}
-
 // TestIncrementDownloads verifies that IncrementDownloads correctly
 // increments and returns the count.
 func TestIncrementDownloads(t *testing.T) {
