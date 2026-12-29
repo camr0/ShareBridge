@@ -56,6 +56,18 @@ func GuardOAuth2Linking(e *core.RecordAuthWithOAuth2RequestEvent) error {
 	if e.RequestEvent == nil || e.App == nil {
 		return apis.NewApiError(http.StatusInternalServerError, "Unable to verify your account. Please try again.", errors.New("missing app in oauth2 request event"))
 	}
+	expectedLinkUser := ""
+	hasAuthHeader := false
+	if e.Request != nil {
+		expectedLinkUser = strings.TrimSpace(e.Request.Header.Get("X-ShareBridge-Link-User"))
+		hasAuthHeader = len(e.Request.Header.Values("Authorization")) > 0
+	}
+	if (hasAuthHeader || expectedLinkUser != "") && e.Auth == nil {
+		return apis.NewApiError(http.StatusUnauthorized, "Your session expired. Sign in again to link this provider.", nil)
+	}
+	if expectedLinkUser != "" && e.Auth.Id != expectedLinkUser {
+		return apis.NewApiError(http.StatusConflict, "Your active ShareBridge account changed during sign-in. Return to Account and try again.", nil)
+	}
 
 	app := e.App
 	err := app.RunInTransaction(func(txApp core.App) error {

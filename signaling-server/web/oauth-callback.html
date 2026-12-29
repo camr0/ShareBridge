@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
+  <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Sign-in callback - ShareBridge</title>
   <meta name="theme-color" content="#f6f7fb">
@@ -27,16 +28,42 @@
     }
     h1 { margin: 0 0 8px; font-size: 18px; font-weight: 650; letter-spacing: -.3px; }
     p { margin: 0; color: var(--muted); }
+    p.error { color: var(--err); }
+    .fallback-btn {
+      display: inline-flex; align-items: center; justify-content: center;
+      margin-top: 18px; padding: 10px 18px;
+      border-radius: 11px;
+      background: var(--accent); color: var(--on-accent);
+      font-weight: 600; text-decoration: none;
+      transition: background-color .15s ease;
+    }
+    .fallback-btn:hover { background: var(--accent-hover); }
   </style>
 </head>
 <body>
   <main class="callback-card">
-    <h1>Completing sign-in</h1>
+    <h1 id="heading">Completing sign-in</h1>
     <p id="status" role="status">Finishing sign-in with your provider...</p>
+    <a id="fallback-link" class="fallback-btn" href="/login" hidden>Back to sign in</a>
   </main>
   <script type="module">
-    import { relayOAuthCallback } from '/src/oauth.js'
-    document.getElementById('status').textContent = relayOAuthCallback(window)
+    import { completeOAuthCallback } from '/src/oauth.js'
+
+    const heading = document.getElementById('heading')
+    const status = document.getElementById('status')
+    const fallbackLink = document.getElementById('fallback-link')
+
+    const result = await completeOAuthCallback()
+    if (result.ok) {
+      window.location.replace(result.returnTo)
+    } else {
+      heading.textContent = 'Sign-in failed'
+      status.textContent = result.message
+      status.classList.add('error')
+      fallbackLink.href = result.fallbackPath
+      fallbackLink.textContent = result.fallbackPath === '/account' ? 'Return to account' : 'Back to sign in'
+      fallbackLink.hidden = false
+    }
   </script>
 </body>
 </html>

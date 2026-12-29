@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { pendingShare, rememberShare, takeSignInDestination } from './shareReturn.js'
+import { clearPendingShare, isSharePath, pendingShare, rememberShare, takeSignInDestination } from './shareReturn.js'
 
 const saved = new Map()
 globalThis.sessionStorage = {
@@ -30,3 +30,15 @@ for (const path of ['//evil.example', 'javascript:alert(1)', '/s//evil.example']
     assert.equal(takeSignInDestination(), '/account')
   })
 }
+
+test('isSharePath and clearPendingShare validate and clear stored share paths', () => {
+  assert.equal(isSharePath('/i/album#pw'), true)
+  assert.equal(isSharePath('/s/code'), true)
+  assert.equal(isSharePath('/share/code'), true)
+  assert.equal(isSharePath('/account'), false)
+  assert.equal(isSharePath('//evil.example'), false)
+
+  saved.set('sharebridge.returnTo', '/i/album')
+  clearPendingShare()
+  assert.equal(saved.has('sharebridge.returnTo'), false)
+})

@@ -1,5 +1,5 @@
 import { describeSignInMethods, REMOVE_BLOCKED_HINT } from './signInMethods.js'
-import { signInWithOAuth } from './oauth.js'
+import { startOAuthRedirect } from './oauth.js'
 import { providerIcons } from './providerIcons.js'
 
 export function initAccountMethods({ apiRequest, getJWT, getUserId, escapeHtml, closeModalById }) {
@@ -25,24 +25,36 @@ export function initAccountMethods({ apiRequest, getJWT, getUserId, escapeHtml, 
     renderSignInMethods(data.methods)
   }
 
+  function setMethodButtonsDisabled(disabled) {
+    for (const button of container.querySelectorAll('button')) {
+      if (!button.dataset.blocked) button.disabled = disabled
+    }
+  }
+
   async function toggleProvider(row, button) {
     showError(sectionError)
-    button.disabled = true
+    setMethodButtonsDisabled(true)
+    let navigating = false
     try {
       if (row.linked) {
         await request('/' + row.provider, { method: 'DELETE' })
       } else {
         const id = getUserId()
         if (!id) throw new Error('Account unavailable. Reload the page and try again.')
-        const result = await signInWithOAuth({ provider: row.provider, token: getJWT() })
-        if (result.record.id !== id) throw new Error('This sign-in account is already linked to another ShareBridge account.')
-        localStorage.setItem('pb_token', result.token)
-        await request()
+        if (!getJWT()) throw new Error('Your session expired. Sign in again to link this provider.')
+        await startOAuthRedirect({
+          provider: row.provider,
+          purpose: 'link',
+          userId: id,
+          returnTo: '/account',
+          fallbackPath: '/account',
+        })
+        navigating = true
       }
     } catch (error) {
       showError(sectionError, error.message)
     } finally {
-      button.disabled = false
+      if (!navigating) setMethodButtonsDisabled(false)
     }
   }
 
@@ -53,6 +65,7 @@ export function initAccountMethods({ apiRequest, getJWT, getUserId, escapeHtml, 
     button.textContent = label
     button.disabled = blocked
     if (blocked) {
+      button.dataset.blocked = '1'
       button.title = REMOVE_BLOCKED_HINT
       button.setAttribute('aria-describedby', 'sign-in-methods-guard-hint')
     }
@@ -151,6 +164,8 @@ export function initAccountMethods({ apiRequest, getJWT, getUserId, escapeHtml, 
       submit.disabled = false
     }
   })
+
+  window.addEventListener('pageshow', () => setMethodButtonsDisabled(false))
 
   if (!getJWT()) return window.location.assign('/login')
   return request().catch(error => {

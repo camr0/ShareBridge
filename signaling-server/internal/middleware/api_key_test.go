@@ -353,6 +353,35 @@ func TestRedactAPIKeyInRequest_FailsClosedOnMalformedQuery(t *testing.T) {
 	assert.NotContains(t, req.RequestURI, "secret_value")
 }
 
+func TestRedactOAuthCallbackQuery(t *testing.T) {
+	t.Run("redacts code and state on /oauth2/callback", func(t *testing.T) {
+		req := httptest.NewRequest("GET", "/oauth2/callback?code=secret-code&state=secret-state&error=access_denied", nil)
+		redactAPIKeyInRequest(req)
+		assert.NotContains(t, req.URL.RequestURI(), "secret-code")
+		assert.NotContains(t, req.URL.RequestURI(), "secret-state")
+		assert.NotContains(t, req.RequestURI, "secret-code")
+		assert.NotContains(t, req.RequestURI, "secret-state")
+		assert.Equal(t, "REDACTED", req.URL.Query().Get("code"))
+		assert.Equal(t, "REDACTED", req.URL.Query().Get("state"))
+		assert.Equal(t, "access_denied", req.URL.Query().Get("error"))
+	})
+
+	t.Run("does not redact code and state on other paths", func(t *testing.T) {
+		req := httptest.NewRequest("GET", "/join?code=abc&state=xyz", nil)
+		redactAPIKeyInRequest(req)
+		assert.Equal(t, "abc", req.URL.Query().Get("code"))
+		assert.Equal(t, "xyz", req.URL.Query().Get("state"))
+	})
+
+	t.Run("fails closed on malformed query on /oauth2/callback", func(t *testing.T) {
+		req := httptest.NewRequest("GET", "/oauth2/callback?code=%ZZsecret-code&state=secret-state", nil)
+		redactAPIKeyInRequest(req)
+		assert.Empty(t, req.URL.RawQuery)
+		assert.NotContains(t, req.URL.RequestURI(), "secret-code")
+		assert.NotContains(t, req.RequestURI, "secret-state")
+	})
+}
+
 func TestAPIKeyAuth_EmptyOrDuplicateAuthHeadersDoNotFallback(t *testing.T) {
 	app, cleanup := setupTestApp(t)
 	defer cleanup()

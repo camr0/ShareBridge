@@ -11,8 +11,9 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// RedactAPIKeyQuery redacts any legacy api_key query parameter after request
-// handling completes so PocketBase's activity logger never records raw keys.
+// RedactAPIKeyQuery redacts sensitive query parameters (legacy api_key
+// everywhere, and OAuth code/state on /oauth2/callback) after request handling
+// completes so PocketBase's activity logger never records raw secrets.
 func RedactAPIKeyQuery(e *core.RequestEvent) error {
 	defer redactAPIKeyInRequest(e.Request)
 	return e.Next()
@@ -24,15 +25,27 @@ func redactAPIKeyInRequest(r *http.Request) {
 	}
 	q, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
-		// Fail closed: malformed queries can hide an api_key parameter.
+		// Fail closed: malformed queries can hide sensitive parameters.
 		r.URL.RawQuery = ""
 		r.RequestURI = r.URL.RequestURI()
 		return
 	}
-	if !q.Has("api_key") {
+	changed := false
+	if q.Has("api_key") {
+		q.Set("api_key", "REDACTED")
+		changed = true
+	}
+	if r.URL.Path == "/oauth2/callback" {
+		for _, param := range []string{"code", "state"} {
+			if q.Has(param) {
+				q.Set(param, "REDACTED")
+				changed = true
+			}
+		}
+	}
+	if !changed {
 		return
 	}
-	q.Set("api_key", "REDACTED")
 	r.URL.RawQuery = q.Encode()
 	r.RequestURI = r.URL.RequestURI()
 }
