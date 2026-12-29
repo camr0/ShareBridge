@@ -12,7 +12,7 @@ services:
       - IMMICH_URL=${IMMICH_URL:-}
       - IMMICH_ALLOWED_HOST=${IMMICH_ALLOWED_HOST:-}
       - IMMICH_API_KEY=${IMMICH_API_KEY:-}
-      - IMMICH_POLL_INTERVAL=${IMMICH_POLL_INTERVAL:-30}
+      - IMMICH_POLL_INTERVAL=${IMMICH_POLL_INTERVAL:-5}
     volumes:
       - sharebridge-agent-data:/root/.sharebridge
 

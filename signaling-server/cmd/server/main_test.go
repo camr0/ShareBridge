@@ -421,13 +421,27 @@ func TestExpiredGalleryDoesNotPromptForPassword(t *testing.T) {
 	session := createServerTestSession(t, app, apiKey.Id, "EXPIREDALBUM", &past)
 	session.Set("share_type", "immich")
 	require.NoError(t, app.Save(session))
-	for _, path := range []string{"/i/EXPIREDALBUM", "/i/REMOVEDALBUM"} {
-		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-		require.Equal(t, http.StatusNotFound, rec.Code)
-		require.Contains(t, rec.Body.String(), "Ask the sender for a new link")
-		require.NotContains(t, rec.Body.String(), "password-section")
-		require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
-		require.Equal(t, "noindex", rec.Header().Get("X-Robots-Tag"))
+	for _, tc := range []struct {
+		name     string
+		path     string
+		wantWait bool
+	}{
+		{name: "expired", path: "/i/EXPIREDALBUM", wantWait: false},
+		{name: "unknown", path: "/i/REMOVEDALBUM", wantWait: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+			require.Equal(t, http.StatusNotFound, rec.Code)
+			require.Contains(t, rec.Body.String(), "Ask the sender for a new link")
+			if tc.wantWait {
+				require.Contains(t, rec.Body.String(), "wait 5 seconds and try again")
+			} else {
+				require.NotContains(t, rec.Body.String(), "wait 5 seconds")
+			}
+			require.NotContains(t, rec.Body.String(), "password-section")
+			require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+			require.Equal(t, "noindex", rec.Header().Get("X-Robots-Tag"))
+		})
 	}
 }

@@ -11,7 +11,10 @@ import (
 	"sharebridge/agent/internal/history"
 )
 
-const currentConfigVersion = 1
+const (
+	currentConfigVersion      = 1
+	DefaultImmichPollInterval = 5
+)
 
 // Config holds all agent configuration settings.
 // JSON tags use snake_case for file persistence.
@@ -207,7 +210,7 @@ func (m *Manager) load() (*Config, error) {
 		cfg.UIPort = 7878
 	}
 	if cfg.ImmichPollInterval == 0 {
-		cfg.ImmichPollInterval = 30
+		cfg.ImmichPollInterval = DefaultImmichPollInterval
 	}
 	// Zero would delete all history, so treat it as unset.
 	if cfg.HistoryEntries <= 0 {

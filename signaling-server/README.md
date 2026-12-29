@@ -65,7 +65,7 @@ before editing the URL in Settings.
 IMMICH_URL=http://immich.lan:2283
 IMMICH_ALLOWED_HOST=immich.lan:2283
 IMMICH_API_KEY=sb_immich_read_key_example
-IMMICH_POLL_INTERVAL=30
+IMMICH_POLL_INTERVAL=5
 ```
 
 Immich shares use the agent’s default connection mode when first discovered.
