@@ -14,6 +14,10 @@ import (
 	"sharebridge/server/internal/hub"
 )
 
+const maxActiveAPIKeys = 5
+
+var errMaxActiveAPIKeys = errors.New("maximum of 5 active API keys reached; revoke an existing key first")
+
 type CreateAPIKeyResponse struct {
 	ID        string    `json:"id"`
 	Key       string    `json:"key"`
@@ -40,8 +44,29 @@ func CreateAPIKey(app core.App) func(*core.RequestEvent) error {
 		}
 		_ = json.NewDecoder(e.Request.Body).Decode(&req)
 
-		record, fullKey, createdAt, err := createAPIKeyRecord(app, e.Auth.Id, req.Label)
+		var (
+			record    *core.Record
+			fullKey   string
+			createdAt time.Time
+		)
+		err := app.RunInTransaction(func(txApp core.App) error {
+			activeCount, err := txApp.CountRecords("api_keys", dbx.HashExp{
+				"account_id": e.Auth.Id,
+				"is_active":  true,
+			})
+			if err != nil {
+				return errors.New("failed to count active keys")
+			}
+			if activeCount >= maxActiveAPIKeys {
+				return errMaxActiveAPIKeys
+			}
+			record, fullKey, createdAt, err = createAPIKeyRecord(txApp, e.Auth.Id, req.Label)
+			return err
+		})
 		if err != nil {
+			if errors.Is(err, errMaxActiveAPIKeys) {
+				return jsonErr(e, http.StatusConflict, err.Error())
+			}
 			return jsonErr(e, http.StatusInternalServerError, err.Error())
 		}
 		return e.JSON(http.StatusCreated, CreateAPIKeyResponse{
