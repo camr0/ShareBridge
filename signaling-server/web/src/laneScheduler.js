@@ -150,10 +150,7 @@ export class LaneScheduler {
     if (request.state === 'queued') {
       const queue = this.queues.get(request.className);
       const index = queue.indexOf(request);
-      if (index >= 0) {
-        queue.splice(index, 1);
-        this.waitingBytes.set(request.className, this.waitingBytes.get(request.className) - request.payload.length);
-      }
+      if (index >= 0) queue.splice(index, 1);
       this.bytes.set(request.className, this.bytes.get(request.className) - request.payload.length);
       request.state = 'done';
       request.completion.reject(error);

@@ -292,3 +292,41 @@ test('scheduler enforces waiting byte cap before waiting count cap', async () =>
   assert.equal(scheduler.waitingBytes.get(TRAFFIC_CLASS_BULK), 0);
   await scheduler.close();
 });
+
+test('cancelling a queued request does not decrement waitingBytes or bypass maxWaitingBytes', async () => {
+  const gate = deferred();
+  let writes = 0;
+  const scheduler = new LaneScheduler({
+    write: async () => { writes++; if (writes === 1) await gate.promise; },
+    maxWaitingRequests: 10,
+    maxWaitingBytes: 96 * 1024,
+  });
+
+  const controller = new AbortController();
+  const active = scheduler.send({ className: TRAFFIC_CLASS_BULK, kind: FRAME_BINARY, payload: payload(1, Q) });
+  const cancellable = scheduler.send({ className: TRAFFIC_CLASS_BULK, kind: FRAME_BINARY, payload: payload(2, Q), signal: controller.signal });
+  const queued = Array.from({ length: 2 }, (_, i) => scheduler.send({ className: TRAFFIC_CLASS_BULK, kind: FRAME_BINARY, payload: payload(i + 3, Q) }));
+  await tick();
+
+  assert.equal(scheduler.waitingBytes.get(TRAFFIC_CLASS_BULK), 0);
+  controller.abort();
+  await assert.rejects(cancellable, /abort/i);
+  assert.equal(scheduler.waitingBytes.get(TRAFFIC_CLASS_BULK), 0);
+
+  const refill = scheduler.send({ className: TRAFFIC_CLASS_BULK, kind: FRAME_BINARY, payload: payload(5, Q) });
+  const wait1 = scheduler.send({ className: TRAFFIC_CLASS_BULK, kind: FRAME_BINARY, payload: payload(6, Q) });
+  await tick();
+  assert.equal(scheduler.waitingBytes.get(TRAFFIC_CLASS_BULK), Q);
+
+  await assert.rejects(
+    scheduler.send({ className: TRAFFIC_CLASS_BULK, kind: FRAME_BINARY, payload: payload(7, Q) }),
+    /waiting queue full/i,
+  );
+  assert.equal(scheduler.waiting.get(TRAFFIC_CLASS_BULK).length, 1);
+  assert.equal(scheduler.waitingBytes.get(TRAFFIC_CLASS_BULK), Q);
+
+  gate.resolve();
+  await Promise.all([active, ...queued, refill, wait1]);
+  assert.equal(scheduler.waitingBytes.get(TRAFFIC_CLASS_BULK), 0);
+  await scheduler.close();
+});
