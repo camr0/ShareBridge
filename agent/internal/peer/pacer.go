@@ -304,6 +304,9 @@ func (n *pacedNet) ListenUDP(network string, locAddr *net.UDPAddr) (transport.UD
 	if err != nil {
 		return nil, err
 	}
+	if locAddr != nil && locAddr.IP.IsMulticast() {
+		return c, nil
+	}
 	return &pacedUDPConn{UDPConn: c, pacer: n.pacer}, nil
 }
 
