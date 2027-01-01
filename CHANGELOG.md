@@ -7,6 +7,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.13.1] - 2027-01-01
+
+### Fixed
+
+- Baked `chmod 0711 /root` into `agent/Dockerfile` at image build time so containers running with `read_only: true` do not fail trying to `chmod /root` on startup.
+- Gated runtime ownership migration and `su-exec` privilege dropping in `agent/docker-entrypoint.sh` and `HEALTHCHECK` on `CAP_SETUID`/`CAP_SETGID` availability so containers using `cap_drop: ALL` without `user: "10001:10001"` start cleanly with a warning instead of crash-looping.
+
 ## [0.13.0] - 2026-12-31
 
 ### Upgrade notes
@@ -222,7 +229,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Relay payloads are end-to-end encrypted between the browser and agent; the signaling server does not receive plaintext file or media contents.
 - Protected Immich passwords are validated by the agent and are not persisted by ShareBridge.
 
-[Unreleased]: https://github.com/camr0/ShareBridge/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/camr0/ShareBridge/compare/v0.13.1...HEAD
+[0.13.1]: https://github.com/camr0/ShareBridge/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/camr0/ShareBridge/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/camr0/ShareBridge/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/camr0/ShareBridge/compare/v0.10.0...v0.11.0
