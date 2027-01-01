@@ -98,6 +98,122 @@
       display: flex; justify-content: center;
       padding: clamp(44px, 11vh, 96px) 0 40px;
     }
+    #join-section:not([data-view="manual"]) { display: none; }
+    #link-progress, #retry-link,
+    #join-section:not(.hidden)[data-view="link-loading"] ~ #status { display: none; }
+    body:has(#join-section[data-view^="link-"]:not(.hidden)) {
+      --blue: #235cdc; --dim: #51617b; --rail: #d7dfef; --mint: #008e85;
+      --deck: #b1bed6; --miss: #db771c; --warn: #9b5117;
+      background: linear-gradient(#edf4ff, #d9e8ff 34%, #f7faff 65%);
+    }
+    [data-theme="dark"] body:has(#join-section[data-view^="link-"]:not(.hidden)) {
+      --blue: #9ec4ff; --dim: #a1acc6; --rail: #303950; --mint: #77e1cd;
+      --deck: #475472; --miss: #ffb267; --warn: #ffb267;
+      background: radial-gradient(ellipse 70% 44% at 50% 25%, #273e70, #131e38 55%, #0d1323 100%);
+    }
+    #join-section[data-view^="link-"]:not(.hidden) ~ #link-progress {
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      min-height: 490px; padding: 29px 0 20px; font-family: var(--font-sans, system-ui);
+    }
+    #link-progress svg { width: 100%; max-width: 480px; height: auto; color: var(--blue); }
+    :root:not([data-theme="dark"]) .stars { opacity: .15; }
+    :root:not([data-theme="dark"]) .ridge { opacity: .24; }
+    @property --fallback {
+      syntax: "<number>";
+      inherits: true;
+      initial-value: 0;
+    }
+    #link-progress svg { --fallback: 0; }
+    #link-progress svg:has(#deck-3:not([data-phase="hidden"])),
+    #join-section:is([data-view="link-expired"], [data-view="link-lost"]) ~ #link-progress svg { --fallback: 1; }
+    #deck-0 { --start: 50px; --length: calc(113.33px - 28.33px * var(--fallback)); }
+    #deck-1 { --start: calc(173.33px - 28.33px * var(--fallback)); }
+    #deck-2 { --start: calc(296.67px - 61.67px * var(--fallback)); }
+    #deck-1, #deck-2 { --length: calc(113.33px - 33.33px * var(--fallback)); }
+    #deck-3 {
+      --length: calc(85px * var(--fallback));
+      --start: calc(410px - var(--length));
+      opacity: min(1, calc(4 * var(--fallback)));
+    }
+    #deck-3 .runner circle { opacity: clamp(0, (85 * var(--fallback) - 8) / 12, 1); }
+    #link-progress svg > [data-phase] { transform: translate(var(--start), 117px); }
+    #link-progress rect { width: var(--length); fill: var(--deck); }
+    #link-progress [data-phase="done"] rect { fill: var(--mint); }
+    #link-progress [data-phase="miss"] rect { fill: var(--miss); }
+    #link-progress [data-phase="active"] rect { fill: var(--blue); filter: drop-shadow(0 0 5px #6aaeffaa); }
+    #link-progress :not([data-phase="active"]) > .runner { display: none; }
+    #link-title { margin-bottom: 14px; font-size: 23px; letter-spacing: -.6px; line-height: 1.25; color: #14233c; }
+    [data-theme="dark"] #link-title { color: #f0f4ff; }
+    #link-progress ol { width: min(100%, 275px); height: 160px; }
+    #link-progress li {
+      position: relative; display: flex; align-items: center; gap: 14px;
+      padding-left: 17px; height: 40px; color: var(--dim);
+    }
+    #link-progress li:not(:last-child)::before {
+      content: ""; position: absolute; left: 27px; top: 31px; height: 18px; width: 1px; background: var(--rail);
+    }
+    #link-progress li[data-phase="hidden"] { display: none; }
+    #link-progress #step-2:has(+ [data-phase="hidden"])::before { display: none; }
+    #link-progress b {
+      display: grid; place-items: center; border: 1px solid var(--rail);
+      width: 21px; height: 21px; border-radius: 50%; font-size: 11px;
+    }
+    #link-progress li[data-phase="active"] {
+      background: color-mix(in srgb, var(--blue) 8%, transparent); border-radius: 10px;
+      color: var(--blue); font-weight: 650; box-shadow: inset 0 0 0 1px #92bbff1a;
+    }
+    #link-progress [data-phase="active"] b {
+      border: 2px solid color-mix(in srgb, var(--blue) 25%, transparent); border-top-color: var(--blue);
+    }
+    #link-progress [data-phase="done"] b { color: var(--mint); background: #42d9b51c; border: 0; }
+    #link-progress li[data-phase="miss"] { color: var(--warn); }
+    #link-progress [data-phase="miss"] b { background: #ffb26714; border-color: #ffb26752; }
+    @media (prefers-reduced-motion: no-preference) {
+      #link-progress svg:has(#deck-3:not([data-phase="hidden"])) {
+        transition: --fallback .78s cubic-bezier(.333, 0, .667, 1) .06s;
+      }
+      #link-progress .runner { animation: cross-segment 1.35s linear infinite; }
+      #deck-3 .runner { animation-delay: .06s; }
+      #step-3 { animation: reveal-relay .64s ease-in-out .18s backwards; }
+      #step-2::before { animation: reveal-rail .64s ease-in-out .18s backwards; }
+      #link-progress [data-phase="active"] b { animation: opening-share 1s linear infinite; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #link-progress .runner { display: none; }
+    }
+    @keyframes cross-segment {
+      from { transform: translateX(4px); opacity: 0; }
+      8%, 92% { opacity: 1; }
+      to { transform: translateX(calc(var(--length) - 4px)); opacity: 0; }
+    }
+    @keyframes reveal-relay { from { opacity: 0; transform: translateY(-10px); } }
+    @keyframes reveal-rail { from { opacity: 0; } }
+    @keyframes opening-share { to { transform: rotate(1turn); } }
+    @media (max-width: 565px) {
+      #join-section[data-view^="link-"]:not(.hidden) ~ #link-progress { min-height: 436px; padding-top: 47px; }
+    }
+    @media (max-width: 480px) {
+      .shell:has(#join-section[data-view^="link-"]:not(.hidden)) { overflow-x: clip; }
+      #link-progress svg { width: 111%; max-width: 111%; }
+      #link-title { margin: 6px 0 12px; }
+    }
+    #join-section:is([data-view="link-expired"], [data-view="link-lost"]) ~ #link-progress :is(ol, .runner) { display: none; }
+    #join-section:is([data-view="link-expired"], [data-view="link-lost"]) ~ #link-progress rect { fill: var(--deck); filter: none; }
+    #join-section:is([data-view="link-expired"], [data-view="link-lost"]):not(.hidden) ~ #link-progress {
+      min-height: 0; padding: clamp(55px, 12vh, 110px) 0 0;
+    }
+    #join-section:is([data-view="link-expired"], [data-view="link-lost"]) ~ #status {
+      margin: 0 auto; max-width: 32rem; text-align: center; font-size: 14px; color: var(--dim);
+    }
+    #join-section:is([data-view="link-expired"], [data-view="link-lost"], [data-view="link-error"]) ~ #link-progress #link-title { color: var(--err); }
+    #join-section[data-view="link-error"]:not(.hidden) ~ #status {
+      margin: -18px auto 0; max-width: 32rem; color: var(--dim);
+      text-align: center; font-size: 14px; overflow-wrap: anywhere;
+    }
+    #join-section:is([data-view="link-error"], [data-view="link-lost"]):not(.hidden) ~ #retry-link {
+      display: block; margin: 14px auto; padding: 6px 13px; color: var(--blue);
+      border: 1px solid var(--rail); border-radius: 9px;
+    }
     #password-section {
       position: fixed; inset: 0; z-index: 10; overflow: auto;
       padding: 70px 16px 40px;
@@ -369,6 +485,7 @@
 
   <main class="shell">
     <p id="account-notice" class="hidden">The sender will see your email.</p>
+    <!-- share-entry -->
     <form id="join-section" onsubmit="event.preventDefault(); join()">
       <div class="access-card">
         <div class="access-icon"><svg aria-hidden="true" width="25" height="25" viewBox="0 0 24 24"><path d="M10.5 13.5a4 4 0 0 0 5.7 0l2.3-2.3a4 4 0 0 0-5.7-5.7l-1.3 1.3"/><path d="M13.5 10.5a4 4 0 0 0-5.7 0l-2.3 2.3a4 4 0 0 0 5.7 5.7l1.3-1.3"/></svg></div>
@@ -381,9 +498,98 @@
         <button class="access-submit" type="submit">Continue <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button>
       </div>
     </form>
-    <script>if (/^\/[is]\/.+/.test(location.pathname)) document.getElementById('code').disabled = true</script>
-
-    <div id="status"></div>
+    <!-- share-bridge -->
+    <section id="link-progress" role="status" aria-atomic="true">
+      <svg aria-hidden="true" viewBox="0 0 460 180" fill="none">
+        <defs>
+          <linearGradient id="c">
+            <stop stop-color="#76dcf9"/>
+            <stop offset=".5" stop-color="#af9aff"/>
+            <stop offset="1" stop-color="#72e5cd"/>
+          </linearGradient>
+          <radialGradient id="glow">
+            <stop stop-color="#91cbff" stop-opacity=".7"/>
+            <stop offset="1" stop-color="#759fff" stop-opacity="0"/>
+          </radialGradient>
+          <linearGradient id="fade">
+            <stop stop-color="currentColor" stop-opacity="0"/>
+            <stop offset=".5" stop-color="currentColor"/>
+            <stop offset="1" stop-color="currentColor" stop-opacity="0"/>
+          </linearGradient>
+        </defs>
+        <g class="stars" stroke="#d5e6ff" stroke-linecap="round">
+          <path stroke-width="1.3" opacity="0.25" d="M150 60h0M275 34h0M400 21h0M240 34h0M365 60h0M80 8h0"/>
+          <path stroke-width="1.3" opacity="0.38" d="M132 21h0M257 21h0M382 34h0M222 8h0M347 60h0M62 34h0M312 21h0"/>
+          <path stroke-width="1.3" opacity="0.51" d="M239 60h0M364 8h0M204 34h0M329 21h0M44 21h0M294 60h0M419 8h0"/>
+          <path stroke-width="1.3" opacity="0.64" d="M346 34h0M186 21h0M311 34h0M26 60h0M276 60h0M401 34h0"/>
+          <path stroke-width="1.3" opacity="0.77" d="M168 60h0M293 8h0M418 60h0M258 21h0M383 21h0M98 34h0"/>
+          <path stroke-width="2.2" opacity="0.25" d="M25 8h0M115 21h0M205 60h0"/>
+          <path stroke-width="2.2" opacity="0.38" d="M97 60h0M187 21h0"/>
+          <path stroke-width="2.2" opacity="0.51" d="M79 60h0M169 34h0"/>
+          <path stroke-width="2.2" opacity="0.64" d="M61 21h0M151 8h0"/>
+          <path stroke-width="2.2" opacity="0.77" d="M43 34h0M133 34h0"/>
+        </g>
+        <circle cx="230" cy="89" r="56" fill="url(#glow)" opacity=".35"/>
+        <circle cx="230" cy="89" r="38" fill="url(#c)" opacity=".24"/>
+        <path class="ridge" fill="#192947" d="M15 128L75 91 111 110 162 88 201 114 268 109 308 91 341 103 389 79 445 128Z"/>
+        <g stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <path d="M140 133V46m180 0v87M60 112Q121 105 140 51Q230 145 320 51Q339 105 400 112"/>
+          <path stroke-width="1" opacity=".6" d="M150 60.9V117M160 69.6V117M170 77.1V117M180 83.5V117M190 88.7V117M200 92.8V117M210 95.7V117M220 97.4V117M230 98V117M240 97.4V117M250 95.7V117M260 92.8V117M270 88.7V117M280 83.5V117M290 77.1V117M300 69.6V117M310 60.9V117"/>
+          <path d="M136 133h8m172 0h8"/>
+        </g>
+        <path stroke="url(#fade)" d="M0 134H460M64 140H396M108 146H352M127 152H333M155 158H305" opacity=".47"/>
+        <g fill="#8ceadb">
+          <circle cx="140" cy="46" r="3"/>
+          <circle cx="320" cy="46" r="3"/>
+        </g>
+        <g id="deck-0" data-phase="active">
+          <rect y="-3.5" height="7" rx="3.5"/>
+          <g class="runner">
+            <circle r="19" fill="url(#glow)"/>
+            <circle r="4" fill="white"/>
+          </g>
+        </g>
+        <g id="deck-1" data-phase="waiting">
+          <rect y="-3.5" height="7" rx="3.5"/>
+          <g class="runner">
+            <circle r="19" fill="url(#glow)"/>
+            <circle r="4" fill="white"/>
+          </g>
+        </g>
+        <g id="deck-2" data-phase="waiting">
+          <rect y="-3.5" height="7" rx="3.5"/>
+          <g class="runner">
+            <circle r="19" fill="url(#glow)"/>
+            <circle r="4" fill="white"/>
+          </g>
+        </g>
+        <g id="deck-3" data-phase="hidden">
+          <rect y="-3.5" height="7" rx="3.5"/>
+          <g class="runner">
+            <circle r="19" fill="url(#glow)"/>
+            <circle r="4" fill="white"/>
+          </g>
+        </g>
+      </svg>
+      <!-- share-details -->
+      <h2 id="link-title">Opening share</h2>
+      <ol>
+        <li id="step-0" data-phase="active"><b aria-hidden="true"></b><span>Contacting sender…</span></li>
+        <li id="step-1" data-phase="waiting"><b aria-hidden="true">2</b><span>Negotiate connection</span></li>
+        <li id="step-2" data-phase="waiting"><b aria-hidden="true">3</b><span>Establish connection</span></li>
+        <li id="step-3" data-phase="hidden"><b aria-hidden="true"></b><span></span></li>
+      </ol>
+    </section>
+    <div id="status" role="status"></div>
+    <button id="retry-link" type="button" class="access-link" onclick="location.reload()">Try again</button>
+    <script>
+      const openingLink = /^\/[is]\/.+/.test(location.pathname)
+      document.getElementById('join-section').dataset.view = openingLink ? 'link-loading' : 'manual'
+      if (openingLink) {
+        document.getElementById('code').disabled = true
+        document.getElementById('status').textContent = 'Opening share...'
+      }
+    </script>
     <div id="download-warning" class="download-warning hidden" role="status" aria-live="polite"></div>
 
     <section id="verify-section" class="hidden">

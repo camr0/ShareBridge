@@ -113,7 +113,7 @@ func setupRouterForTest(t *testing.T) (core.App, http.Handler) {
 
 	// Direct link route - serves file client; JS reads code from window.location
 	pbRouter.GET("/share/{code}", serveShareRedirect(app))
-	pbRouter.GET("/s/{code}", handler.ServeFileNoCache("./web/index.html"))
+	pbRouter.GET("/s/{code}", handler.ServeSessionFileNoCache(app, "./web/index.html", "code", ""))
 	pbRouter.GET("/i/{key}", handler.ServeSessionFileNoCache(app, "./web/index.html", "key", "immich"))
 
 	// Homepage (marketing)
@@ -319,6 +319,7 @@ func TestOnlyHomepageIsIndexable(t *testing.T) {
 	app, router := setupRouterForTest(t)
 	user := createServerTestUser(t, app, "indexing@example.com")
 	apiKey := createServerTestAPIKey(t, app, user.Id)
+	createServerTestSession(t, app, apiKey.Id, "FILECODE", nil)
 	const key = "ffSw63qnIYMt_aBcDeFgHiJkLmNoPqRsTuVwXyZ"
 	session := createServerTestSession(t, app, apiKey.Id, key, nil)
 	session.Set("share_type", "immich")
@@ -412,11 +413,12 @@ func TestDeleteExpiredSessions_DeletesOnlyExpiredSessions(t *testing.T) {
 	require.True(t, testSessionExists(t, app, "FUTURE01"))
 }
 
-func TestExpiredGalleryDoesNotPromptForPassword(t *testing.T) {
+func TestExpiredSharesDoNotPromptForPassword(t *testing.T) {
 	app, router := setupRouterForTest(t)
 	user := createServerTestUser(t, app, "expired-gallery@example.com")
 	apiKey := createServerTestAPIKey(t, app, user.Id)
 	past := time.Now().Add(-time.Hour)
+	createServerTestSession(t, app, apiKey.Id, "EXPIREDFILE", &past)
 	session := createServerTestSession(t, app, apiKey.Id, "EXPIREDALBUM", &past)
 	session.Set("share_type", "immich")
 	require.NoError(t, app.Save(session))
@@ -425,7 +427,8 @@ func TestExpiredGalleryDoesNotPromptForPassword(t *testing.T) {
 		path     string
 		wantWait bool
 	}{
-		{name: "expired", path: "/i/EXPIREDALBUM", wantWait: false},
+		{name: "expired file", path: "/s/EXPIREDFILE"},
+		{name: "expired album", path: "/i/EXPIREDALBUM"},
 		{name: "unknown", path: "/i/REMOVEDALBUM", wantWait: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -434,11 +437,16 @@ func TestExpiredGalleryDoesNotPromptForPassword(t *testing.T) {
 			require.Equal(t, http.StatusNotFound, rec.Code)
 			require.Contains(t, rec.Body.String(), "Ask the sender for a new link")
 			if tc.wantWait {
+				require.Contains(t, rec.Body.String(), `<h1 id="link-title">This link is unavailable</h1>`)
 				require.Contains(t, rec.Body.String(), "wait 5 seconds and try again")
 			} else {
+				require.Contains(t, rec.Body.String(), `<h1 id="link-title">Share Expired</h1>`)
 				require.NotContains(t, rec.Body.String(), "wait 5 seconds")
 			}
-			require.NotContains(t, rec.Body.String(), "password-section")
+			require.Contains(t, rec.Body.String(), `data-view="link-expired"`)
+			require.NotContains(t, rec.Body.String(), `id="step-0"`)
+			require.NotContains(t, rec.Body.String(), `id="password-section"`)
+			require.NotContains(t, rec.Body.String(), `src="/src/app.js"`)
 			require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
 			require.Equal(t, "noindex", rec.Header().Get("X-Robots-Tag"))
 		})
