@@ -1,11 +1,23 @@
 package peer
 
 import (
+	"net"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/net/ipv4"
 )
+
+func TestPacedNetMulticastTTL(t *testing.T) {
+	n, err := NewPacedNet(NewUDPPacer(PacerConfig{}))
+	require.NoError(t, err)
+	conn, err := n.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251)})
+	require.NoError(t, err)
+	defer conn.Close()
+
+	require.NoError(t, ipv4.NewPacketConn(conn).SetMulticastTTL(255))
+}
 
 func TestUDPPacerUnlimitedOnLANAndAdaptsOnWAN(t *testing.T) {
 	p := NewUDPPacer(PacerConfig{})
