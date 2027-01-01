@@ -65,6 +65,31 @@ function ensureEntry(key) {
   return entry
 }
 
+function pruneStaleClientEntries(activeClientId) {
+  if (!self.clients?.matchAll) return Promise.resolve()
+  return Promise.resolve(self.clients.matchAll({ includeUncontrolled: true }))
+    .then((clients) => {
+      const liveClientIds = new Set()
+      for (const client of clients) {
+        if (client?.id) liveClientIds.add(client.id)
+      }
+      if (activeClientId) liveClientIds.add(activeClientId)
+      for (const [key, staleEntry] of entries) {
+        const sep = key.indexOf('\0')
+        if (sep <= 0) continue
+        const clientId = key.slice(0, sep)
+        if (!liveClientIds.has(clientId)) {
+          for (const stream of staleEntry.streams) {
+            try { stream.controller?.close() } catch (_) {}
+          }
+          staleEntry.streams.clear()
+          entries.delete(key)
+        }
+      }
+    })
+    .catch(() => {})
+}
+
 function mediaDebugPayload(stage, entry, extra = {}) {
   return {
     type: 'media_debug',
@@ -454,6 +479,8 @@ self.addEventListener('message', event => {
     entry.totalBufferedBytes = 0
     entry.initSegment = null
     entry.initCapture = null
+    const prunePromise = pruneStaleClientEntries(event.source?.id)
+    event.waitUntil?.(prunePromise)
     reportMessageDebug(event, 'fresh-preview', entry)
     return
   }

@@ -1,5 +1,5 @@
 export const DEFAULT_MAX_PENDING_GAP = 1024
-export const DEFAULT_MAX_BUFFERED_BYTES = 16 * 1024 * 1024
+export const DEFAULT_MAX_BUFFERED_BYTES = 33 * 1024 * 1024
 
 export function createBulkReorderBuffer({
   operationId,

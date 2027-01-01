@@ -3443,3 +3443,62 @@ test('a legacy agent rejecting direct_caps can still deliver ordinary file chunk
     __test.setTransferSession({ channels: null, mode: null })
   })
 })
+
+test('album download succeeds through real download pipeline and blob sink when header size is 0', async () => {
+  await withMinimalDocument(async () => {
+    const savedBlobs = []
+    const originalCreateElement = globalThis.document.createElement
+    const originalBody = globalThis.document.body
+    const originalCreateObjectURL = URL.createObjectURL
+    const originalRevokeObjectURL = URL.revokeObjectURL
+    globalThis.document.createElement = () => ({ click() {}, href: '', download: '' })
+    globalThis.document.body = { appendChild() {}, removeChild() {} }
+    URL.createObjectURL = (blob) => {
+      savedBlobs.push(blob)
+      return 'blob:test-album'
+    }
+    URL.revokeObjectURL = () => {}
+
+    try {
+      const channels = fakeLaneSet()
+      const states = []
+      __test.setTransferSession({ channels, mode: 'direct' })
+      __test.setGalleryController({ setAlbumDownloadState: (state) => states.push(state) })
+      __test.setDownloadTestDependencies({
+        getSupport: async () => ({ mode: 'blob', warning: null }),
+      })
+
+      __test.requestAlbumDownload()
+      const request = JSON.parse(channels.control.sent[0])
+      await __test.handleControlMessage({ data: JSON.stringify({
+        type: 'file_header', name: 'Summer.zip', size: 0, estimated_size: 8,
+        mimeType: 'application/zip', scope: 'bulk', binary_envelope: true,
+        operation_id: '72', request_id: request.request_id, batch_id: request.request_id,
+        part_index: 1, part_count: 1,
+      }) })
+      await __test.handleBulkMessage({ data: encodeChunkEnvelope('72', 0, new Uint8Array([1, 2, 3, 4])).buffer })
+      await __test.handleBulkMessage({ data: encodeChunkEnvelope('72', 0, new Uint8Array([5, 6, 7, 8])).buffer })
+      await __test.handleControlMessage({ data: JSON.stringify({
+        type: 'chunk_end', operation_id: '72', request_id: request.request_id, bytes_sent: '8',
+      }) })
+
+      for (let i = 0; i < 20 && channels.control.sent.length < 2; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+
+      assert.equal(savedBlobs.length, 1)
+      assert.deepEqual([...new Uint8Array(await savedBlobs[0].arrayBuffer())], [1, 2, 3, 4, 5, 6, 7, 8])
+      assert.deepEqual(JSON.parse(channels.control.sent[1]), {
+        type: 'album_archive_ack', batch_id: request.request_id, part_index: 1, operation_id: '72', ok: true,
+      })
+    } finally {
+      URL.createObjectURL = originalCreateObjectURL
+      URL.revokeObjectURL = originalRevokeObjectURL
+      globalThis.document.createElement = originalCreateElement
+      globalThis.document.body = originalBody
+      __test.setDownloadTestDependencies()
+      __test.setGalleryController(null)
+      __test.setTransferSession({ channels: null, mode: null })
+    }
+  })
+})

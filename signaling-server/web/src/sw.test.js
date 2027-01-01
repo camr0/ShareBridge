@@ -3,20 +3,22 @@ import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { readFile } from 'node:fs/promises'
 
-async function loadServiceWorker() {
+async function loadServiceWorker({ matchAll } = {}) {
   const listeners = new Map()
   const clientMessages = []
   const pendingWaitUntil = []
+  const clients = {
+    claim: async () => {},
+    get: async () => ({
+      postMessage(message) {
+        clientMessages.push(message)
+      },
+    }),
+  }
+  if (matchAll) clients.matchAll = matchAll
   const self = {
     skipWaiting() {},
-    clients: {
-      claim: async () => {},
-      get: async () => ({
-        postMessage(message) {
-          clientMessages.push(message)
-        },
-      }),
-    },
+    clients,
     addEventListener(type, handler) {
       listeners.set(type, handler)
     },
@@ -52,7 +54,13 @@ async function loadServiceWorker() {
       return responsePromise
     },
     dispatchMessage(data, clientId = 'test-client') {
-      listeners.get('message')({ data, source: { id: clientId } })
+      listeners.get('message')({
+        data,
+        source: { id: clientId },
+        waitUntil(promise) {
+          pendingWaitUntil.push(Promise.resolve(promise))
+        },
+      })
     },
     async flushWaitUntil() {
       await Promise.all(pendingWaitUntil.splice(0))
@@ -323,4 +331,33 @@ test('isolates media entries between different clients sharing the same mediaId'
   assert.equal(responseA.headers.get('content-length'), '3')
   assert.deepEqual(await readChunk(readerA), { done: false, value: [1, 2, 3] })
   assert.deepEqual(await readChunk(readerA), { done: true, value: undefined })
+})
+
+test('prunes stale closed-client entries on freshPreview while keeping live and unkeyed entries', async () => {
+  let matchAllOptions = null
+  const sw = await loadServiceWorker({
+    matchAll: async (options) => {
+      matchAllOptions = options
+      return [{ id: 'live-client' }, { id: 'reloaded-client' }]
+    },
+  })
+
+  sw.dispatchMessage({ mediaId: 'video', size: 1000 }, 'closed-client')
+  sw.dispatchMessage({ mediaId: 'video', chunk: new Uint8Array([1, 2, 3]) }, 'closed-client')
+  sw.dispatchMessage({ mediaId: 'video', size: 2000 }, 'live-client')
+  sw.dispatchMessage({ mediaId: 'video', size: 3000 }, '')
+
+  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, generation: 0, startOffset: 0, size: 500 }, 'reloaded-client')
+  await sw.flushWaitUntil()
+
+  assert.deepEqual(JSON.parse(JSON.stringify(matchAllOptions)), { includeUncontrolled: true })
+
+  const closedResponse = await sw.dispatchFetch('/media/video', {}, 'closed-client')
+  assert.equal(closedResponse.headers.get('content-length'), null)
+
+  const liveResponse = await sw.dispatchFetch('/media/video', {}, 'live-client')
+  assert.equal(liveResponse.headers.get('content-length'), '2000')
+
+  const unkeyedResponse = await sw.dispatchFetch('/media/video', {}, '')
+  assert.equal(unkeyedResponse.headers.get('content-length'), '3000')
 })

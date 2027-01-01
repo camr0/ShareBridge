@@ -1665,6 +1665,7 @@ function failAlbumDownload() {
 }
 
 async function buildDownloadSink(header, support) {
+  const expectedSize = header.batch_id ? null : header.size
   const albumCloseOptions = header.batch_id
     ? {
         deferCloseSettlement: true,
@@ -1680,7 +1681,7 @@ async function buildDownloadSink(header, support) {
       fileName: header.name,
       mimeType: header.mimeType,
       tailBytes: 1024 * 1024,
-      expectedSize: header.size,
+      expectedSize,
       createWriter: isExperimental ? createSafariBrowserStreamWriter : createBrowserStreamWriter,
       createHasher: isExperimental ? createIncrementalSha1 : () => createPreferredSha1(),
       ...albumCloseOptions,
@@ -1689,7 +1690,7 @@ async function buildDownloadSink(header, support) {
   return createBlobSink({
     fileName: header.name,
     mimeType: header.mimeType,
-    expectedSize: header.size,
+    expectedSize,
     subtleDigest: (algorithm, bytes) => crypto.subtle.digest(algorithm, bytes),
     triggerBrowserSave: saveBlobToDisk,
   })
