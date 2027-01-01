@@ -9,8 +9,9 @@ import (
 )
 
 var (
-	ErrUnknownSID = errors.New("relay: unknown sid")
-	ErrReplay     = errors.New("relay: replayed jti")
+	ErrUnknownSID    = errors.New("relay: unknown sid")
+	ErrReplay        = errors.New("relay: replayed jti")
+	ErrQuotaExceeded = errors.New("relay: quota exceeded")
 )
 
 type SessionState string
@@ -38,6 +39,31 @@ type Registry struct {
 	pendingWindow time.Duration
 	sessions      map[string]*sessionEntry
 	spentJTI      map[string]time.Time
+	accounts      map[string]*accountQuota
+}
+
+type accountQuota struct {
+	limitBytes     int64
+	persistedBytes int64
+	inFlightBytes  int64
+	flushingBytes  int64
+	periodEnd      time.Time
+	hasQuota       bool
+}
+
+func (a *accountQuota) usedBytes() int64 {
+	return a.persistedBytes + a.inFlightBytes + a.flushingBytes
+}
+
+func (a *accountQuota) sync(limitBytes, persistedBytes int64, periodEnd time.Time) {
+	if !a.hasQuota || !a.periodEnd.Equal(periodEnd) {
+		a.persistedBytes = persistedBytes
+		a.periodEnd = periodEnd
+	} else if persistedBytes > a.persistedBytes {
+		a.persistedBytes = persistedBytes
+	}
+	a.limitBytes = limitBytes
+	a.hasQuota = true
 }
 
 type sessionEntry struct {
@@ -56,12 +82,43 @@ func NewRegistry(pendingWindow time.Duration) *Registry {
 		pendingWindow: pendingWindow,
 		sessions:      make(map[string]*sessionEntry),
 		spentJTI:      make(map[string]time.Time),
+		accounts:      make(map[string]*accountQuota),
 	}
+}
+
+func (r *Registry) accountLocked(accountID string) *accountQuota {
+	acct, ok := r.accounts[accountID]
+	if !ok {
+		acct = &accountQuota{}
+		r.accounts[accountID] = acct
+	}
+	return acct
 }
 
 func (r *Registry) CreatePendingSession(session PendingSession, now time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.sessions[session.SID] = &sessionEntry{
+		session:      session,
+		agentReady:   make(chan struct{}),
+		browserReady: make(chan struct{}),
+		done:         make(chan struct{}),
+	}
+	return nil
+}
+
+// TryCreatePendingSession enforces the account's shared quota (persisted +
+// in-flight + flushing bytes) atomically before registering a pending session.
+func (r *Registry) TryCreatePendingSession(session PendingSession, limitBytes, persistedBytes int64, periodEnd, now time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if session.AccountID != "" {
+		acct := r.accountLocked(session.AccountID)
+		acct.sync(limitBytes, persistedBytes, periodEnd)
+		if acct.usedBytes() >= acct.limitBytes {
+			return ErrQuotaExceeded
+		}
+	}
 	r.sessions[session.SID] = &sessionEntry{
 		session:      session,
 		agentReady:   make(chan struct{}),
@@ -109,6 +166,9 @@ func (r *Registry) BindAgentSocket(sid, agentID string, conn *websocket.Conn, no
 	}
 	if entry.session.AgentID != "" && entry.session.AgentID != agentID {
 		return nil, "", ErrUnknownSID
+	}
+	if isClosed(entry.agentReady) {
+		return nil, "", ErrReplay
 	}
 	entry.agentSocket = conn
 	closeOnce(entry.agentReady)
@@ -189,11 +249,31 @@ func (r *Registry) WatchSession(sid string) (<-chan struct{}, error) {
 }
 
 func (r *Registry) AddForwardedBytes(sid string, n int64) {
+	_ = r.TryAddForwardedBytes(sid, n)
+}
+
+func (r *Registry) TryAddForwardedBytes(sid string, n int64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if entry, ok := r.sessions[sid]; ok {
-		entry.forwardedBytes += n
+	entry, ok := r.sessions[sid]
+	if !ok {
+		return ErrUnknownSID
 	}
+	if n <= 0 {
+		return nil
+	}
+	if entry.session.AccountID != "" {
+		acct := r.accountLocked(entry.session.AccountID)
+		if acct.hasQuota {
+			used := acct.usedBytes()
+			if used >= acct.limitBytes || n > acct.limitBytes-used {
+				return ErrQuotaExceeded
+			}
+		}
+		acct.inFlightBytes += n
+	}
+	entry.forwardedBytes += n
+	return nil
 }
 
 func (r *Registry) Get(sid string) (PendingSession, error) {
@@ -209,11 +289,51 @@ func (r *Registry) Get(sid string) (PendingSession, error) {
 func (r *Registry) CloseSession(sid string) (string, int64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.closeSessionLocked(sid, false)
+}
+
+// CloseSessionForFlush detaches the session and keeps its forwarded bytes
+// counted under flushingBytes until FinishFlush reports the DB write result.
+func (r *Registry) CloseSessionForFlush(sid string) (string, int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.closeSessionLocked(sid, true)
+}
+
+func (r *Registry) FinishFlush(accountID string, bytes int64, applied bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if accountID == "" || bytes <= 0 {
+		return
+	}
+	acct, ok := r.accounts[accountID]
+	if !ok {
+		return
+	}
+	acct.flushingBytes -= bytes
+	if acct.flushingBytes < 0 {
+		acct.flushingBytes = 0
+	}
+	if applied && acct.hasQuota {
+		acct.persistedBytes += bytes
+	}
+}
+
+func (r *Registry) closeSessionLocked(sid string, forFlush bool) (string, int64, error) {
 	entry, ok := r.sessions[sid]
 	if !ok {
 		return "", 0, ErrUnknownSID
 	}
 	accountID, bytes := entry.session.AccountID, entry.forwardedBytes
+	if forFlush && accountID != "" && bytes > 0 {
+		acct := r.accountLocked(accountID)
+		acct.inFlightBytes -= bytes
+		if acct.inFlightBytes < 0 {
+			acct.inFlightBytes = 0
+		}
+		acct.flushingBytes += bytes
+		entry.forwardedBytes = 0
+	}
 	r.cleanupSessionLocked(sid)
 	return accountID, bytes, nil
 }
@@ -237,6 +357,15 @@ func (r *Registry) cleanupSessionLocked(sid string) {
 	entry, ok := r.sessions[sid]
 	if !ok {
 		return
+	}
+	if entry.session.AccountID != "" && entry.forwardedBytes > 0 {
+		if acct, ok := r.accounts[entry.session.AccountID]; ok {
+			acct.inFlightBytes -= entry.forwardedBytes
+			if acct.inFlightBytes < 0 {
+				acct.inFlightBytes = 0
+			}
+		}
+		entry.forwardedBytes = 0
 	}
 	closeOnce(entry.agentReady)
 	closeOnce(entry.browserReady)

@@ -1,6 +1,8 @@
 package relay_test
 
 import (
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -398,5 +400,196 @@ func TestRegistry_CleanupExpiredKeepsActiveRelaySession(t *testing.T) {
 
 	if _, err := reg.Get("sid-active"); err != nil {
 		t.Fatalf("active relay session was removed at JWT expiry: %v", err)
+	}
+}
+
+func TestRegistry_RejectsAgentTokenReplay(t *testing.T) {
+	reg := relay.NewRegistry(2 * time.Second)
+	now := time.Unix(1_800_000_000, 0)
+
+	if err := reg.CreatePendingSession(relay.PendingSession{
+		SID:          "sid-agent-replay",
+		AgentID:      "agent-1",
+		JTI:          "jti-agent-replay",
+		RelayAllowed: true,
+		ExpiresAt:    now.Add(2 * time.Minute),
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+
+	firstConn := &websocket.Conn{}
+	secondConn := &websocket.Conn{}
+
+	if _, state, err := reg.BindAgentSocket("sid-agent-replay", "agent-1", firstConn, now); err != nil || state != relay.StatePendingAgent {
+		t.Fatalf("first agent bind = state %q, err %v; want pending_agent", state, err)
+	}
+	if _, _, err := reg.BindAgentSocket("sid-agent-replay", "agent-1", secondConn, now.Add(time.Second)); err != relay.ErrReplay {
+		t.Fatalf("replayed agent bind while pending = %v, want ErrReplay", err)
+	}
+
+	peer, state, err := reg.BindBrowserSocket("sid-agent-replay", "jti-agent-replay", nil, now.Add(2*time.Second))
+	if err != nil || state != relay.StateActive {
+		t.Fatalf("browser bind = state %q, err %v; want active", state, err)
+	}
+	if peer != firstConn {
+		t.Fatalf("expected original agent socket to remain bound after replay attempt")
+	}
+
+	if _, _, err := reg.BindAgentSocket("sid-agent-replay", "agent-1", secondConn, now.Add(3*time.Second)); err != relay.ErrReplay {
+		t.Fatalf("replayed agent bind while active = %v, want ErrReplay", err)
+	}
+}
+
+func TestRegistry_ConcurrentAgentBindAllowsSingleOwner(t *testing.T) {
+	reg := relay.NewRegistry(2 * time.Second)
+	now := time.Unix(1_800_000_000, 0)
+
+	if err := reg.CreatePendingSession(relay.PendingSession{
+		SID:          "sid-concurrent-agent",
+		AgentID:      "agent-1",
+		JTI:          "jti-concurrent-agent",
+		RelayAllowed: true,
+		ExpiresAt:    now.Add(2 * time.Minute),
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+
+	const attempts = 16
+	var (
+		wg       sync.WaitGroup
+		accepted atomic.Int64
+		replayed atomic.Int64
+	)
+	wg.Add(attempts)
+	for range attempts {
+		go func() {
+			defer wg.Done()
+			_, _, err := reg.BindAgentSocket("sid-concurrent-agent", "agent-1", &websocket.Conn{}, now)
+			switch err {
+			case nil:
+				accepted.Add(1)
+			case relay.ErrReplay:
+				replayed.Add(1)
+			default:
+				t.Errorf("unexpected bind error: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if accepted.Load() != 1 || replayed.Load() != attempts-1 {
+		t.Fatalf("accepted=%d replayed=%d, want 1 and %d", accepted.Load(), replayed.Load(), attempts-1)
+	}
+}
+
+func TestRegistry_ConcurrentSessionsShareQuotaAllowance(t *testing.T) {
+	reg := relay.NewRegistry(2 * time.Second)
+	now := time.Unix(1_800_000_000, 0)
+	periodEnd := now.Add(30 * 24 * time.Hour)
+
+	const limit = int64(1000)
+	for _, sid := range []string{"sid-q1", "sid-q2"} {
+		if err := reg.TryCreatePendingSession(relay.PendingSession{
+			SID:          sid,
+			AccountID:    "acct-quota",
+			AgentID:      "agent-1",
+			JTI:          "jti-" + sid,
+			RelayAllowed: true,
+			ExpiresAt:    now.Add(2 * time.Minute),
+		}, limit, 0, periodEnd, now); err != nil {
+			t.Fatalf("TryCreatePendingSession(%s) failed: %v", sid, err)
+		}
+	}
+
+	var (
+		wg    sync.WaitGroup
+		total atomic.Int64
+	)
+	for _, sid := range []string{"sid-q1", "sid-q2"} {
+		wg.Add(1)
+		go func(id string) {
+			defer wg.Done()
+			for range 200 {
+				if err := reg.TryAddForwardedBytes(id, 10); err == nil {
+					total.Add(10)
+				} else if err != relay.ErrQuotaExceeded {
+					t.Errorf("unexpected error: %v", err)
+					return
+				}
+			}
+		}(sid)
+	}
+	wg.Wait()
+
+	if total.Load() != limit {
+		t.Fatalf("total forwarded = %d, want exactly %d", total.Load(), limit)
+	}
+
+	// Admission must reject a new session while in-flight bytes exhaust the quota.
+	if err := reg.TryCreatePendingSession(relay.PendingSession{
+		SID:          "sid-q3",
+		AccountID:    "acct-quota",
+		AgentID:      "agent-1",
+		JTI:          "jti-q3",
+		RelayAllowed: true,
+		ExpiresAt:    now.Add(2 * time.Minute),
+	}, limit, 0, periodEnd, now); err != relay.ErrQuotaExceeded {
+		t.Fatalf("expected ErrQuotaExceeded while in-flight exhausted quota, got %v", err)
+	}
+}
+
+func TestRegistry_FlushingBytesBlockAdmissionUntilFlushCompletes(t *testing.T) {
+	reg := relay.NewRegistry(2 * time.Second)
+	now := time.Unix(1_800_000_000, 0)
+	periodEnd := now.Add(30 * 24 * time.Hour)
+
+	const limit = int64(500)
+	if err := reg.TryCreatePendingSession(relay.PendingSession{
+		SID:       "sid-flush-1",
+		AccountID: "acct-flush",
+		JTI:       "jti-flush-1",
+		ExpiresAt: now.Add(2 * time.Minute),
+	}, limit, 0, periodEnd, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.TryAddForwardedBytes("sid-flush-1", 500); err != nil {
+		t.Fatal(err)
+	}
+
+	acctID, bytes, err := reg.CloseSessionForFlush("sid-flush-1")
+	if err != nil || acctID != "acct-flush" || bytes != 500 {
+		t.Fatalf("CloseSessionForFlush = (%q, %d, %v), want (acct-flush, 500, nil)", acctID, bytes, err)
+	}
+
+	// Even before FinishFlush runs and while DB still reports 0, quota stays exhausted.
+	if err := reg.TryCreatePendingSession(relay.PendingSession{
+		SID:       "sid-flush-2",
+		AccountID: "acct-flush",
+		JTI:       "jti-flush-2",
+		ExpiresAt: now.Add(2 * time.Minute),
+	}, limit, 0, periodEnd, now); err != relay.ErrQuotaExceeded {
+		t.Fatalf("expected ErrQuotaExceeded during flush window, got %v", err)
+	}
+
+	// Applied flush persists bytes without double-counting them.
+	reg.FinishFlush(acctID, bytes, true)
+	if err := reg.TryCreatePendingSession(relay.PendingSession{
+		SID:       "sid-flush-3",
+		AccountID: "acct-flush",
+		JTI:       "jti-flush-3",
+		ExpiresAt: now.Add(2 * time.Minute),
+	}, limit, 0, periodEnd, now); err != relay.ErrQuotaExceeded {
+		t.Fatalf("expected ErrQuotaExceeded after applied flush with stale DB read, got %v", err)
+	}
+
+	// A new quota period resets tracked persisted usage.
+	newPeriodEnd := periodEnd.Add(30 * 24 * time.Hour)
+	if err := reg.TryCreatePendingSession(relay.PendingSession{
+		SID:       "sid-flush-4",
+		AccountID: "acct-flush",
+		JTI:       "jti-flush-4",
+		ExpiresAt: now.Add(2 * time.Minute),
+	}, limit, 0, newPeriodEnd, now); err != nil {
+		t.Fatalf("expected admission after quota period rollover, got %v", err)
 	}
 }

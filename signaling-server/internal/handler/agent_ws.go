@@ -177,43 +177,24 @@ func handleAuthOK(ctx context.Context, conn *websocket.Conn, h *hub.Hub, app cor
 	relayOnly := session.GetBool("relay_only")
 	expectedStaticPub := session.GetString("relay_static_pub")
 
-	var relayAllowed bool
+	var (
+		relayAllowed bool
+		browserJWT   string
+	)
 	if reg != nil && cfg.RelayJWTSecret != "" && expectedStaticPub != "" {
 		accountRecord, err := app.FindRecordById("users", accountID)
 		if err != nil {
 			log.Printf("agent_ws: auth_ok account lookup failed for account %s: %v", accountID, err)
 			return
 		}
-		quotaExceeded, _ := checkRelayQuota(accountRecord)
-		relayAllowed = !quotaExceeded
-	}
+		limitBytes := int64(accountRecord.GetFloat("relay_quota_gb") * relay.GB)
+		persistedBytes := int64(accountRecord.GetFloat("current_period_usage_gb") * relay.GB)
+		periodEnd := accountRecord.GetDateTime("quota_period_end").Time()
 
-	var browserJWT string
-	if relayAllowed {
 		sid, jti, now := relay.NewSID(), relay.NewJTI(), time.Now().UTC()
 		expiresAt := now.Add(relay.TokenLifetime)
 
-		var err error
-		browserJWT, err = relay.SignBrowserPolicyJWT(cfg.RelayJWTSecret, relay.BrowserPolicyClaims{
-			SID:               sid,
-			SessionCode:       msg.Code,
-			RelayAllowed:      true,
-			RelayOnly:         relayOnly,
-			ExpectedStaticPub: expectedStaticPub,
-			RegisteredClaims:  jwt.RegisteredClaims{ID: jti},
-		}, now)
-		if err != nil {
-			log.Printf("agent_ws: failed to sign browser policy JWT: %v", err)
-			return
-		}
-
-		agentJWT, err := relay.SignAgentRelayJWT(cfg.RelayJWTSecret, relay.AgentRelayClaims{SID: sid, AgentID: agentID}, now)
-		if err != nil {
-			log.Printf("agent_ws: failed to sign agent relay JWT: %v", err)
-			return
-		}
-
-		if err := reg.CreatePendingSession(relay.PendingSession{
+		err = reg.TryCreatePendingSession(relay.PendingSession{
 			SID:               sid,
 			AccountID:         accountID,
 			SessionCode:       msg.Code,
@@ -223,20 +204,45 @@ func handleAuthOK(ctx context.Context, conn *websocket.Conn, h *hub.Hub, app cor
 			ExpectedStaticPub: expectedStaticPub,
 			JTI:               jti,
 			ExpiresAt:         expiresAt,
-		}, now); err != nil {
+		}, limitBytes, persistedBytes, periodEnd, now)
+		if errors.Is(err, relay.ErrQuotaExceeded) {
+			relayAllowed = false
+		} else if err != nil {
 			log.Printf("agent_ws: failed to create pending relay session: %v", err)
 			return
-		}
+		} else {
+			browserJWT, err = relay.SignBrowserPolicyJWT(cfg.RelayJWTSecret, relay.BrowserPolicyClaims{
+				SID:               sid,
+				SessionCode:       msg.Code,
+				RelayAllowed:      true,
+				RelayOnly:         relayOnly,
+				ExpectedStaticPub: expectedStaticPub,
+				RegisteredClaims:  jwt.RegisteredClaims{ID: jti},
+			}, now)
+			if err != nil {
+				_, _, _ = reg.CloseSession(sid)
+				log.Printf("agent_ws: failed to sign browser policy JWT: %v", err)
+				return
+			}
 
-		h.SendDirect(ctx, conn, map[string]any{
-			"type":       "relay_prepare",
-			"sid":        sid,
-			"code":       msg.Code,
-			"conn_id":    msg.ConnID,
-			"expires_at": expiresAt.Format(time.RFC3339),
-			"relay_jwt":  agentJWT,
-		})
-		log.Printf("agent_ws: relay session prepared: sid=%s code=%s agent_id=%s", sid, msg.Code, agentID)
+			agentJWT, err := relay.SignAgentRelayJWT(cfg.RelayJWTSecret, relay.AgentRelayClaims{SID: sid, AgentID: agentID}, now)
+			if err != nil {
+				_, _, _ = reg.CloseSession(sid)
+				log.Printf("agent_ws: failed to sign agent relay JWT: %v", err)
+				return
+			}
+
+			relayAllowed = true
+			h.SendDirect(ctx, conn, map[string]any{
+				"type":       "relay_prepare",
+				"sid":        sid,
+				"code":       msg.Code,
+				"conn_id":    msg.ConnID,
+				"expires_at": expiresAt.Format(time.RFC3339),
+				"relay_jwt":  agentJWT,
+			})
+			log.Printf("agent_ws: relay session prepared: sid=%s code=%s agent_id=%s", sid, msg.Code, agentID)
+		}
 	}
 
 	h.ForwardToBrowserByConnID(ctx, apiKeyID, conn, msg.ConnID, map[string]any{
