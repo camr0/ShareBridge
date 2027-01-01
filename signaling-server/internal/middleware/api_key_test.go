@@ -258,6 +258,31 @@ func TestAPIKeyAuth_UpdatesLastUsedAt(t *testing.T) {
 	assert.True(t, lastUsed.Time().After(pastTime.Time()))
 }
 
+func TestUpdateAPIKeyLastUsed_DoesNotReactivateRevokedKey(t *testing.T) {
+	app, cleanup := setupTestApp(t)
+	defer cleanup()
+
+	user, err := createTestUser(app, "revoked-last-used@example.com")
+	require.NoError(t, err)
+
+	apiKey, err := createTestAPIKey(app, user.Id, "secret123")
+	require.NoError(t, err)
+
+	pastTime := types.NowDateTime().Add(-time.Hour)
+	apiKey.Set("last_used_at", pastTime)
+	apiKey.Set("is_active", false)
+	require.NoError(t, app.Save(apiKey))
+
+	active, err := updateAPIKeyLastUsed(app, apiKey.Id, types.NowDateTime())
+	require.NoError(t, err)
+	assert.False(t, active)
+
+	reloaded, err := app.FindRecordById("api_keys", apiKey.Id)
+	require.NoError(t, err)
+	assert.False(t, reloaded.GetBool("is_active"))
+	assert.Equal(t, pastTime.String(), reloaded.GetDateTime("last_used_at").String())
+}
+
 func TestAPIKeyAuth_AuthorizationBearerHeader(t *testing.T) {
 	app, cleanup := setupTestApp(t)
 	defer cleanup()

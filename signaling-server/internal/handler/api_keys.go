@@ -16,7 +16,12 @@ import (
 
 const maxActiveAPIKeys = 5
 
-var errMaxActiveAPIKeys = errors.New("maximum of 5 active API keys reached; revoke an existing key first")
+var (
+	errMaxActiveAPIKeys = errors.New("maximum of 5 active API keys reached; revoke an existing key first")
+	errAPIKeyNotFound   = errors.New("key not found")
+	errAPIKeyForbidden  = errors.New("access denied")
+	errAPIKeyRevoked    = errors.New("key is already revoked")
+)
 
 type CreateAPIKeyResponse struct {
 	ID        string    `json:"id"`
@@ -78,23 +83,38 @@ func CreateAPIKey(app core.App) func(*core.RequestEvent) error {
 // RotateAPIKey replaces an active key, moves its sessions, revokes it, and disconnects its agent.
 func RotateAPIKey(app core.App, sessionHub *hub.Hub) func(*core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
-		oldKeyRecord, errResp, handled := loadOwnedAPIKey(app, e)
-		if handled {
-			return errResp
+		if e.Auth == nil {
+			return jsonErr(e, http.StatusUnauthorized, "authentication required")
 		}
-		if !oldKeyRecord.GetBool("is_active") {
-			return jsonErr(e, http.StatusBadRequest, "key is already revoked")
+		oldKeyID := e.Request.PathValue("id")
+		if oldKeyID == "" {
+			return jsonErr(e, http.StatusBadRequest, "key id required")
 		}
 
-		oldKeyID, newLabel := oldKeyRecord.Id, oldKeyRecord.GetString("label")
 		var (
 			newRecord  *core.Record
 			newFullKey string
+			newLabel   string
 			createdAt  time.Time
 		)
 
 		err := app.RunInTransaction(func(txApp core.App) error {
-			var err error
+			oldTx, err := txApp.FindRecordById("api_keys", oldKeyID)
+			if err != nil {
+				return errAPIKeyNotFound
+			}
+			if !ownsAPIKey(oldTx, e.Auth.Id) {
+				return errAPIKeyForbidden
+			}
+			if !oldTx.GetBool("is_active") {
+				return errAPIKeyRevoked
+			}
+
+			newLabel = oldTx.GetString("label")
+			oldTx.Set("is_active", false)
+			if err := txApp.Save(oldTx); err != nil {
+				return err
+			}
 			if newRecord, newFullKey, createdAt, err = createAPIKeyRecord(txApp, e.Auth.Id, newLabel); err != nil {
 				return err
 			}
@@ -102,18 +122,19 @@ func RotateAPIKey(app core.App, sessionHub *hub.Hub) func(*core.RequestEvent) er
 				NewQuery(`UPDATE sessions SET api_key_id = {:newKeyID} WHERE api_key_id = {:oldKeyID}`).
 				Bind(dbx.Params{"newKeyID": newRecord.Id, "oldKeyID": oldKeyID}).
 				Execute()
-			if err != nil {
-				return err
-			}
-			oldTx, err := txApp.FindRecordById("api_keys", oldKeyID)
-			if err != nil {
-				return err
-			}
-			oldTx.Set("is_active", false)
-			return txApp.Save(oldTx)
+			return err
 		})
 		if err != nil {
-			return jsonErr(e, http.StatusInternalServerError, err.Error())
+			switch {
+			case errors.Is(err, errAPIKeyNotFound):
+				return jsonErr(e, http.StatusNotFound, err.Error())
+			case errors.Is(err, errAPIKeyForbidden):
+				return jsonErr(e, http.StatusForbidden, err.Error())
+			case errors.Is(err, errAPIKeyRevoked):
+				return jsonErr(e, http.StatusBadRequest, err.Error())
+			default:
+				return jsonErr(e, http.StatusInternalServerError, err.Error())
+			}
 		}
 
 		sessionHub.CloseAgent(oldKeyID)

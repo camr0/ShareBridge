@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"github.com/pocketbase/dbx"
@@ -201,4 +202,69 @@ func TestRotateAPIKey_SucceedsWhenAccountAtActiveKeyCap(t *testing.T) {
 	oldKeyRecord, err := app.FindRecordById("api_keys", targetKey.Id)
 	require.NoError(t, err)
 	assert.False(t, oldKeyRecord.GetBool("is_active"))
+}
+
+func TestRotateAPIKey_ConcurrentRotationsDoNotExceedCap(t *testing.T) {
+	app, cleanup := setupAgentTestApp(t)
+	defer cleanup()
+
+	alice, err := createTestUser(app, "alice-concurrent-rotate@example.com")
+	require.NoError(t, err)
+
+	var keys []*core.Record
+	for i := 1; i <= maxActiveAPIKeys; i++ {
+		key, err := createTestAPIKey(app, alice.Id, fmt.Sprintf("secret-%d", i))
+		require.NoError(t, err)
+		keys = append(keys, key)
+	}
+
+	targetKey := keys[0]
+	sessionHub := hub.New()
+
+	const workers = 5
+	start := make(chan struct{})
+	codes := make([]int, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			req := httptest.NewRequest(http.MethodPost, "/api/keys/"+targetKey.Id+"/rotate", nil)
+			req.SetPathValue("id", targetKey.Id)
+			rec := httptest.NewRecorder()
+
+			ev := new(core.RequestEvent)
+			ev.App = app
+			ev.Request = req
+			ev.Response = rec
+			ev.Auth = alice
+
+			if err := RotateAPIKey(app, sessionHub)(ev); err != nil {
+				codes[idx] = http.StatusInternalServerError
+				return
+			}
+			codes[idx] = rec.Code
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	created, badRequest := 0, 0
+	for _, code := range codes {
+		switch code {
+		case http.StatusCreated:
+			created++
+		case http.StatusBadRequest:
+			badRequest++
+		default:
+			t.Fatalf("unexpected status code %d (all: %v)", code, codes)
+		}
+	}
+	assert.Equal(t, 1, created, "only one concurrent rotation should succeed")
+	assert.Equal(t, workers-1, badRequest, "remaining concurrent rotations should see key already revoked")
+
+	activeCount, err := app.CountRecords("api_keys", dbx.HashExp{"account_id": alice.Id, "is_active": true})
+	require.NoError(t, err)
+	assert.Equal(t, int64(maxActiveAPIKeys), activeCount)
 }

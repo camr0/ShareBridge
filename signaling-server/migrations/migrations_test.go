@@ -221,3 +221,34 @@ func TestMigration7_AddPasswordSetField(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, reloadedOAuth.GetBool("password_set"))
 }
+
+func TestMigration8_LockAPIKeysWrites(t *testing.T) {
+	testApp, err := tests.NewTestApp(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { testApp.Cleanup() })
+
+	require.NoError(t, testApp.Bootstrap())
+	require.NoError(t, testApp.RunSystemMigrations())
+	require.NoError(t, migrations.CreateCollections(testApp))
+
+	// Simulate an existing DB created before migration 8.
+	apiKeysCol, err := testApp.FindCollectionByNameOrId("api_keys")
+	require.NoError(t, err)
+	ownerRule := "@request.auth.id != '' && account_id.id = @request.auth.id"
+	apiKeysCol.CreateRule = &ownerRule
+	apiKeysCol.UpdateRule = &ownerRule
+	require.NoError(t, testApp.Save(apiKeysCol))
+
+	require.NoError(t, migrations.LockAPIKeysWrites(testApp))
+
+	apiKeysCol, err = testApp.FindCollectionByNameOrId("api_keys")
+	require.NoError(t, err)
+	require.Nil(t, apiKeysCol.CreateRule)
+	require.Nil(t, apiKeysCol.UpdateRule)
+	require.NotNil(t, apiKeysCol.ListRule)
+	require.NotNil(t, apiKeysCol.ViewRule)
+	require.NotNil(t, apiKeysCol.DeleteRule)
+
+	// Idempotent: running again should succeed without changing rules.
+	require.NoError(t, migrations.LockAPIKeysWrites(testApp))
+}
