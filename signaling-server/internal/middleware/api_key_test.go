@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -104,7 +105,8 @@ func TestAPIKeyAuth_ValidKey(t *testing.T) {
 	authMiddleware := APIKeyAuth(app)
 	router := authMiddleware(testHandler)
 
-	req := httptest.NewRequest("GET", "/test?api_key="+fullKey, nil)
+	req := httptest.NewRequest("GET", "/test", nil)
+	req.Header.Set("Authorization", "Bearer "+fullKey)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -125,7 +127,8 @@ func TestAPIKeyAuth_InvalidKey(t *testing.T) {
 	authMiddleware := APIKeyAuth(app)
 	router := authMiddleware(testHandler)
 
-	req := httptest.NewRequest("GET", "/test?api_key=invalid", nil)
+	req := httptest.NewRequest("GET", "/test", nil)
+	req.Header.Set("Authorization", "Bearer invalid")
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -178,7 +181,8 @@ func TestAPIKeyAuth_InactiveKey(t *testing.T) {
 	authMiddleware := APIKeyAuth(app)
 	router := authMiddleware(testHandler)
 
-	req := httptest.NewRequest("GET", "/test?api_key="+fullKey, nil)
+	req := httptest.NewRequest("GET", "/test", nil)
+	req.Header.Set("Authorization", "Bearer "+fullKey)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -208,7 +212,8 @@ func TestAPIKeyAuth_WrongSecret(t *testing.T) {
 	authMiddleware := APIKeyAuth(app)
 	router := authMiddleware(testHandler)
 
-	req := httptest.NewRequest("GET", "/test?api_key="+fullKey, nil)
+	req := httptest.NewRequest("GET", "/test", nil)
+	req.Header.Set("Authorization", "Bearer "+fullKey)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -243,7 +248,8 @@ func TestAPIKeyAuth_UpdatesLastUsedAt(t *testing.T) {
 	authMiddleware := APIKeyAuth(app)
 	router := authMiddleware(testHandler)
 
-	req := httptest.NewRequest("GET", "/test?api_key="+fullKey, nil)
+	req := httptest.NewRequest("GET", "/test", nil)
+	req.Header.Set("Authorization", "Bearer "+fullKey)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -314,7 +320,7 @@ func TestAPIKeyAuth_AuthorizationBearerHeader(t *testing.T) {
 	assert.Equal(t, user.Id, capturedAccountID)
 }
 
-func TestAPIKeyAuth_RedactsLegacyQueryParam(t *testing.T) {
+func TestAPIKeyAuth_QueryParamDisabledByDefault(t *testing.T) {
 	app, cleanup := setupTestApp(t)
 	defer cleanup()
 
@@ -328,10 +334,39 @@ func TestAPIKeyAuth_RedactsLegacyQueryParam(t *testing.T) {
 	fullKey := apiKey.Id + "." + secret
 
 	testHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
+		t.Fatal("handler should not be called when query param auth is disabled")
 	})
 
 	router := APIKeyAuth(app)(testHandler)
+	req := httptest.NewRequest("GET", "/ws/agent?api_key="+fullKey+"&v=1", nil)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusUnauthorized, w.Code)
+	assert.NotContains(t, req.URL.RequestURI(), fullKey)
+	assert.NotContains(t, req.RequestURI, fullKey)
+	assert.Equal(t, "REDACTED", req.URL.Query().Get("api_key"))
+	assert.Equal(t, "1", req.URL.Query().Get("v"))
+}
+
+func TestAPIKeyAuth_QueryParamAllowedWhenOptedIn(t *testing.T) {
+	app, cleanup := setupTestApp(t)
+	defer cleanup()
+
+	user, err := createTestUser(app, "legacy-opt-in@example.com")
+	require.NoError(t, err)
+
+	secret := "legacysecret123"
+	apiKey, err := createTestAPIKey(app, user.Id, secret)
+	require.NoError(t, err)
+
+	fullKey := apiKey.Id + "." + secret
+
+	testHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	router := APIKeyAuthWithOptions(app, APIKeyAuthOptions{AllowQueryParam: true})(testHandler)
 	req := httptest.NewRequest("GET", "/ws/agent?api_key="+fullKey+"&v=1", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -341,6 +376,55 @@ func TestAPIKeyAuth_RedactsLegacyQueryParam(t *testing.T) {
 	assert.NotContains(t, req.RequestURI, fullKey)
 	assert.Equal(t, "REDACTED", req.URL.Query().Get("api_key"))
 	assert.Equal(t, "1", req.URL.Query().Get("v"))
+}
+
+func TestBcryptLimiter_EnforcesBoundsAndRecovers(t *testing.T) {
+	limiter := newBcryptLimiter(APIKeyAuthOptions{
+		MaxConcurrentBcrypt: 1,
+		MaxBcryptWaiters:    1,
+		BcryptWaitTimeout:   50 * time.Millisecond,
+	})
+
+	release1, ok := limiter.acquire(context.Background())
+	require.True(t, ok)
+
+	// One waiter enters the queue and times out while the slot stays held.
+	_, ok = limiter.acquire(context.Background())
+	assert.False(t, ok)
+
+	// Verify immediate rejection when waiter cap is saturated.
+	releaseDone := make(chan struct{})
+	go func() {
+		defer close(releaseDone)
+		rel, acquired := limiter.acquire(context.Background())
+		assert.True(t, acquired)
+		if rel != nil {
+			rel()
+		}
+	}()
+	time.Sleep(10 * time.Millisecond)
+	_, ok = limiter.acquire(context.Background())
+	assert.False(t, ok)
+
+	release1()
+	<-releaseDone
+}
+
+func TestBcryptLimiter_ContextCancellation(t *testing.T) {
+	limiter := newBcryptLimiter(APIKeyAuthOptions{
+		MaxConcurrentBcrypt: 1,
+		MaxBcryptWaiters:    1,
+		BcryptWaitTimeout:   5 * time.Second,
+	})
+
+	release, ok := limiter.acquire(context.Background())
+	require.True(t, ok)
+	defer release()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, ok = limiter.acquire(ctx)
+	assert.False(t, ok)
 }
 
 func TestAPIKeyAuth_RejectsMalformedAuthorizationHeader(t *testing.T) {

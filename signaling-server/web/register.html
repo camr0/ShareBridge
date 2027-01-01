@@ -259,6 +259,8 @@
             body: JSON.stringify({ email }),
           });
           window.location.href = '/login?registered=true&verify=true' + (fromShare ? '&share=1' : '');
+        } else if (data.data?.email?.code === 'validation_not_unique') {
+          setNotice('error', 'Could not create account. If you already have an account, try signing in.');
         } else {
           setNotice('error', data.message || 'Registration failed. Please try again.');
           if (data.data?.email) setFieldError(emailInput, emailError, data.data.email.message || 'Invalid email');
