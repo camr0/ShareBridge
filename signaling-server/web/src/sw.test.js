@@ -36,12 +36,12 @@ async function loadServiceWorker() {
   })
 
   return {
-    async dispatchFetch(path, headers = {}) {
+    async dispatchFetch(path, headers = {}, clientId = 'test-client') {
       const request = new Request(`https://example.test${path}`, { headers })
       let responsePromise
       listeners.get('fetch')({
         request,
-        clientId: 'test-client',
+        clientId,
         respondWith(response) {
           responsePromise = Promise.resolve(response)
         },
@@ -51,8 +51,8 @@ async function loadServiceWorker() {
       })
       return responsePromise
     },
-    dispatchMessage(data) {
-      listeners.get('message')({ data })
+    dispatchMessage(data, id = 'test-client') {
+      listeners.get('message')({ data, source: { id } })
     },
     async flushWaitUntil() {
       await Promise.all(pendingWaitUntil.splice(0))
@@ -303,4 +303,19 @@ test('open-ended 206 Range includes Content-Length and out-of-bounds Range retur
   const oob = await sw.dispatchFetch('/media/video', { range: 'bytes=100-120' })
   assert.equal(oob.status, 416)
   assert.equal(oob.headers.get('content-range'), 'bytes */100')
+})
+
+test('same media ID in two clients has separate metadata, bytes and resets', async () => {
+  const sw = await loadServiceWorker()
+  sw.dispatchMessage({ mediaId: 'same', size: 2 }, 'a')
+  sw.dispatchMessage({ mediaId: 'same', chunk: new Uint8Array([1, 2]) }, 'a')
+  sw.dispatchMessage({ mediaId: 'same', freshPreview: true, generation: 1, size: 1 }, 'b')
+  sw.dispatchMessage({ mediaId: 'same', chunk: new Uint8Array([3]), generation: 1 }, 'b')
+  sw.dispatchMessage({ mediaId: 'same', size: 99 }, '')
+  for (const [client, expected] of [['a', [1, 2]], ['b', [3]]]) {
+    const response = await sw.dispatchFetch('/media/same', {}, client)
+    assert.equal(response.headers.get('content-length'), String(expected.length))
+    assert.deepEqual(await readChunk(response.body.getReader()), { done: false, value: expected })
+  }
+  assert.equal((await sw.dispatchFetch('/media/same', {}, '')).status, 403)
 })

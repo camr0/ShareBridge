@@ -3623,3 +3623,30 @@ test('a legacy agent rejecting direct_caps can still deliver ordinary file chunk
     __test.setTransferSession({ channels: null, mode: null })
   })
 })
+
+test('a stalled download cannot queue unlimited bulk frames behind a write', async () => {
+  await withMinimalDocument(async () => {
+    const channels = fakeLaneSet()
+    const write = deferred()
+    __test.setTransferSession({ channels, mode: 'relay' })
+    __test.attachTransferChannel({
+      channel: channels, mode: 'relay',
+      updateStatus() {}, hideSection() {}, showSection() {}, requestFileList() {},
+      applyConnectionBadge() {}, onClose() {}, isGalleryMode: () => false,
+    })
+    __test.setCurrentFile({ name: 'large.bin', size: 2 ** 30, operationId: '77' })
+    __test.setActiveDownload({ append: () => write.promise })
+    try {
+      const data = encodeChunkEnvelope('77', 0, new Uint8Array(65536)).buffer
+      for (let i = 0; i < 1023; i++) channels.bulk.onmessage({ data })
+      assert.equal(channels.closeCalls, 0)
+      channels.bulk.onmessage({ data })
+      assert.equal(channels.closeCalls, 1)
+    } finally {
+      __test.setActiveDownload(null)
+      __test.setCurrentFile(null)
+      __test.setTransferSession({ channels: null, mode: null })
+      write.resolve()
+    }
+  })
+})

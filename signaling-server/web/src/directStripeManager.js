@@ -68,7 +68,7 @@ export function createDirectStripeManager({
 
   function handleStripeOffer(msg) {
     const stripeId = msg.stripe_id
-    if (stripeId === undefined || stripeId === null || typeof msg.sdp !== 'string') return
+    if (!Number.isSafeInteger(stripeId) || stripeId < 1 || stripeId >= maxStripes || typeof msg.sdp !== 'string') return
 
     // Replace any stale stripe with the same ID before creating a fresh one.
     if (stripes.has(stripeId)) {
@@ -103,7 +103,7 @@ export function createDirectStripeManager({
     }
 
     pc.ondatachannel = (e) => {
-      if (closed || !stripe.active) {
+      if (closed || !stripe.active || stripe.dc) {
         try { e?.channel?.close?.() } catch {}
         return
       }
@@ -177,7 +177,7 @@ export function createDirectStripeManager({
         })
       } catch {
         // Auxiliary stripe negotiation failure never fails the primary connection.
-        cleanupStripe(stripeId)
+        if (stripe.active) cleanupStripe(stripeId)
       }
     })()
   }
@@ -186,6 +186,10 @@ export function createDirectStripeManager({
     const stripe = stripes.get(msg.stripe_id)
     if (!stripe || !stripe.active || !msg.candidate) return
     if (!stripe.remoteDescSet) {
+      if (stripe.pendingCandidates.length >= 128) {
+        cleanupStripe(msg.stripe_id)
+        return
+      }
       stripe.pendingCandidates.push(msg.candidate)
       return
     }

@@ -66,7 +66,7 @@ test('missing checksum still resolves as done when byte count matches', async ()
 test('streamed downloads use the exact size provided at completion', async () => {
   let finalizeOptions = null
   const pipeline = await makeTestPipeline({
-    header: { name: 'album.zip', size: 0, mimeType: 'application/zip', sha1: '' },
+    header: { name: 'album.zip', batch_id: 'batch', size: 0, mimeType: 'application/zip', sha1: '' },
     sink: {
       finalize: async (options) => {
         finalizeOptions = options
@@ -87,7 +87,7 @@ test('streamed downloads use the exact size provided at completion', async () =>
 test('streamed downloads fail when the exact completion size does not match', async () => {
   let finalizeOptions = null
   const pipeline = await makeTestPipeline({
-    header: { name: 'album.zip', size: 0, mimeType: 'application/zip', sha1: '' },
+    header: { name: 'album.zip', batch_id: 'batch', size: 0, mimeType: 'application/zip', sha1: '' },
     sink: {
       finalize: async (options) => {
         finalizeOptions = options
@@ -124,7 +124,7 @@ test('known-size downloads use the header size when completion omits an override
   assert.equal(finalizeOptions.expectedSize, 3)
 })
 
-test('zero header size remains strict when completion omits an override', async () => {
+test('zero-byte files reject data before saving', async () => {
   let saveCalls = 0
   const pipeline = await createDownloadPipeline({
     header: { name: 'album.zip', size: 0, mimeType: 'application/zip', sha1: '' },
@@ -141,8 +141,7 @@ test('zero header size remains strict when completion omits an override', async 
     clearScheduledTimeout: () => {},
   })
 
-  await pipeline.append(new Uint8Array([1, 2, 3]))
-  const result = await pipeline.complete()
+  const result = await pipeline.append(new Uint8Array([1, 2, 3]))
 
   assert.equal(saveCalls, 0)
   assert.equal(result.ok, false)
@@ -357,4 +356,26 @@ test('explicit failure reports the provided code and message', async () => {
   assert.equal(abortReason, 'transfer-error')
   assert.equal(result.code, 'transfer-error')
   assert.equal(result.statusText, '✗ Agent reported an error')
+})
+
+test('an oversized chunk aborts before any of its bytes reach the sink', async () => {
+  const events = []
+  const pipeline = await makeTestPipeline({
+    header: { size: 3 },
+    sink: {
+      append(bytes) { events.push([...bytes]) },
+      abort(code) { events.push(code) },
+    },
+  })
+  await pipeline.append(new Uint8Array([1, 2]))
+  const result = await pipeline.append(new Uint8Array([3, 4]))
+  await pipeline.append(new Uint8Array([5]))
+  assert.equal(result.code, 'size-mismatch')
+  assert.deepEqual(events, [[1, 2], 'size-mismatch'])
+})
+
+test('invalid size headers fail before opening a download sink', async () => {
+  for (const size of [undefined, -1, 1.2, '3', 2 ** 53]) {
+    await assert.rejects(createDownloadPipeline({ header: { size }, sinkFactory: () => assert.fail() }), RangeError)
+  }
 })

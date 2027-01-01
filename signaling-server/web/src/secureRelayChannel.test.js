@@ -422,3 +422,15 @@ test('closes on the first of 10,000 empty continuations without retaining fragme
   }
   assert.equal(assembler._parts.length, 0)
 })
+
+test('relay closes on a burst exceeding the pending byte or record budget', async () => {
+  for (const [size, count] of [[65540, 512], [32, 2049]]) {
+    const { channel, socket } = await openChannel()
+    const frame = new Uint8Array(size)
+    let reason
+    channel.onclose = error => { reason = error }
+    for (let i = 0; i < count; i++) socket.pushMessage(frame)
+    assert.equal(channel.readyState, 'closed')
+    assert.match(reason.message, /receive queue limit/)
+  }
+})
