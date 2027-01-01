@@ -40,6 +40,8 @@ const (
 	signalingStableThreshold = 10 * time.Second
 	// Per-attempt timeout for signaling reconnect dials.
 	signalingDialTimeout = 15 * time.Second
+	// Bounds relay WebSocket dial, hello write, and Noise handshake.
+	relayStartTimeout = 20 * time.Second
 )
 
 // ErrShareNotFound means the share was removed, for example by the Immich poller.
@@ -223,10 +225,13 @@ type Session struct {
 	mu            sync.Mutex
 }
 
-// CanDownload reports whether the share has remaining download quota.
+// CanDownload reports whether the share is unexpired and has remaining download quota.
 func (s *Session) CanDownload() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.expired() {
+		return false
+	}
 	return s.MaxDownloads <= 0 || s.Downloads+s.inFlightDownloads < s.MaxDownloads
 }
 
@@ -237,10 +242,13 @@ func (s *Session) QuotaExhausted() bool {
 	return s.MaxDownloads > 0 && s.Downloads >= s.MaxDownloads
 }
 
-// ReserveDownload atomically reserves one download slot if quota allows.
+// ReserveDownload atomically reserves one download slot if the share is unexpired and quota allows.
 func (s *Session) ReserveDownload() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.expired() {
+		return false
+	}
 	if s.MaxDownloads > 0 && s.Downloads+s.inFlightDownloads >= s.MaxDownloads {
 		return false
 	}
@@ -713,6 +721,7 @@ func (d *Daemon) activateTransferSession(session *Session, peerID string, route 
 
 	tm.OnDownloadEnded = d.openShare(session, peerID, route)
 	tm.OnPayloadSent = func(n int) { d.meter.Add(route, n) }
+	tm.IsSessionExpired = session.expired
 	tm.OnSessionExpired = func() {
 		msg := map[string]any{"type": "session_expired", "session_id": session.Code}
 		if route == traffic.Direct && peerID != "" {
@@ -884,7 +893,10 @@ func (d *Daemon) handleRelayPrepare(msg signaling.Message) {
 	}
 
 	log.Printf("relay_prepare: starting relay channel for session %s sid=%s", msg.Code, msg.SID)
-	if err := channel.Start(context.Background()); err != nil {
+	startCtx, cancel := context.WithTimeout(context.Background(), relayStartTimeout)
+	err = channel.Start(startCtx)
+	cancel()
+	if err != nil {
 		log.Printf("start relay channel sid=%s: %v", msg.SID, err)
 		removeSessionResource(session, &session.relayChannels, msg.SID, channel)
 		return

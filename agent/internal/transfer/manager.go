@@ -26,6 +26,8 @@ const (
 	maxConcurrentGalleryThumbnails = 6
 	maxAdvertisedGalleryItems      = 65536
 	maxThumbnailBatchSize          = 120
+	maxThumbnailSeenRequestIDs     = 4096
+	maxThumbnailRequestIDLen       = 128
 	defaultThumbnailGrace          = 5 * time.Second
 
 	binaryFrameFileChunk = byte(0x10)
@@ -195,6 +197,7 @@ type Manager struct {
 	thumbnailFallback       *time.Timer
 	thumbnailGrace          time.Duration
 
+	IsSessionExpired   func() bool
 	OnSessionExpired   func()
 	OnDownloadComplete func(bytesTransferred int64)
 	// OnPayloadSent reports payload bytes the transport accepted, once per
@@ -541,7 +544,21 @@ func (m *Manager) finishBulkDownload(operation uint64, totalBytes int64) bool {
 	return true
 }
 
+func (m *Manager) sessionExpired(scope, requestID string) bool {
+	if m.IsSessionExpired == nil || !m.IsSessionExpired() {
+		return false
+	}
+	m.sendError(scope, requestID, "share has expired")
+	if m.OnSessionExpired != nil {
+		m.OnSessionExpired()
+	}
+	return true
+}
+
 func (m *Manager) handleAlbumDownloadRequest(requestID string) {
+	if m.sessionExpired("bulk", requestID) {
+		return
+	}
 	if m.downloadLimitReached(requestID) {
 		return
 	}
@@ -766,8 +783,15 @@ func (m *Manager) startLegacyThumbnailFallback(generation uint64) {
 }
 
 func (m *Manager) handleThumbnailBatchRequest(start, count int, requestID string) {
+	if m.sessionExpired("media", requestID) {
+		return
+	}
 	if requestID == "" {
 		m.sendError("media", requestID, "thumbnail batch request_id required")
+		return
+	}
+	if len(requestID) > maxThumbnailRequestIDLen {
+		m.sendError("media", "", "thumbnail batch request_id invalid")
 		return
 	}
 	if start < 0 || count < 1 || count > maxThumbnailBatchSize {
@@ -785,6 +809,8 @@ func (m *Manager) handleThumbnailBatchRequest(start, count int, requestID string
 		errMsg = "thumbnail batch unavailable after legacy stream started"
 	case seen:
 		errMsg = "thumbnail batch request_id already used"
+	case len(m.thumbnailSeenRequestIDs) >= maxThumbnailSeenRequestIDs:
+		errMsg = "thumbnail batch request limit reached"
 	case m.thumbnailBatchActive:
 		errMsg = "thumbnail batch already active"
 	}
@@ -928,6 +954,9 @@ func (m *Manager) sendThumbnailWithBackpressure(ctx context.Context, generation 
 }
 
 func (m *Manager) handleListRequest(subpath, requestID string) {
+	if m.sessionExpired("connection", requestID) {
+		return
+	}
 	if m.quotaExhaustedReached(requestID) {
 		return
 	}
@@ -945,6 +974,9 @@ func (m *Manager) handleListRequest(subpath, requestID string) {
 }
 
 func (m *Manager) handleFileRequest(filePath, requestID string) {
+	if m.sessionExpired("bulk", requestID) {
+		return
+	}
 	if m.downloadLimitReached(requestID) {
 		return
 	}
@@ -1018,6 +1050,9 @@ func (m *Manager) handleFileRequest(filePath, requestID string) {
 
 func (m *Manager) handleAssetRequest(id, quality, requestID string) {
 	log.Printf("transfer: asset_request id=%s quality=%s", id, quality)
+	if m.sessionExpired("bulk", requestID) {
+		return
+	}
 	if m.downloadLimitReached(requestID) {
 		return
 	}
@@ -1078,6 +1113,9 @@ func (m *Manager) handleAssetRequest(id, quality, requestID string) {
 
 func (m *Manager) handleAssetPreviewRequest(id, quality string, generation int, requestID string) {
 	log.Printf("transfer: asset_preview_request id=%s quality=%s generation=%d", id, quality, generation)
+	if m.sessionExpired("media", requestID) {
+		return
+	}
 	normalized, qualityOK := normalizePreviewQuality(quality)
 	var errMsg string
 	switch {
@@ -1166,6 +1204,9 @@ func (m *Manager) streamBulk(requestID string, operationID uint64, produce func(
 
 func (m *Manager) handleAssetPreviewSeek(id, quality string, startOffset int64, generation int, requestID string, parentOperation uint64) {
 	log.Printf("transfer: asset_preview_seek id=%s start_offset=%d generation=%d", id, startOffset, generation)
+	if m.sessionExpired("media", requestID) {
+		return
+	}
 	normalizedQuality, qualityOK := normalizePreviewQuality(quality)
 	var errMsg string
 	switch {

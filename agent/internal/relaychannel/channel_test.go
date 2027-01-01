@@ -1120,3 +1120,41 @@ func mustInitiate(t *testing.T, ctx context.Context, conn *websocket.Conn, agent
 	}
 	return send, recv
 }
+
+func TestSecureRelayHandshakeTimesOutWithBackgroundContext(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		// Read hello and then stall without sending Noise msg1.
+		_, _, _ = conn.Read(r.Context())
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	ch, err := NewSecureRelayChannel(SecureRelayConfig{
+		RelayURL:         wsURL,
+		RelayJWT:         "token",
+		StaticPrivate:    mustGenerateKey(),
+		HandshakeTimeout: 80 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewSecureRelayChannel: %v", err)
+	}
+
+	start := time.Now()
+	err = ch.Start(context.Background())
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("expected handshake timeout error when peer stalls msg1")
+	}
+	if !strings.Contains(err.Error(), "read msg1") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("handshake took %s, expected prompt timeout", elapsed)
+	}
+}
