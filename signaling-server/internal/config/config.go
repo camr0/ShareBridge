@@ -16,7 +16,7 @@ type Config struct {
 	RelayJWTSecret         string
 	RelayPendingWaitWindow time.Duration
 
-	// SMTP (optional - if absent, email verification is disabled and login is allowed immediately)
+	// SMTP (optional - if absent, password accounts need an admin to mark them verified)
 	SMTPHost     string
 	SMTPPort     string
 	SMTPUser     string

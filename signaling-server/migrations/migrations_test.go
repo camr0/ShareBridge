@@ -237,6 +237,7 @@ func TestMigration8_LockAPIKeysWrites(t *testing.T) {
 	ownerRule := "@request.auth.id != '' && account_id.id = @request.auth.id"
 	apiKeysCol.CreateRule = &ownerRule
 	apiKeysCol.UpdateRule = &ownerRule
+	apiKeysCol.DeleteRule = &ownerRule
 	require.NoError(t, testApp.Save(apiKeysCol))
 
 	require.NoError(t, migrations.LockAPIKeysWrites(testApp))
@@ -251,4 +252,47 @@ func TestMigration8_LockAPIKeysWrites(t *testing.T) {
 
 	// Idempotent: running again should succeed without changing rules.
 	require.NoError(t, migrations.LockAPIKeysWrites(testApp))
+}
+
+func TestMigration9_HardenUsersAndAPIKeys(t *testing.T) {
+	testApp, err := tests.NewTestApp(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { testApp.Cleanup() })
+
+	require.NoError(t, testApp.Bootstrap())
+	require.NoError(t, testApp.RunSystemMigrations())
+	require.NoError(t, migrations.CreateCollections(testApp))
+
+	// Simulate an existing DB created before migration 9.
+	usersCol, err := testApp.FindCollectionByNameOrId("users")
+	require.NoError(t, err)
+	emptyRule := ""
+	usersCol.AuthRule = &emptyRule
+	require.NoError(t, testApp.Save(usersCol))
+
+	apiKeysCol, err := testApp.FindCollectionByNameOrId("api_keys")
+	require.NoError(t, err)
+	ownerRule := "@request.auth.id != '' && account_id.id = @request.auth.id"
+	apiKeysCol.DeleteRule = &ownerRule
+	keyHashField, ok := apiKeysCol.Fields.GetByName("key_hash").(*core.TextField)
+	require.True(t, ok)
+	keyHashField.Hidden = false
+	require.NoError(t, testApp.Save(apiKeysCol))
+
+	require.NoError(t, migrations.HardenUsersAndAPIKeys(testApp))
+
+	usersCol, err = testApp.FindCollectionByNameOrId("users")
+	require.NoError(t, err)
+	require.NotNil(t, usersCol.AuthRule)
+	require.Equal(t, "verified = true", *usersCol.AuthRule)
+
+	apiKeysCol, err = testApp.FindCollectionByNameOrId("api_keys")
+	require.NoError(t, err)
+	require.True(t, apiKeysCol.Fields.GetByName("key_hash").GetHidden())
+	require.Nil(t, apiKeysCol.DeleteRule)
+	require.NotNil(t, apiKeysCol.ListRule)
+	require.NotNil(t, apiKeysCol.ViewRule)
+
+	// Idempotent: running again should succeed without error.
+	require.NoError(t, migrations.HardenUsersAndAPIKeys(testApp))
 }

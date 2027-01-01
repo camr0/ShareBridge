@@ -81,6 +81,7 @@ func createTestUser(app core.App, email string) (*core.Record, error) {
 	user := core.NewRecord(usersCol)
 	user.SetEmail(email)
 	user.SetPassword("testpassword123")
+	user.SetVerified(true)
 	user.Set("password_set", true)
 	user.Set("relay_quota_gb", 50.0)
 	user.Set("current_period_usage_gb", 0.0)

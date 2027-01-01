@@ -33,6 +33,10 @@ toggle and Google/GitHub OAuth providers are applied from the variables above wh
 the server serves. In each provider's console, register the OAuth callback URL
 `https://<host>/oauth2/callback`.
 
+Accounts need a verified email to sign in, manage API keys, or connect an agent.
+Google and GitHub accounts are verified at sign-in. Password accounts need working
+SMTP. Without it, mark each user as verified in the PocketBase dashboard at `/_/`.
+
 **Important:** Generate a secure `RELAY_JWT_SECRET` for production:
 
 ```bash

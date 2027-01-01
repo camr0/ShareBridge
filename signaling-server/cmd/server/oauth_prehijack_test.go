@@ -61,19 +61,38 @@ func TestOAuthSignInEvictsPreHijacker(t *testing.T) {
 	code, _, _ := signIn("github", hijack)
 	require.NotEqual(t, http.StatusOK, code)
 
+	// With verified-only AuthRule, an unverified account planted via OAuth2
+	// cannot sign in (and the transaction rolls back the unverified create).
 	users.CreateRule = types.Pointer("")
 	require.NoError(t, app.Save(users))
-	code, planted, attackerToken := signIn("github", hijack)
-	require.Equal(t, http.StatusOK, code)
-	require.Equal(t, "victim@example.com", planted.Email())
-	require.False(t, planted.Verified())
+	code, _, attackerToken := signIn("github", hijack)
+	require.Equal(t, http.StatusForbidden, code)
+	require.Empty(t, attackerToken)
+	_, err = app.FindAuthRecordByEmail("users", "victim@example.com")
+	require.Error(t, err)
+
+	// If an unverified account already exists in DB (e.g. pre-existing signup
+	// or attacker's prior provider link), the victim's verified OAuth2 sign-in
+	// still evicts the attacker's password and rotates tokens.
+	planted := core.NewRecord(users)
+	planted.SetEmail("victim@example.com")
+	planted.SetPassword("attacker-password")
+	require.NoError(t, app.Save(planted))
+	attackerLink := core.NewExternalAuth(app)
+	attackerLink.SetCollectionRef(users.Id)
+	attackerLink.SetRecordRef(planted.Id)
+	attackerLink.SetProvider("github")
+	attackerLink.SetProviderId("666")
+	require.NoError(t, app.Save(attackerLink))
+	preToken, err := planted.NewAuthToken()
+	require.NoError(t, err)
 
 	code, victim, _ := signIn("google", `{}`)
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, planted.Id, victim.Id)
 	require.True(t, victim.Verified())
 	require.False(t, victim.ValidatePassword("attacker-password"))
-	_, err = app.FindAuthRecordByToken(attackerToken, core.TokenTypeAuth)
+	_, err = app.FindAuthRecordByToken(preToken, core.TokenTypeAuth)
 	require.Error(t, err)
 
 	_, attacker, _ := signIn("github", `{}`)

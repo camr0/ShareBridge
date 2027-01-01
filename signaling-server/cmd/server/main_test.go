@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -451,4 +453,151 @@ func TestExpiredSharesDoNotPromptForPassword(t *testing.T) {
 			require.Equal(t, "noindex", rec.Header().Get("X-Robots-Tag"))
 		})
 	}
+}
+
+func TestUsersQuotaFieldsLockedOnUpdateRequest(t *testing.T) {
+	app, mux := setupRouterForTest(t)
+	bindPasswordSetHooks(app)
+	bindQuotaFieldLockHooks(app)
+
+	user := createServerTestUser(t, app, "quota-lock@example.com")
+	start := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(30 * 24 * time.Hour)
+	user.SetVerified(true)
+	user.Set("relay_quota_gb", 50.0)
+	user.Set("current_period_usage_gb", 12.5)
+	user.Set("quota_period_start", start)
+	user.Set("quota_period_end", end)
+	user.Set("turn_baseline_bytes", 1024.0)
+	require.NoError(t, app.Save(user))
+
+	userToken, err := user.NewAuthToken()
+	require.NoError(t, err)
+
+	// Non-superuser PATCH attempting to overwrite and increment quota fields.
+	body := `{"relay_quota_gb":9999,"current_period_usage_gb":0,"quota_period_start":"2030-01-01 00:00:00.000Z","quota_period_end":"2030-02-01 00:00:00.000Z","turn_baseline_bytes":0}`
+	req := httptest.NewRequest(http.MethodPatch, "/api/collections/users/records/"+user.Id, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+userToken)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	reloaded, err := app.FindRecordById("users", user.Id)
+	require.NoError(t, err)
+	require.Equal(t, 50.0, reloaded.GetFloat("relay_quota_gb"))
+	require.Equal(t, 12.5, reloaded.GetFloat("current_period_usage_gb"))
+	require.Equal(t, start.Unix(), reloaded.GetDateTime("quota_period_start").Time().Unix())
+	require.Equal(t, end.Unix(), reloaded.GetDateTime("quota_period_end").Time().Unix())
+	require.Equal(t, 1024.0, reloaded.GetFloat("turn_baseline_bytes"))
+
+	// PocketBase numeric modifier syntax must also be blocked for non-superusers.
+	modReq := httptest.NewRequest(http.MethodPatch, "/api/collections/users/records/"+user.Id, strings.NewReader(`{"relay_quota_gb+":500,"current_period_usage_gb-":12.5}`))
+	modReq.Header.Set("Authorization", "Bearer "+userToken)
+	modReq.Header.Set("Content-Type", "application/json")
+	modRec := httptest.NewRecorder()
+	mux.ServeHTTP(modRec, modReq)
+	require.Equal(t, http.StatusOK, modRec.Code, modRec.Body.String())
+
+	reloaded, err = app.FindRecordById("users", user.Id)
+	require.NoError(t, err)
+	require.Equal(t, 50.0, reloaded.GetFloat("relay_quota_gb"))
+	require.Equal(t, 12.5, reloaded.GetFloat("current_period_usage_gb"))
+
+	// Superuser updates remain allowed.
+	superusersCol, err := app.FindCollectionByNameOrId(core.CollectionNameSuperusers)
+	require.NoError(t, err)
+	superuser := core.NewRecord(superusersCol)
+	superuser.SetEmail("admin-quota@example.com")
+	superuser.SetPassword("adminpassword123")
+	require.NoError(t, app.Save(superuser))
+	suToken, err := superuser.NewAuthToken()
+	require.NoError(t, err)
+
+	suReq := httptest.NewRequest(http.MethodPatch, "/api/collections/users/records/"+user.Id, strings.NewReader(`{"relay_quota_gb":200,"current_period_usage_gb":0}`))
+	suReq.Header.Set("Authorization", "Bearer "+suToken)
+	suReq.Header.Set("Content-Type", "application/json")
+	suRec := httptest.NewRecorder()
+	mux.ServeHTTP(suRec, suReq)
+	require.Equal(t, http.StatusOK, suRec.Code, suRec.Body.String())
+
+	reloaded, err = app.FindRecordById("users", user.Id)
+	require.NoError(t, err)
+	require.Equal(t, 200.0, reloaded.GetFloat("relay_quota_gb"))
+	require.Equal(t, 0.0, reloaded.GetFloat("current_period_usage_gb"))
+}
+
+func TestAPIKeysHiddenKeyHashAndDeleteDenied(t *testing.T) {
+	app, mux := setupRouterForTest(t)
+
+	user := createServerTestUser(t, app, "apikeys-hardened@example.com")
+	user.SetVerified(true)
+	require.NoError(t, app.Save(user))
+	token, err := user.NewAuthToken()
+	require.NoError(t, err)
+
+	apiKey := createServerTestAPIKey(t, app, user.Id)
+	apiKey.Set("key_hash", "$2a$10$hiddenhashvalue00000000000000000000000000000000000000")
+	require.NoError(t, app.Save(apiKey))
+
+	// GET single key must not expose key_hash.
+	viewReq := httptest.NewRequest(http.MethodGet, "/api/collections/api_keys/records/"+apiKey.Id, nil)
+	viewReq.Header.Set("Authorization", "Bearer "+token)
+	viewRec := httptest.NewRecorder()
+	mux.ServeHTTP(viewRec, viewReq)
+	require.Equal(t, http.StatusOK, viewRec.Code, viewRec.Body.String())
+	require.NotContains(t, viewRec.Body.String(), "key_hash")
+	require.NotContains(t, viewRec.Body.String(), "hiddenhashvalue")
+
+	// GET list must not expose key_hash.
+	listReq := httptest.NewRequest(http.MethodGet, "/api/collections/api_keys/records", nil)
+	listReq.Header.Set("Authorization", "Bearer "+token)
+	listRec := httptest.NewRecorder()
+	mux.ServeHTTP(listRec, listReq)
+	require.Equal(t, http.StatusOK, listRec.Code, listRec.Body.String())
+	require.NotContains(t, listRec.Body.String(), "key_hash")
+	require.NotContains(t, listRec.Body.String(), "hiddenhashvalue")
+
+	// Direct REST DELETE must be denied and leave the record intact.
+	delReq := httptest.NewRequest(http.MethodDelete, "/api/collections/api_keys/records/"+apiKey.Id, nil)
+	delReq.Header.Set("Authorization", "Bearer "+token)
+	delRec := httptest.NewRecorder()
+	mux.ServeHTTP(delRec, delReq)
+	require.NotEqual(t, http.StatusNoContent, delRec.Code, delRec.Body.String())
+	require.NotEqual(t, http.StatusOK, delRec.Code, delRec.Body.String())
+
+	stillThere, err := app.FindRecordById("api_keys", apiKey.Id)
+	require.NoError(t, err)
+	require.Equal(t, apiKey.Id, stillThere.Id)
+}
+
+func TestUnverifiedUserCannotPasswordLogin(t *testing.T) {
+	app, mux := setupRouterForTest(t)
+
+	user := createServerTestUser(t, app, "unverified-login@example.com")
+	require.False(t, user.Verified())
+
+	login := func() (int, string) {
+		body := `{"identity":"unverified-login@example.com","password":"testpassword123"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/collections/users/auth-with-password", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		var resp struct {
+			Token string `json:"token"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		return rec.Code, resp.Token
+	}
+
+	code, token := login()
+	require.Equal(t, http.StatusForbidden, code)
+	require.Empty(t, token)
+
+	user.SetVerified(true)
+	require.NoError(t, app.Save(user))
+
+	code, token = login()
+	require.Equal(t, http.StatusOK, code)
+	require.NotEmpty(t, token)
 }

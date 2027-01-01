@@ -149,6 +149,7 @@ func APIKeyAuth(app core.App) func(http.Handler) http.Handler {
 
 // APIKeyAuthWithOptions extracts and validates an API key in <record_id>.<secret> format,
 // bounding concurrent bcrypt comparisons to protect against CPU denial of service.
+// Returns 403 if the owning account's email is not verified.
 func APIKeyAuthWithOptions(app core.App, opts APIKeyAuthOptions) func(http.Handler) http.Handler {
 	limiter := newBcryptLimiter(opts)
 	return func(next http.Handler) http.Handler {
@@ -199,6 +200,28 @@ func APIKeyAuthWithOptions(app core.App, opts APIKeyAuthOptions) func(http.Handl
 				return
 			}
 
+			// Get account_id from the relation field
+			accountID := ""
+			if relRecord := record.ExpandedOne("account_id"); relRecord != nil {
+				accountID = relRecord.Id
+			} else {
+				// Fallback: get the raw value if expansion didn't work
+				accountID = record.GetString("account_id")
+			}
+			if accountID == "" {
+				http.Error(w, `{"error":"invalid api_key"}`, http.StatusUnauthorized)
+				return
+			}
+			user, err := app.FindRecordById("users", accountID)
+			if err != nil {
+				http.Error(w, `{"error":"invalid api_key"}`, http.StatusUnauthorized)
+				return
+			}
+			if !user.Verified() {
+				http.Error(w, `{"error":"email verification required"}`, http.StatusForbidden)
+				return
+			}
+
 			// Update only last_used_at for active keys so a concurrent revocation
 			// during bcrypt verification cannot be overwritten by a stale save.
 			if active, err := updateAPIKeyLastUsed(app, record.Id, types.NowDateTime()); err != nil {
@@ -207,15 +230,6 @@ func APIKeyAuthWithOptions(app core.App, opts APIKeyAuthOptions) func(http.Handl
 			} else if !active {
 				http.Error(w, `{"error":"api_key inactive"}`, http.StatusUnauthorized)
 				return
-			}
-
-			// Get account_id from the relation field
-			accountID := ""
-			if relRecord := record.ExpandedOne("account_id"); relRecord != nil {
-				accountID = relRecord.Id
-			} else {
-				// Fallback: get the raw value if expansion didn't work
-				accountID = record.GetString("account_id")
 			}
 
 			// Store api_key_id and account_id in request context

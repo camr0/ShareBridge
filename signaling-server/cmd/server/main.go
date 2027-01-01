@@ -128,6 +128,7 @@ func main() {
 		})
 
 		bindPasswordSetHooks(app)
+		bindQuotaFieldLockHooks(app)
 
 		log.Printf("signaling server listening on :%s", cfg.Port)
 		log.Printf("pocketbase data dir: %s", cfg.DataDir)
