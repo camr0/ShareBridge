@@ -144,7 +144,7 @@ func TestBrowserLaunchesAndEvaluates(t *testing.T) {
 	}
 	defer b.close()
 
-	if err := chromedp.Run(b.ctx, chromedp.Navigate("data:text/html,<title>benchdirect</title>")); err != nil {
+	if err := chromedp.Do(b.ctx, chromedp.Navigate("data:text/html,<title>benchdirect</title>")); err != nil {
 		t.Fatal(err)
 	}
 	var title string
@@ -171,7 +171,7 @@ func TestPageContract(t *testing.T) {
 	ts := httptest.NewServer(http.FileServer(http.Dir("web")))
 	defer ts.Close()
 
-	if err := chromedp.Run(b.ctx, chromedp.Navigate(ts.URL)); err != nil {
+	if err := chromedp.Do(b.ctx, chromedp.Navigate(ts.URL)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -197,10 +197,10 @@ func TestPageContract(t *testing.T) {
 		t.Fatalf("summary = %+v, want zeros", summary)
 	}
 
-	var keysJSON string
-	if err := chromedp.Run(b.ctx,
-		chromedp.Evaluate(`JSON.stringify(Object.keys(window.__benchSummary()).sort())`, &keysJSON),
-	); err != nil {
+	keysJSON, err := chromedp.Run(b.ctx,
+		chromedp.Evaluate[string](`JSON.stringify(Object.keys(window.__benchSummary()).sort())`),
+	)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if keysJSON != `["elapsedMs","mbps","perConn","received","samples","wallMbps","wallMs"]` {

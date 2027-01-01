@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os/exec"
 
@@ -43,7 +44,14 @@ func startBrowser(parent context.Context) (*browserSession, error) {
 }
 
 func (b *browserSession) eval(expr string, res interface{}) error {
-	return chromedp.Run(b.ctx, chromedp.Evaluate(expr, res))
+	raw, err := chromedp.Run(b.ctx, chromedp.Evaluate[[]byte](expr))
+	if err != nil {
+		return err
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	return json.Unmarshal(raw, res)
 }
 
 func (b *browserSession) close() { b.cancel() }

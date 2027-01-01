@@ -290,7 +290,7 @@ func runRaw(ctx context.Context, cfg runConfig) (rawResult, error) {
 		return res, fmt.Errorf("start browser: %w", err)
 	}
 	defer b.close()
-	if err := chromedp.Run(b.ctx, chromedp.Navigate(baseURL)); err != nil {
+	if err := chromedp.Do(b.ctx, chromedp.Navigate(baseURL)); err != nil {
 		return res, fmt.Errorf("navigate browser: %w", err)
 	}
 
