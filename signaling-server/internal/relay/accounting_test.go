@@ -237,3 +237,25 @@ func TestApplyRelayBytes_ConcurrentIncrements(t *testing.T) {
 		t.Errorf("usage = %v, expected ~%v (lost updates detected)", usage, expected)
 	}
 }
+
+func TestEnsureCurrentQuotaPeriod_RollsExpiredPeriod(t *testing.T) {
+	app, cleanup := setupRelayTestApp(t)
+	defer cleanup()
+
+	user, err := createRelayTestAccountWithQuota(app, "ensure-roll@example.com", 50.0, 50.0)
+	require.NoError(t, err)
+	now := time.Now().UTC().Truncate(time.Second)
+	user.Set("quota_period_start", now.Add(-30*24*time.Hour))
+	user.Set("quota_period_end", now)
+	require.NoError(t, app.Save(user))
+
+	record, err := relay.EnsureCurrentQuotaPeriod(app, user.Id, now)
+	require.NoError(t, err)
+	require.Equal(t, 0.0, record.GetFloat("current_period_usage_gb"))
+	require.True(t, record.GetDateTime("quota_period_end").Time().After(now))
+
+	bw, err := app.FindRecordsByFilter("bandwidth_usage", "account_id = {:id}", "", 10, 0, map[string]any{"id": user.Id})
+	require.NoError(t, err)
+	require.Len(t, bw, 1)
+	require.Equal(t, int64(50_000_000_000), int64(bw[0].GetFloat("bytes_transferred")))
+}

@@ -37,6 +37,7 @@ type PendingSession struct {
 type Registry struct {
 	mu            sync.Mutex
 	pendingWindow time.Duration
+	now           func() time.Time
 	sessions      map[string]*sessionEntry
 	spentJTI      map[string]time.Time
 	accounts      map[string]*accountQuota
@@ -55,7 +56,21 @@ func (a *accountQuota) usedBytes() int64 {
 	return a.persistedBytes + a.inFlightBytes + a.flushingBytes
 }
 
-func (a *accountQuota) syncPersisted(persistedBytes int64, periodEnd time.Time) {
+func (a *accountQuota) rollIfExpired(now time.Time) {
+	if !a.periodEnd.IsZero() && !now.Before(a.periodEnd) {
+		a.persistedBytes = 0
+	}
+}
+
+func (a *accountQuota) syncPersisted(persistedBytes int64, periodEnd, now time.Time) {
+	a.rollIfExpired(now)
+	if !periodEnd.IsZero() && !now.Before(periodEnd) {
+		if !a.hasQuota || periodEnd.After(a.periodEnd) {
+			a.periodEnd = periodEnd
+			a.persistedBytes = 0
+		}
+		return
+	}
 	if !a.hasQuota || periodEnd.After(a.periodEnd) {
 		a.persistedBytes = persistedBytes
 		a.periodEnd = periodEnd
@@ -64,8 +79,8 @@ func (a *accountQuota) syncPersisted(persistedBytes int64, periodEnd time.Time) 
 	}
 }
 
-func (a *accountQuota) sync(limitBytes, persistedBytes int64, periodEnd time.Time) {
-	a.syncPersisted(persistedBytes, periodEnd)
+func (a *accountQuota) sync(limitBytes, persistedBytes int64, periodEnd, now time.Time) {
+	a.syncPersisted(persistedBytes, periodEnd, now)
 	a.limitBytes = limitBytes
 	a.hasQuota = true
 }
@@ -84,10 +99,29 @@ type sessionEntry struct {
 func NewRegistry(pendingWindow time.Duration) *Registry {
 	return &Registry{
 		pendingWindow: pendingWindow,
+		now:           time.Now,
 		sessions:      make(map[string]*sessionEntry),
 		spentJTI:      make(map[string]time.Time),
 		accounts:      make(map[string]*accountQuota),
 	}
+}
+
+// SetClock overrides the clock used for quota period expiry checks.
+func (r *Registry) SetClock(now func() time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if now == nil {
+		r.now = time.Now
+		return
+	}
+	r.now = now
+}
+
+func (r *Registry) currentTimeLocked() time.Time {
+	if r.now != nil {
+		return r.now()
+	}
+	return time.Now()
 }
 
 func (r *Registry) accountLocked(accountID string) *accountQuota {
@@ -118,7 +152,7 @@ func (r *Registry) TryCreatePendingSession(session PendingSession, limitBytes, p
 	defer r.mu.Unlock()
 	if session.AccountID != "" {
 		acct := r.accountLocked(session.AccountID)
-		acct.sync(limitBytes, persistedBytes, periodEnd)
+		acct.sync(limitBytes, persistedBytes, periodEnd, now)
 		if acct.usedBytes() >= acct.limitBytes {
 			return ErrQuotaExceeded
 		}
@@ -268,6 +302,7 @@ func (r *Registry) TryAddForwardedBytes(sid string, n int64) error {
 	}
 	if entry.session.AccountID != "" {
 		acct := r.accountLocked(entry.session.AccountID)
+		acct.rollIfExpired(r.currentTimeLocked())
 		if acct.hasQuota {
 			used := acct.usedBytes()
 			if used >= acct.limitBytes || n > acct.limitBytes-used {
@@ -319,7 +354,7 @@ func (r *Registry) FinishFlush(accountID string, flushedBytes, persistedBytes in
 		acct.flushingBytes = 0
 	}
 	if applied && acct.hasQuota {
-		acct.syncPersisted(persistedBytes, periodEnd)
+		acct.syncPersisted(persistedBytes, periodEnd, r.currentTimeLocked())
 	}
 }
 

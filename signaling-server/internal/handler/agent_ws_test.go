@@ -665,3 +665,26 @@ func TestAgentWS_AuthOK_RejectsConcurrentSessionWhenInFlightExhaustsQuota(t *tes
 	require.NoError(t, err)
 	assert.Contains(t, string(policy2), `"relay_allowed":false`)
 }
+
+func TestAgentWS_AuthOK_ExpiredPeriodRollsOverAndAllowsRelay(t *testing.T) {
+	agentConn, browserConn, _ := setupAuthOKFlow(t, authOKFixture{
+		email: "expiredquota@example.com", code: "EXPQUOTA1", agentID: "agent-expquota",
+		relayStaticPub: "04abcd", enableRelay: true,
+		configureUser: func(user *core.Record) {
+			user.Set("relay_quota_gb", 1.0)
+			user.Set("current_period_usage_gb", 1.0)
+			user.Set("quota_period_start", time.Now().UTC().Add(-31*24*time.Hour))
+			user.Set("quota_period_end", time.Now().UTC().Add(-time.Hour))
+		},
+	})
+	ctx := context.Background()
+
+	_, agentRelayPrepare, err := agentConn.Read(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, string(agentRelayPrepare), `"type":"relay_prepare"`)
+
+	_, browserRelayPolicy, err := browserConn.Read(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, string(browserRelayPolicy), `"type":"relay_policy"`)
+	assert.Contains(t, string(browserRelayPolicy), `"relay_allowed":true`)
+}

@@ -182,7 +182,8 @@ func handleAuthOK(ctx context.Context, conn *websocket.Conn, h *hub.Hub, app cor
 		browserJWT   string
 	)
 	if reg != nil && cfg.RelayJWTSecret != "" && expectedStaticPub != "" {
-		accountRecord, err := app.FindRecordById("users", accountID)
+		now := time.Now().UTC()
+		accountRecord, err := relay.EnsureCurrentQuotaPeriod(app, accountID, now)
 		if err != nil {
 			log.Printf("agent_ws: auth_ok account lookup failed for account %s: %v", accountID, err)
 			return
@@ -191,7 +192,7 @@ func handleAuthOK(ctx context.Context, conn *websocket.Conn, h *hub.Hub, app cor
 		persistedBytes := int64(accountRecord.GetFloat("current_period_usage_gb") * relay.GB)
 		periodEnd := accountRecord.GetDateTime("quota_period_end").Time()
 
-		sid, jti, now := relay.NewSID(), relay.NewJTI(), time.Now().UTC()
+		sid, jti := relay.NewSID(), relay.NewJTI()
 		expiresAt := now.Add(relay.TokenLifetime)
 
 		err = reg.TryCreatePendingSession(relay.PendingSession{

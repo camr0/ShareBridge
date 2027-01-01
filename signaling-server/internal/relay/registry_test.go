@@ -797,3 +797,111 @@ func TestRegistry_FinishFlushFailedDBWriteDecrementsFlushingOnly(t *testing.T) {
 		t.Fatalf("expected ErrQuotaExceeded at 500, got %v", err)
 	}
 }
+
+func TestRegistry_ExpiredPeriodAllowsAdmissionWhenPersistedEqualsLimit(t *testing.T) {
+	reg := relay.NewRegistry(2 * time.Second)
+	now := time.Unix(1_800_000_000, 0)
+	reg.SetClock(func() time.Time { return now })
+	expiredEnd := now.Add(-time.Hour)
+	const limit = int64(1000)
+
+	if err := reg.TryCreatePendingSession(relay.PendingSession{
+		SID:       "sid-exp-admit",
+		AccountID: "acct-exp-admit",
+		JTI:       "jti-exp-admit",
+		ExpiresAt: now.Add(2 * time.Minute),
+	}, limit, limit, expiredEnd, now); err != nil {
+		t.Fatalf("expected admission when periodEnd is in the past, got %v", err)
+	}
+
+	if err := reg.TryCreatePendingSession(relay.PendingSession{
+		SID:       "sid-exp-exact",
+		AccountID: "acct-exp-exact",
+		JTI:       "jti-exp-exact",
+		ExpiresAt: now.Add(2 * time.Minute),
+	}, limit, limit, now, now); err != nil {
+		t.Fatalf("expected admission when now equals periodEnd, got %v", err)
+	}
+}
+
+func TestRegistry_TryAddForwardedBytesRollsOverExpiredPeriod(t *testing.T) {
+	reg := relay.NewRegistry(2 * time.Second)
+	now := time.Unix(1_800_000_000, 0)
+	reg.SetClock(func() time.Time { return now })
+	period1 := now.Add(time.Minute)
+	const limit = int64(1000)
+
+	if err := reg.TryCreatePendingSession(relay.PendingSession{
+		SID:       "sid-exp-fwd",
+		AccountID: "acct-exp-fwd",
+		JTI:       "jti-exp-fwd",
+		ExpiresAt: now.Add(5 * time.Minute),
+	}, limit, 900, period1, now); err != nil {
+		t.Fatal(err)
+	}
+
+	// Before expiry, 200 bytes exceeds 900/1000.
+	if err := reg.TryAddForwardedBytes("sid-exp-fwd", 200); err != relay.ErrQuotaExceeded {
+		t.Fatalf("expected ErrQuotaExceeded before periodEnd, got %v", err)
+	}
+
+	// Advance clock to period1: expired persistedBytes (900) must not block 200 bytes.
+	now = period1
+	if err := reg.TryAddForwardedBytes("sid-exp-fwd", 200); err != nil {
+		t.Fatalf("expected TryAddForwardedBytes to succeed after period rollover, got %v", err)
+	}
+
+	// In-flight bytes (200) must still be enforced against the limit (1000).
+	if err := reg.TryAddForwardedBytes("sid-exp-fwd", 801); err != relay.ErrQuotaExceeded {
+		t.Fatalf("expected ErrQuotaExceeded when in-flight exceeds limit, got %v", err)
+	}
+	if err := reg.TryAddForwardedBytes("sid-exp-fwd", 800); err != nil {
+		t.Fatalf("expected remaining 800 in-flight bytes to succeed, got %v", err)
+	}
+}
+
+func TestRegistry_LateFinishFlushWithExpiredPeriodDoesNotResurrectPersistedBytes(t *testing.T) {
+	reg := relay.NewRegistry(2 * time.Second)
+	now := time.Unix(1_800_000_000, 0)
+	reg.SetClock(func() time.Time { return now })
+	period1 := now.Add(time.Minute)
+	const limit = int64(1000)
+
+	if err := reg.TryCreatePendingSession(relay.PendingSession{
+		SID:       "sid-late-1",
+		AccountID: "acct-late",
+		JTI:       "jti-late-1",
+		ExpiresAt: now.Add(5 * time.Minute),
+	}, limit, 800, period1, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.TryAddForwardedBytes("sid-late-1", 100); err != nil {
+		t.Fatal(err)
+	}
+	acctID, flushed, err := reg.CloseSessionForFlush("sid-late-1")
+	if err != nil || flushed != 100 {
+		t.Fatalf("CloseSessionForFlush = (%q, %d, %v), want (acct-late, 100, nil)", acctID, flushed, err)
+	}
+
+	// Period expires before the flush finishes.
+	now = period1.Add(time.Second)
+
+	// Late flush finishes carrying expired period1 with persistedBytes=900.
+	reg.FinishFlush(acctID, flushed, 900, period1, true)
+
+	// Must not resurrect 900 bytes from expired period1: a full 1000 bytes must be available.
+	if err := reg.TryCreatePendingSession(relay.PendingSession{
+		SID:       "sid-late-2",
+		AccountID: "acct-late",
+		JTI:       "jti-late-2",
+		ExpiresAt: now.Add(5 * time.Minute),
+	}, limit, 900, period1, now); err != nil {
+		t.Fatalf("expected admission after late expired flush, got %v", err)
+	}
+	if err := reg.TryAddForwardedBytes("sid-late-2", 1000); err != nil {
+		t.Fatalf("expected full 1000 bytes in fresh period, got %v", err)
+	}
+	if err := reg.TryAddForwardedBytes("sid-late-2", 1); err != relay.ErrQuotaExceeded {
+		t.Fatalf("expected ErrQuotaExceeded at 1000, got %v", err)
+	}
+}

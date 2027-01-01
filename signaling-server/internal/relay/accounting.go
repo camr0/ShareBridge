@@ -12,22 +12,30 @@ const (
 	QuotaPeriodDays = 30
 )
 
+// EnsureCurrentQuotaPeriod loads the user record and rolls over an expired
+// quota period so admission and accounting see fresh period bounds and usage.
+func EnsureCurrentQuotaPeriod(app core.App, accountID string, now time.Time) (*core.Record, error) {
+	record, err := app.FindRecordById("users", accountID)
+	if err != nil {
+		return nil, err
+	}
+	if periodEnd := record.GetDateTime("quota_period_end").Time(); !periodEnd.IsZero() && !now.Before(periodEnd) {
+		if err := rollQuotaPeriod(app, record, now); err != nil {
+			return nil, err
+		}
+	}
+	return record, nil
+}
+
 // ApplyRelayBytes adds forwarded bytes to the user's current_period_usage_gb,
 // rolling over and archiving expired quota periods first. It returns the
 // post-commit persisted byte count and quota period end for in-memory sync.
 func ApplyRelayBytes(app core.App, accountID string, forwardedBytes int64, now time.Time) (int64, time.Time, error) {
-	record, err := app.FindRecordById("users", accountID)
-	if err != nil {
+	if _, err := EnsureCurrentQuotaPeriod(app, accountID, now); err != nil {
 		return 0, time.Time{}, err
 	}
 
-	if periodEnd := record.GetDateTime("quota_period_end").Time(); !periodEnd.IsZero() && now.After(periodEnd) {
-		if err := rollQuotaPeriod(app, record, now); err != nil {
-			return 0, time.Time{}, err
-		}
-	}
-
-	_, err = app.DB().NewQuery("UPDATE users SET current_period_usage_gb = current_period_usage_gb + {:inc} WHERE id = {:id}").
+	_, err := app.DB().NewQuery("UPDATE users SET current_period_usage_gb = current_period_usage_gb + {:inc} WHERE id = {:id}").
 		Bind(map[string]any{"inc": float64(forwardedBytes) / GB, "id": accountID}).
 		Execute()
 	if err != nil {
