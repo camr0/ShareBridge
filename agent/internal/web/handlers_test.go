@@ -1,6 +1,29 @@
 package web
 
-import "testing"
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"sharebridge/agent/internal/config"
+)
+
+func TestPagesRenderCurrentConnectionStatus(t *testing.T) {
+	ws, err := NewWebServer(newMockDaemon(&config.Config{}), "127.0.0.1", 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	ws.registerRoutes(mux)
+	for _, path := range []string{"/", "/history", "/settings"} {
+		recorder := httptest.NewRecorder()
+		mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+		if !strings.Contains(recorder.Body.String(), "● Connected</span>") {
+			t.Errorf("GET %s did not render the connected status", path)
+		}
+	}
+}
 
 func TestDerivePublicURLUsesImmichGalleryRoute(t *testing.T) {
 	got := derivePublicURL("wss://sharebridge.app/ws", "IMMICHKEY", "immich")

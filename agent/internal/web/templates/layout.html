@@ -32,7 +32,7 @@
                     hx-get="/api/status"
                     hx-trigger="load, every 5s"
                     hx-swap="innerHTML">
-                    <span class="status-chip status-chip-unknown">● Connecting...</span>
+                    {{.StatusChip}}
                 </li>
                 <li class="theme-item">
                     <div class="theme-switch" role="group" aria-label="Theme">

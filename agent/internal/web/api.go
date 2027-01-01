@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html/template"
 	"net/http"
 	"net/url"
 	"os"
@@ -115,13 +116,17 @@ func (ws *WebServer) setShareModeHandler(w http.ResponseWriter, r *http.Request)
 }
 
 func (ws *WebServer) statusHandler(w http.ResponseWriter, r *http.Request) {
+	writeHTML(w, string(ws.statusChip()))
+}
+
+func (ws *WebServer) statusChip() template.HTML {
 	switch {
 	case ws.daemon == nil:
-		writeHTML(w, `<span class="status-chip status-chip-offline">● Offline</span>`)
+		return `<span class="status-chip status-chip-offline">● Offline</span>`
 	case ws.daemon.IsConnected():
-		writeHTML(w, `<span class="status-chip status-chip-online">● Connected</span>`)
+		return `<span class="status-chip status-chip-online">● Connected</span>`
 	default:
-		writeHTML(w, `<span class="status-chip status-chip-unknown">● Connecting...</span>`)
+		return `<span class="status-chip status-chip-unknown">● Connecting...</span>`
 	}
 }
 
