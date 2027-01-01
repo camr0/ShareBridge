@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -56,6 +57,10 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 		apiKeyID := sessionRecord.GetString("api_key_id")
 		connID := generateConnID()
 		if err := sessionHub.PairSession(sessionCode, connID, apiKeyID, browserConn); err != nil {
+			if errors.Is(err, hub.ErrTooManyPending) {
+				closeWSError(ctx, sessionHub, browserConn, websocket.StatusPolicyViolation, "too many pending connections", "too many pending connections")
+				return
+			}
 			closeWSError(ctx, sessionHub, browserConn, websocket.StatusNormalClosure, "agent not connected", "agent not connected")
 			return
 		}
@@ -82,7 +87,7 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 		}
 
 		allowAuth := func() bool {
-			if sessionHub.AllowAuthMessage(apiKeyID, time.Now()) {
+			if sessionHub.AllowShareAuthMessage(apiKeyID, sessionCode, time.Now()) {
 				return true
 			}
 			closeWSError(ctx, sessionHub, browserConn, websocket.StatusPolicyViolation, "Too many connection attempts. Try again shortly.", "connection limit")

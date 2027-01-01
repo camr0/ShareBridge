@@ -239,6 +239,7 @@ func handleAuthOK(ctx context.Context, conn *websocket.Conn, h *hub.Hub, app cor
 		log.Printf("agent_ws: relay session prepared: sid=%s code=%s agent_id=%s", sid, msg.Code, agentID)
 	}
 
+	h.MarkBrowserAuthenticated(apiKeyID, conn, msg.ConnID)
 	h.ForwardToBrowserByConnID(ctx, apiKeyID, conn, msg.ConnID, map[string]any{
 		"type":          "relay_policy",
 		"token":         browserJWT,

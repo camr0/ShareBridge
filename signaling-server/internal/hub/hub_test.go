@@ -382,3 +382,149 @@ func TestAgentAuthBudget(t *testing.T) {
 	require.True(t, h.AllowAuthMessage("first", now.Add(500*time.Millisecond)))
 	require.False(t, h.AllowAuthMessage("first", now.Add(500*time.Millisecond)))
 }
+
+func TestShareAuthFailurePersistsAcrossReconnects(t *testing.T) {
+	h := New()
+	current := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	h.nowFn = func() time.Time { return current }
+
+	agentConn := new(websocket.Conn)
+	h.RegisterAgent("owner", agentConn)
+	h.RegisterCode("share1", "owner")
+	h.RegisterCode("share2", "owner")
+
+	require.NoError(t, h.PairSession("share1", "conn-1", "owner", new(websocket.Conn)))
+	require.Equal(t, 1, h.IncrementAuthFailure("owner", agentConn, "conn-1"))
+	require.Equal(t, 2, h.IncrementAuthFailure("owner", agentConn, "conn-1"))
+	h.UnregisterBrowserConn("conn-1")
+
+	require.NoError(t, h.PairSession("share1", "conn-2", "owner", new(websocket.Conn)))
+	require.Equal(t, 3, h.IncrementAuthFailure("owner", agentConn, "conn-2"))
+	require.Equal(t, 1, h.IncrementImmichAuthFailure("owner", agentConn, "conn-2"))
+
+	require.NoError(t, h.PairSession("share2", "conn-other", "owner", new(websocket.Conn)))
+	require.Equal(t, 1, h.IncrementAuthFailure("owner", agentConn, "conn-other"))
+
+	current = current.Add(shareFailWindow)
+	require.NoError(t, h.PairSession("share1", "conn-3", "owner", new(websocket.Conn)))
+	require.Equal(t, 1, h.IncrementAuthFailure("owner", agentConn, "conn-3"))
+}
+
+func TestShareAuthFailureStateBounded(t *testing.T) {
+	h := New()
+	current := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	h.nowFn = func() time.Time { return current }
+
+	agentConn := new(websocket.Conn)
+	h.RegisterAgent("owner", agentConn)
+	for i := range maxTrackedShareEntries + 5 {
+		code := time.Duration(i).String()
+		connID := "conn-" + code
+		h.RegisterCode(code, "owner")
+		require.NoError(t, h.PairSession(code, connID, "owner", new(websocket.Conn)))
+		require.Equal(t, 1, h.IncrementAuthFailure("owner", agentConn, connID))
+		h.UnregisterBrowserConn(connID)
+	}
+	assert.LessOrEqual(t, len(h.shareFails), maxTrackedShareEntries)
+}
+
+func TestPairSessionBoundsPendingBrowsersPerShare(t *testing.T) {
+	h := New()
+	agentConn := new(websocket.Conn)
+	h.RegisterAgent("owner", agentConn)
+	h.RegisterCode("share1", "owner")
+	h.RegisterCode("share2", "owner")
+
+	for i := range maxPendingBrowsersPerShare {
+		connID := "p-" + time.Duration(i).String()
+		require.NoError(t, h.PairSession("share1", connID, "owner", new(websocket.Conn)))
+	}
+	err := h.PairSession("share1", "overflow", "owner", new(websocket.Conn))
+	require.ErrorIs(t, err, ErrTooManyPending)
+
+	// Other share on the same agent is unaffected.
+	require.NoError(t, h.PairSession("share2", "other-1", "owner", new(websocket.Conn)))
+
+	// Authenticating releases one pending slot; disconnecting an authenticated browser does not double-decrement.
+	require.True(t, h.MarkBrowserAuthenticated("owner", agentConn, "p-0s"))
+	require.NoError(t, h.PairSession("share1", "after-auth", "owner", new(websocket.Conn)))
+	h.UnregisterBrowserConn("p-0s")
+	require.ErrorIs(t, h.PairSession("share1", "overflow-2", "owner", new(websocket.Conn)), ErrTooManyPending)
+
+	// Disconnecting an unauthenticated browser releases its pending slot.
+	h.UnregisterBrowserConn("p-1ns")
+	require.NoError(t, h.PairSession("share1", "after-disconnect", "owner", new(websocket.Conn)))
+}
+
+func TestAllowShareAuthMessageFairness(t *testing.T) {
+	h := New()
+	h.RegisterAgent("owner", new(websocket.Conn))
+	h.RegisterCode("share1", "owner")
+	h.RegisterCode("share2", "owner")
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+
+	for range 15 {
+		require.True(t, h.AllowShareAuthMessage("owner", "share1", now))
+	}
+	require.False(t, h.AllowShareAuthMessage("owner", "share1", now))
+	require.False(t, h.AllowShareAuthMessage("owner", "unknown", now))
+
+	// Other share on the same agent still has full burst headroom.
+	for range 15 {
+		require.True(t, h.AllowShareAuthMessage("owner", "share2", now))
+	}
+	require.False(t, h.AllowShareAuthMessage("owner", "share2", now))
+
+	// Refills after shareAuthStep.
+	require.True(t, h.AllowShareAuthMessage("owner", "share1", now.Add(shareAuthStep)))
+	require.False(t, h.AllowShareAuthMessage("owner", "share1", now.Add(shareAuthStep)))
+
+	// Budget map stays bounded across many distinct shares.
+	for i := range maxTrackedShareEntries + 5 {
+		code := "b-" + time.Duration(i).String()
+		h.RegisterCode(code, "owner")
+		h.AllowShareAuthMessage("owner", code, now.Add(time.Duration(i)*time.Second))
+	}
+	assert.LessOrEqual(t, len(h.shareAuthBudget), maxTrackedShareEntries)
+}
+
+func TestShareStateClearedOnUnregisterAndClose(t *testing.T) {
+	h := New()
+	ctx := context.Background()
+	agentConn, agentServer := newTestWebSocketPair(t)
+	defer agentConn.CloseNow()
+	defer agentServer.CloseNow()
+	browser1, browser1Server := newTestWebSocketPair(t)
+	defer browser1.CloseNow()
+	defer browser1Server.CloseNow()
+	browser2, browser2Server := newTestWebSocketPair(t)
+	defer browser2.CloseNow()
+	defer browser2Server.CloseNow()
+
+	h.RegisterAgent("owner", agentConn)
+	h.RegisterCode("share1", "owner")
+	h.RegisterCode("share2", "owner")
+
+	require.NoError(t, h.PairSession("share1", "c1", "owner", browser1))
+	require.Equal(t, 1, h.IncrementAuthFailure("owner", agentConn, "c1"))
+	require.True(t, h.AllowShareAuthMessage("owner", "share1", time.Now()))
+	h.UnregisterCode(ctx, "share1", "owner", "removed")
+	assert.NotContains(t, h.pendingByShare, "share1")
+	assert.NotContains(t, h.shareFails, "share1")
+	assert.NotContains(t, h.shareAuthBudget, "share1")
+
+	require.NoError(t, h.PairSession("share2", "c2", "owner", browser2))
+	require.Equal(t, 1, h.IncrementImmichAuthFailure("owner", agentConn, "c2"))
+	require.True(t, h.AllowShareAuthMessage("owner", "share2", time.Now()))
+	go func() {
+		_, _, _ = agentServer.Read(ctx)
+	}()
+	go func() {
+		_, _, _ = browser2Server.Read(ctx)
+	}()
+	h.CloseAgent("owner")
+	assert.Empty(t, h.pendingByShare)
+	assert.Empty(t, h.shareFails)
+	assert.Empty(t, h.shareImmichFails)
+	assert.Empty(t, h.shareAuthBudget)
+}

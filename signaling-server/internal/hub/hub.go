@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -10,40 +11,69 @@ import (
 	"github.com/coder/websocket"
 )
 
+const (
+	agentAuthStep              = 500 * time.Millisecond
+	agentAuthWindow            = 30 * time.Second
+	shareAuthStep              = 1 * time.Second
+	shareAuthWindow            = 15 * time.Second
+	maxPendingBrowsersPerShare = 8
+	shareFailWindow            = 5 * time.Minute
+	maxTrackedShareEntries     = 1024
+)
+
+// ErrTooManyPending indicates a share already has the maximum number of unauthenticated browsers.
+var ErrTooManyPending = errors.New("too many pending browser connections")
+
+type failWindow struct {
+	count   int
+	expires time.Time
+}
+
 type pair struct {
 	browserConn *websocket.Conn
 }
 
 type browserOwner struct {
-	apiKeyID  string
-	sessionID string
-	agentConn *websocket.Conn
+	apiKeyID      string
+	sessionID     string
+	agentConn     *websocket.Conn
+	authenticated bool
 }
 
 type Hub struct {
-	mu              sync.RWMutex
-	authBudget      map[string]time.Time
-	agents          map[string]*websocket.Conn // apiKey → conn
-	codes           map[string]string          // code → apiKey
-	pairs           map[string]*pair           // sessionID → pair
-	connBrowsers    map[string]*websocket.Conn // connID → browser conn
-	browserOwners   map[string]browserOwner
-	connFails       map[string]int // connID → HMAC auth failure count
-	connImmichFails map[string]int // connID → Immich password failure count
-	connWrites      map[*websocket.Conn]*sync.Mutex
+	mu               sync.RWMutex
+	nowFn            func() time.Time
+	authBudget       map[string]time.Time
+	shareAuthBudget  map[string]time.Time
+	agents           map[string]*websocket.Conn // apiKey → conn
+	codes            map[string]string          // code → apiKey
+	pairs            map[string]*pair           // sessionID → pair
+	connBrowsers     map[string]*websocket.Conn // connID → browser conn
+	browserOwners    map[string]browserOwner
+	pendingByShare   map[string]int
+	connFails        map[string]int        // connID → HMAC auth failure count
+	connImmichFails  map[string]int        // connID → Immich password failure count
+	shareFails       map[string]failWindow // sessionID → HMAC auth failure window
+	shareImmichFails map[string]failWindow // sessionID → Immich password failure window
+	connWrites       map[*websocket.Conn]*sync.Mutex
 }
 
 func New() *Hub {
 	return &Hub{
-		authBudget:      make(map[string]time.Time),
-		agents:          make(map[string]*websocket.Conn),
-		codes:           make(map[string]string),
-		pairs:           make(map[string]*pair),
-		connBrowsers:    make(map[string]*websocket.Conn),
-		browserOwners:   make(map[string]browserOwner),
-		connFails:       make(map[string]int),
-		connImmichFails: make(map[string]int),
-		connWrites:      make(map[*websocket.Conn]*sync.Mutex),
+		nowFn:            time.Now,
+		authBudget:       make(map[string]time.Time),
+		shareAuthBudget:  make(map[string]time.Time),
+		agents:           make(map[string]*websocket.Conn),
+		codes:            make(map[string]string),
+		pairs:            make(map[string]*pair),
+		connBrowsers:     make(map[string]*websocket.Conn),
+		browserOwners:    make(map[string]browserOwner),
+		pendingByShare:   make(map[string]int),
+		connFails:        make(map[string]int),
+		connImmichFails:  make(map[string]int),
+		shareFails:       make(map[string]failWindow),
+		shareImmichFails: make(map[string]failWindow),
+		connWrites:       make(map[*websocket.Conn]*sync.Mutex),
 	}
 }
 
@@ -84,6 +114,9 @@ func (h *Hub) AgentConnected(apiKey string) bool {
 func (h *Hub) RegisterCode(code, apiKey string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if prev, ok := h.codes[code]; ok && prev != apiKey {
+		h.deleteShareStateLocked(code)
+	}
 	h.codes[code] = apiKey
 }
 
@@ -94,6 +127,7 @@ func (h *Hub) UnregisterCode(ctx context.Context, code, apiKey, reason string) {
 		return
 	}
 	delete(h.codes, code)
+	h.deleteShareStateLocked(code)
 	sessionPair := h.pairs[code]
 	delete(h.pairs, code)
 	h.mu.Unlock()
@@ -130,11 +164,40 @@ func (h *Hub) PairSession(sessionID, connID, apiKeyID string, browserConn *webso
 	if connID == "" || browserConn == nil {
 		return fmt.Errorf("browser identity required")
 	}
+	if connID == "" || browserConn == nil {
+		return fmt.Errorf("browser identity required")
+	}
+	existing, hasExisting := h.browserOwners[connID]
+	alreadyPendingHere := hasExisting && !existing.authenticated && existing.sessionID == sessionID
+	if !alreadyPendingHere && h.pendingByShare[sessionID] >= maxPendingBrowsersPerShare {
+		return ErrTooManyPending
+	}
+	if hasExisting && !existing.authenticated {
+		h.decrementPendingLocked(existing.sessionID)
+	}
 	h.pairs[sessionID] = &pair{browserConn: browserConn}
 	h.connBrowsers[connID] = browserConn
 	h.browserOwners[connID] = browserOwner{apiKeyID: apiKey, sessionID: sessionID, agentConn: agentConn}
+	h.pendingByShare[sessionID]++
 	h.ensureWriteMuLocked(browserConn)
 	return nil
+}
+
+// MarkBrowserAuthenticated releases a browser's pending slot on its share after auth succeeds.
+func (h *Hub) MarkBrowserAuthenticated(apiKeyID string, agentConn *websocket.Conn, connID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	_, _, ok := h.browserForAgentLocked(apiKeyID, agentConn, connID)
+	if !ok {
+		return false
+	}
+	owner := h.browserOwners[connID]
+	if !owner.authenticated {
+		owner.authenticated = true
+		h.browserOwners[connID] = owner
+		h.decrementPendingLocked(owner.sessionID)
+	}
+	return true
 }
 
 // UnpairSession removes the active browser pair if browserConn is still current.
@@ -202,6 +265,7 @@ func (h *Hub) CloseAgent(apiKeyID string) {
 			continue
 		}
 		delete(h.codes, code)
+		h.deleteShareStateLocked(code)
 		if p, exists := h.pairs[code]; exists {
 			if p.browserConn != nil {
 				browserConns = append(browserConns, p.browserConn)
@@ -223,6 +287,9 @@ func (h *Hub) CloseAgent(apiKeyID string) {
 func (h *Hub) UnregisterBrowserConn(connID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if owner, ok := h.browserOwners[connID]; ok && !owner.authenticated {
+		h.decrementPendingLocked(owner.sessionID)
+	}
 	if conn, ok := h.connBrowsers[connID]; ok {
 		delete(h.connWrites, conn)
 	}
@@ -243,21 +310,32 @@ func (h *Hub) ForwardToBrowserByConnID(ctx context.Context, apiKeyID string, age
 }
 
 func (h *Hub) IncrementAuthFailure(apiKeyID string, agentConn *websocket.Conn, connID string) int {
-	return h.incrementFail(h.connFails, apiKeyID, agentConn, connID)
+	return h.incrementFail(h.connFails, h.shareFails, apiKeyID, agentConn, connID)
 }
 
 func (h *Hub) IncrementImmichAuthFailure(apiKeyID string, agentConn *websocket.Conn, connID string) int {
-	return h.incrementFail(h.connImmichFails, apiKeyID, agentConn, connID)
+	return h.incrementFail(h.connImmichFails, h.shareImmichFails, apiKeyID, agentConn, connID)
 }
 
-func (h *Hub) incrementFail(counts map[string]int, apiKeyID string, agentConn *websocket.Conn, connID string) int {
+func (h *Hub) incrementFail(connCounts map[string]int, shareCounts map[string]failWindow, apiKeyID string, agentConn *websocket.Conn, connID string) int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if _, _, ok := h.browserForAgentLocked(apiKeyID, agentConn, connID); !ok {
+	_, sessionID, ok := h.browserForAgentLocked(apiKeyID, agentConn, connID)
+	if !ok {
 		return 0
 	}
-	counts[connID]++
-	return counts[connID]
+	connCounts[connID]++
+	now := h.now()
+	entry := shareCounts[sessionID]
+	if !now.Before(entry.expires) {
+		entry = failWindow{expires: now.Add(shareFailWindow)}
+	}
+	if entry.count == 0 {
+		h.pruneFailWindowsLocked(shareCounts, sessionID, now)
+	}
+	entry.count++
+	shareCounts[sessionID] = entry
+	return max(connCounts[connID], entry.count)
 }
 
 func (h *Hub) CloseBrowserConnWithError(ctx context.Context, apiKeyID string, agentConn *websocket.Conn, connID, message string) {
@@ -279,13 +357,126 @@ func (h *Hub) AllowAuthMessage(apiKey string, now time.Time) bool {
 	if h.agents[apiKey] == nil {
 		return false
 	}
-	next := h.authBudget[apiKey]
+	next, ok := nextBudget(h.authBudget[apiKey], now, agentAuthStep, agentAuthWindow)
+	if !ok {
+		return false
+	}
+	h.authBudget[apiKey] = next
+	return true
+}
+
+// AllowShareAuthMessage enforces a per-share budget ahead of the agent-wide budget
+// so one share cannot exhaust authentication capacity for other shares on the same agent.
+func (h *Hub) AllowShareAuthMessage(apiKey, shareCode string, now time.Time) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.agents[apiKey] == nil {
+		return false
+	}
+	if shareCode != "" && h.codes[shareCode] != apiKey {
+		return false
+	}
+	agentNext, ok := nextBudget(h.authBudget[apiKey], now, agentAuthStep, agentAuthWindow)
+	if !ok {
+		return false
+	}
+	if shareCode == "" {
+		h.authBudget[apiKey] = agentNext
+		return true
+	}
+	shareNext, ok := nextBudget(h.shareAuthBudget[shareCode], now, shareAuthStep, shareAuthWindow)
+	if !ok {
+		return false
+	}
+	h.pruneShareBudgetLocked(shareCode, now)
+	h.shareAuthBudget[shareCode] = shareNext
+	h.authBudget[apiKey] = agentNext
+	return true
+}
+
+func nextBudget(current, now time.Time, step, window time.Duration) (time.Time, bool) {
+	next := current
 	if next.Before(now) {
 		next = now
 	}
-	if !next.Before(now.Add(30 * time.Second)) {
-		return false
+	if !next.Before(now.Add(window)) {
+		return current, false
 	}
-	h.authBudget[apiKey] = next.Add(500 * time.Millisecond)
-	return true
+	return next.Add(step), true
+}
+
+func (h *Hub) now() time.Time {
+	if h.nowFn != nil {
+		return h.nowFn()
+	}
+	return time.Now()
+}
+
+func (h *Hub) decrementPendingLocked(sessionID string) {
+	if n := h.pendingByShare[sessionID]; n <= 1 {
+		delete(h.pendingByShare, sessionID)
+	} else {
+		h.pendingByShare[sessionID] = n - 1
+	}
+}
+
+func (h *Hub) deleteShareStateLocked(code string) {
+	delete(h.pendingByShare, code)
+	delete(h.shareFails, code)
+	delete(h.shareImmichFails, code)
+	delete(h.shareAuthBudget, code)
+}
+
+func (h *Hub) pruneFailWindowsLocked(m map[string]failWindow, keepKey string, now time.Time) {
+	if _, exists := m[keepKey]; exists || len(m) < maxTrackedShareEntries {
+		return
+	}
+	for k, v := range m {
+		if !now.Before(v.expires) {
+			delete(m, k)
+		}
+	}
+	if len(m) < maxTrackedShareEntries {
+		return
+	}
+	var oldestKey string
+	var oldestExp time.Time
+	first := true
+	for k, v := range m {
+		if first || v.expires.Before(oldestExp) {
+			oldestKey = k
+			oldestExp = v.expires
+			first = false
+		}
+	}
+	if !first {
+		delete(m, oldestKey)
+	}
+}
+
+func (h *Hub) pruneShareBudgetLocked(keepKey string, now time.Time) {
+	if _, exists := h.shareAuthBudget[keepKey]; exists || len(h.shareAuthBudget) < maxTrackedShareEntries {
+		return
+	}
+	for k, v := range h.shareAuthBudget {
+		if !v.After(now) {
+			delete(h.shareAuthBudget, k)
+		}
+	}
+	if len(h.shareAuthBudget) < maxTrackedShareEntries {
+		return
+	}
+	var oldestKey string
+	var oldestExp time.Time
+	first := true
+	for k, v := range h.shareAuthBudget {
+		if first || v.Before(oldestExp) {
+			oldestKey = k
+			oldestExp = v
+			first = false
+		}
+	}
+	if !first {
+		delete(h.shareAuthBudget, oldestKey)
+	}
 }
