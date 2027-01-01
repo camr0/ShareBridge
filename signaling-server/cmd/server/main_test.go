@@ -437,13 +437,16 @@ func TestExpiredSharesDoNotPromptForPassword(t *testing.T) {
 			require.Equal(t, http.StatusNotFound, rec.Code)
 			require.Contains(t, rec.Body.String(), "Ask the sender for a new link")
 			if tc.wantWait {
-				require.Contains(t, rec.Body.String(), "<h1>This link is unavailable</h1>")
+				require.Contains(t, rec.Body.String(), `<h1 id="link-title">This link is unavailable</h1>`)
 				require.Contains(t, rec.Body.String(), "wait 5 seconds and try again")
 			} else {
-				require.Contains(t, rec.Body.String(), "<h1>Share Expired</h1>")
+				require.Contains(t, rec.Body.String(), `<h1 id="link-title">Share Expired</h1>`)
 				require.NotContains(t, rec.Body.String(), "wait 5 seconds")
 			}
-			require.NotContains(t, rec.Body.String(), "password-section")
+			require.Contains(t, rec.Body.String(), `data-view="link-expired"`)
+			require.NotContains(t, rec.Body.String(), `id="step-0"`)
+			require.NotContains(t, rec.Body.String(), `id="password-section"`)
+			require.NotContains(t, rec.Body.String(), `src="/src/app.js"`)
 			require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
 			require.Equal(t, "noindex", rec.Header().Get("X-Robots-Tag"))
 		})

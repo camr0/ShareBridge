@@ -153,12 +153,15 @@
       #link-progress svg { width: 111%; max-width: 111%; }
       #link-title { margin: 6px 0 12px; }
     }
+    #join-section[data-view="link-expired"] ~ #link-progress :is(ol, .runner) { display: none; }
+    #join-section[data-view="link-expired"] ~ #link-progress rect { fill: var(--deck); filter: none; }
     #join-section[data-view="link-expired"]:not(.hidden) ~ #link-progress {
-      min-height: 0; padding: 16vh 0 0;
+      min-height: 0; padding: clamp(55px, 12vh, 110px) 0 0;
     }
-    #join-section[data-view="link-expired"] ~ #link-progress :is(svg, ol) { display: none; }
-    #join-section[data-view="link-expired"] ~ #status { text-align: center; font-size: 14px; color: var(--dim); }
-    #join-section[data-view="link-error"] ~ #link-progress #link-title { color: var(--err); }
+    #join-section[data-view="link-expired"] ~ #status {
+      margin: 0 auto; max-width: 32rem; text-align: center; font-size: 14px; color: var(--dim);
+    }
+    #join-section:is([data-view="link-expired"], [data-view="link-error"]) ~ #link-progress #link-title { color: var(--err); }
     #join-section[data-view="link-error"]:not(.hidden) ~ #status {
       margin: -18px auto 0; max-width: 32rem; color: var(--dim);
       text-align: center; font-size: 14px; overflow-wrap: anywhere;
@@ -438,6 +441,7 @@
 
   <main class="shell">
     <p id="account-notice" class="hidden">The sender will see your email.</p>
+    <!-- share-entry -->
     <form id="join-section" onsubmit="event.preventDefault(); join()">
       <div class="access-card">
         <div class="access-icon"><svg aria-hidden="true" width="25" height="25" viewBox="0 0 24 24"><path d="M10.5 13.5a4 4 0 0 0 5.7 0l2.3-2.3a4 4 0 0 0-5.7-5.7l-1.3 1.3"/><path d="M13.5 10.5a4 4 0 0 0-5.7 0l-2.3 2.3a4 4 0 0 0 5.7 5.7l1.3-1.3"/></svg></div>
@@ -450,6 +454,7 @@
         <button class="access-submit" type="submit">Continue <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button>
       </div>
     </form>
+    <!-- share-bridge -->
     <section id="link-progress" role="status" aria-atomic="true">
       <svg aria-hidden="true" viewBox="0 0 460 180" fill="none">
         <defs>
@@ -559,6 +564,7 @@
           </g>
         </g>
       </svg>
+      <!-- share-details -->
       <h2 id="link-title">Opening share</h2>
       <ol>
         <li id="step-0" data-phase="active"><b aria-hidden="true"></b><span>Contacting sender…</span></li>

@@ -2,7 +2,9 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -55,7 +57,18 @@ func sessionExpired(rec *core.Record) bool {
 	return !expires.IsZero() && !expires.Time().After(time.Now())
 }
 
-func sessionUnavailableHTML(shareType string, missing bool) string {
+func sessionUnavailableHTML(path, shareType string, missing bool) (string, error) {
+	page, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	header, rest, hasHeader := strings.Cut(string(page), "<!-- share-entry -->")
+	_, rest, hasBridge := strings.Cut(rest, "<!-- share-bridge -->")
+	bridge, _, hasDetails := strings.Cut(rest, "<!-- share-details -->")
+	if !hasHeader || !hasBridge || !hasDetails {
+		return "", errors.New("missing share page sections")
+	}
+
 	heading := "Share Expired"
 	message := "Ask the sender for a new link."
 	if missing {
@@ -65,9 +78,9 @@ func sessionUnavailableHTML(shareType string, missing bool) string {
 	if missing && shareType == "immich" {
 		message = "If this link was just created, wait 5 seconds and try again. Otherwise it may have expired or been removed. Ask the sender for a new link."
 	}
-	return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>` + heading + ` · ShareBridge</title>
-<style>body{background:#10131f;color:#f4f6ff;font:16px/1.5 system-ui;margin:15vh auto;padding:1.5rem;max-width:28rem}h1{font-size:1.6rem}p{color:#afb9cf}</style>
-<main>ShareBridge<h1>` + heading + `</h1><p>` + message + `</p></main></html>`
+	header = strings.Replace(header, "<title>ShareBridge</title>", "<title>"+heading+" · ShareBridge</title>", 1)
+	return header + `<div id="join-section" data-view="link-expired"></div>` + bridge +
+		`<h1 id="link-title">` + heading + `</h1></section><p id="status">` + message + `</p></main></body></html>`, nil
 }
 
 // ServeSessionFileNoCache serves a static shell only when routeParam maps to an
@@ -91,7 +104,11 @@ func ServeSessionFileNoCache(app core.App, path, routeParam, shareType string) f
 		e.Response.Header().Set("Cache-Control", "no-store")
 		missing := len(records) == 0
 		if missing || sessionExpired(records[0]) {
-			return e.HTML(http.StatusNotFound, sessionUnavailableHTML(shareType, missing))
+			page, err := sessionUnavailableHTML(path, shareType, missing)
+			if err != nil {
+				return e.InternalServerError("failed to load share page", err)
+			}
+			return e.HTML(http.StatusNotFound, page)
 		}
 		http.ServeFile(e.Response, e.Request, path)
 		return nil
