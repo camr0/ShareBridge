@@ -16,7 +16,8 @@ RUN apk --no-cache add ca-certificates su-exec && \
     addgroup -g 10001 -S sharebridge && \
     adduser -u 10001 -S -G sharebridge -h /home/sharebridge -s /sbin/nologin sharebridge && \
     mkdir -p /home/sharebridge/.sharebridge && \
-    chown -R sharebridge:sharebridge /home/sharebridge
+    chown -R sharebridge:sharebridge /home/sharebridge && \
+    chmod 0711 /root
 
 WORKDIR /app
 
