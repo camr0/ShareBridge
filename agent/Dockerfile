@@ -29,7 +29,7 @@ ENV GOGC=400 GOMEMLIMIT=256MiB HOME=/home/sharebridge
 EXPOSE 7878
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD ["/app/agent", "healthcheck"]
+    CMD if [ "$(id -u)" -eq 0 ]; then exec su-exec sharebridge env HOME="${HOME:-/home/sharebridge}" /app/agent healthcheck; else exec /app/agent healthcheck; fi
 
 ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["./agent", "daemon"]

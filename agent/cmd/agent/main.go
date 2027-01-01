@@ -67,7 +67,7 @@ func healthProbeURL(addr string, port int) string {
 	return "http://" + net.JoinHostPort(host, strconv.Itoa(port)) + "/health"
 }
 
-func runHealthcheck(cmd *cobra.Command, args []string) error {
+func resolveHealthProbeURL() (string, error) {
 	// Match docker-entrypoint.sh's legacy /root/.sharebridge mount behavior
 	// when Docker executes HEALTHCHECK with the image's default HOME.
 	if home := os.Getenv("HOME"); home != "/root" {
@@ -76,18 +76,24 @@ func runHealthcheck(cmd *cobra.Command, args []string) error {
 		if _, err := os.Stat(legacyCfg); err == nil {
 			if _, err := os.Stat(currentCfg); os.IsNotExist(err) {
 				if err := os.Setenv("HOME", "/root"); err != nil {
-					return err
+					return "", err
 				}
 			}
 		}
 	}
 
-	cfgMgr, err := config.NewManager()
+	cfg, err := config.LoadReadOnly()
 	if err != nil {
-		return fmt.Errorf("load config: %w", err)
+		return "", fmt.Errorf("load config: %w", err)
 	}
-	cfg := cfgMgr.Get()
-	probeURL := healthProbeURL(cfg.UIAddr, cfg.UIPort)
+	return healthProbeURL(cfg.UIAddr, cfg.UIPort), nil
+}
+
+func runHealthcheck(cmd *cobra.Command, args []string) error {
+	probeURL, err := resolveHealthProbeURL()
+	if err != nil {
+		return err
+	}
 
 	client := &http.Client{Timeout: 4 * time.Second}
 	resp, err := client.Get(probeURL)

@@ -61,6 +61,20 @@ type Manager struct {
 	savedImmichInterval                             *int
 }
 
+// LoadReadOnly reads the effective configuration from disk (if present) and
+// environment overrides without creating directories or writing files.
+func LoadReadOnly() (*Config, error) {
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+
+	m := &Manager{
+		filePath: filepath.Join(homeDir, ".sharebridge", "config.json"),
+	}
+	return m.load()
+}
+
 // NewManager creates a new config manager, loading from the config file.
 // Creates the config directory if it doesn't exist.
 func NewManager() (*Manager, error) {

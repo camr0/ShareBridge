@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -24,5 +26,26 @@ func TestHealthProbeURL(t *testing.T) {
 				t.Fatalf("healthProbeURL(%q, %d) = %q, want %q", tc.addr, tc.port, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestResolveHealthProbeURL_DoesNotWriteToDisk(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("UI_ADDR", "0.0.0.0")
+	t.Setenv("UI_PORT", "8123")
+
+	got, err := resolveHealthProbeURL()
+	if err != nil {
+		t.Fatalf("resolveHealthProbeURL() error = %v", err)
+	}
+	want := "http://127.0.0.1:8123/health"
+	if got != want {
+		t.Fatalf("resolveHealthProbeURL() = %q, want %q", got, want)
+	}
+
+	configDir := filepath.Join(homeDir, ".sharebridge")
+	if _, err := os.Stat(configDir); !os.IsNotExist(err) {
+		t.Fatalf("expected %s not to be created by healthcheck, stat err = %v", configDir, err)
 	}
 }
