@@ -384,3 +384,74 @@ func TestHedgerCancelsUnacknowledgedTail(t *testing.T) {
 	}
 	tr.wg.Wait()
 }
+
+func TestStripedBulkTransferWithheldFinalAckStillCommits(t *testing.T) {
+	payload := bytes.Repeat([]byte{0x5a}, chunkSize+128) // 2 chunks
+	quota := &testDownloadQuota{maxDownloads: 1}
+
+	var rxMu sync.Mutex
+	var receivedChunks int
+	var primary *mockBulkStripe
+	primary = &mockBulkStripe{
+		id:   0,
+		open: true,
+		onSend: func(_ int, frame []byte) error {
+			opID := binary.BigEndian.Uint64(frame[2:10])
+			chunkIdx := binary.BigEndian.Uint64(frame[14:22])
+			rxMu.Lock()
+			receivedChunks++
+			rxMu.Unlock()
+			// Acknowledge chunk 0, but intentionally withhold the final bulk_ack.
+			if chunkIdx == 0 {
+				go primary.deliverAck(opID, 1, uint64(len(frame)-indexedChunkEnvelopeSize))
+			}
+			return nil
+		},
+	}
+
+	control1 := &stripeTestEndpoint{lane: multilane.LaneControl}
+	cs1 := &mockStripeChannelSet{
+		control: control1,
+		media:   &stripeTestEndpoint{lane: multilane.LaneMedia},
+		bulk:    &stripeTestEndpoint{lane: multilane.LaneBulk},
+		primary: primary,
+	}
+	storage := &mockMemStorage{data: payload}
+	mgr1 := NewManagerWithQuota(cs1, storage, 1, quota)
+	var completeCalls atomic.Int32
+	var completedBytes atomic.Int64
+	mgr1.OnDownloadComplete = func(n int64) {
+		completeCalls.Add(1)
+		completedBytes.Store(n)
+	}
+
+	mgr1.HandleMessage([]byte(`{"type":"direct_caps","striped_bulk":true,"max_stripes":1,"ts":1}`))
+	mgr1.HandleMessage([]byte(`{"type":"file_request","path":"/test.bin","request_id":"req-1"}`))
+
+	require.Eventually(t, func() bool {
+		rxMu.Lock()
+		n := receivedChunks
+		rxMu.Unlock()
+		c, inf := quota.snapshot()
+		return n >= 2 && c == 1 && inf == 0
+	}, 2*time.Second, 5*time.Millisecond)
+
+	// Even before closing mgr1, a second download must be rejected under maxDownloads == 1.
+	cs2 := newMockChannelSet()
+	mgr2 := NewManagerWithQuota(cs2, storage, 1, quota)
+	var expired2 atomic.Bool
+	mgr2.OnSessionExpired = func() { expired2.Store(true) }
+	mgr2.HandleMessage([]byte(`{"type":"file_request","path":"/test.bin","request_id":"req-2"}`))
+	require.True(t, expired2.Load())
+	require.Contains(t, cs2.control.getLastTextMessage(), "share has reached its download limit")
+
+	// Closing mgr1 without ever sending the final bulk_ack keeps the commit and fires OnDownloadComplete once.
+	mgr1.handleClose()
+	require.Eventually(t, func() bool {
+		return !mgr1.bulkTransfer.Load() && completeCalls.Load() == 1
+	}, 2*time.Second, 5*time.Millisecond)
+	c, inf := quota.snapshot()
+	require.Equal(t, 1, c)
+	require.Equal(t, 0, inf)
+	require.Equal(t, int64(len(payload)), completedBytes.Load())
+}

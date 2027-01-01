@@ -98,10 +98,13 @@ func (p *chunkPipe) Next() ([]byte, error) {
 //  1. Striped multi-PC WebRTC -> returns totalChunks >= 0.
 //  2. Legacy 0x10 / relay -> returns totalChunks = -1.
 //
+// When non-nil, onAllSent is called on the striped transport once all payload
+// bytes produced by produce have been sent without error, before waiting for
+// recipient-controlled tail ACKs.
 // sendFailed reports that err came from the transport rather than from produce.
-func (m *Manager) pumpBulk(ctx context.Context, operationID uint64, produce func(io.Writer) error) (total int64, totalChunks int64, sendFailed bool, err error) {
+func (m *Manager) pumpBulk(ctx context.Context, operationID uint64, produce func(io.Writer) error, onAllSent func(int64)) (total int64, totalChunks int64, sendFailed bool, err error) {
 	if m.isStripedEnabled() {
-		return m.pumpBulkStriped(ctx, operationID, produce)
+		return m.pumpBulkStriped(ctx, operationID, produce, onAllSent)
 	}
 	pipe := newChunkPipe(operationID)
 	defer pipe.Close()

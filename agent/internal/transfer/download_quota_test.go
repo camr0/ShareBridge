@@ -579,7 +579,7 @@ func TestDownloadQuota_CloseAndCompleteMutuallyExclusiveRace(t *testing.T) {
 	}
 }
 
-func TestDownloadQuota_AlbumDownloadCommitsOnClientAck(t *testing.T) {
+func TestDownloadQuota_AlbumDownloadCommitsBeforeClientAck(t *testing.T) {
 	quota := &testDownloadQuota{maxDownloads: 1}
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
@@ -603,12 +603,12 @@ func TestDownloadQuota_AlbumDownloadCommitsOnClientAck(t *testing.T) {
 		return chunkEndRaw != ""
 	}, 2*time.Second, 5*time.Millisecond)
 
-	// Final bytes were sent, but before client ACK the reservation must remain in flight
-	// and must not count as a completed download.
-	c, inf := quota.snapshot()
-	require.Equal(t, 0, c)
-	require.Equal(t, 1, inf)
-	require.Equal(t, int32(0), completeCalls.Load())
+	// Once all bytes of the final archive part are sent, quota commits immediately
+	// without waiting for client ACK; ACK only gates album_download_complete.
+	require.Eventually(t, func() bool {
+		c, inf := quota.snapshot()
+		return c == 1 && inf == 0 && completeCalls.Load() == 1
+	}, 2*time.Second, 5*time.Millisecond)
 	require.Empty(t, cs.control.getTextByType("album_download_complete"))
 
 	var chunkEnd struct {
@@ -627,12 +627,15 @@ func TestDownloadQuota_AlbumDownloadCommitsOnClientAck(t *testing.T) {
 	mgr.HandleMessage(ack)
 
 	require.Eventually(t, func() bool {
-		c, inf := quota.snapshot()
-		return c == 1 && inf == 0 && completeCalls.Load() == 1 && cs.control.getTextByType("album_download_complete") != ""
+		return cs.control.getTextByType("album_download_complete") != ""
 	}, 2*time.Second, 5*time.Millisecond)
+	c, inf := quota.snapshot()
+	require.Equal(t, 1, c)
+	require.Equal(t, 0, inf)
+	require.Equal(t, int32(1), completeCalls.Load())
 }
 
-func TestDownloadQuota_AlbumDownloadMissingAckReleasesReservation(t *testing.T) {
+func TestDownloadQuota_AlbumDownloadMissingAckStillCommitsAndRejectsSecond(t *testing.T) {
 	quota := &testDownloadQuota{maxDownloads: 1}
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
@@ -655,21 +658,32 @@ func TestDownloadQuota_AlbumDownloadMissingAckReleasesReservation(t *testing.T) 
 		return cs1.control.getTextByType("chunk_end") != ""
 	}, 2*time.Second, 5*time.Millisecond)
 
-	// Do not send album_archive_ack; timeout must release reservation without counting.
+	// Do not send album_archive_ack; quota must still be committed after all bytes were sent.
 	require.Eventually(t, func() bool {
 		c, inf := quota.snapshot()
-		return c == 0 && inf == 0 && !mgr1.bulkTransfer.Load()
+		return c == 1 && inf == 0 && !mgr1.bulkTransfer.Load()
 	}, 2*time.Second, 5*time.Millisecond)
 
-	require.Equal(t, int32(0), completeCalls.Load())
+	require.Equal(t, int32(1), completeCalls.Load())
 	require.Empty(t, cs1.control.getTextByType("album_download_complete"))
 	require.Contains(t, cs1.control.getLastTextMessage(), "acknowledgement timed out")
 
-	// Because the unacknowledged batch released its reservation, another download can proceed.
-	require.True(t, quota.CanDownload())
+	// A second download must be rejected under maxDownloads == 1.
+	cs2 := newMockChannelSet()
+	mgr2 := NewGalleryManagerWithQuota(cs2, backend, 1, quota)
+	var expired2 atomic.Bool
+	mgr2.OnSessionExpired = func() { expired2.Store(true) }
+	req2, _ := json.Marshal(map[string]string{
+		"type":       "album_download_request",
+		"request_id": "album-timeout-2",
+	})
+	mgr2.HandleMessage(req2)
+	require.False(t, quota.CanDownload())
+	require.True(t, expired2.Load())
+	require.Contains(t, cs2.control.getLastTextMessage(), "share has reached its download limit")
 }
 
-func TestDownloadQuota_AlbumDownloadNegativeAckReleasesReservation(t *testing.T) {
+func TestDownloadQuota_AlbumDownloadNegativeAckStillCommits(t *testing.T) {
 	quota := &testDownloadQuota{maxDownloads: 1}
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
@@ -709,9 +723,101 @@ func TestDownloadQuota_AlbumDownloadNegativeAckReleasesReservation(t *testing.T)
 
 	require.Eventually(t, func() bool {
 		c, inf := quota.snapshot()
-		return c == 0 && inf == 0 && !mgr.bulkTransfer.Load()
+		return c == 1 && inf == 0 && !mgr.bulkTransfer.Load()
 	}, 2*time.Second, 5*time.Millisecond)
 
-	require.Equal(t, int32(0), completeCalls.Load())
+	require.Equal(t, int32(1), completeCalls.Load())
 	require.Empty(t, cs.control.getTextByType("album_download_complete"))
+}
+
+func TestDownloadQuota_VideoPreviewGatedWithoutDoubleCountingSeeksOrBlockingThumbnails(t *testing.T) {
+	quota := &testDownloadQuota{maxDownloads: 2}
+	client := &mockGalleryClient{
+		gallery: Gallery{
+			AlbumName: "Videos",
+			Items: []GalleryItem{
+				{ID: "vid-1", Name: "clip.mp4", MimeType: "video/mp4", Size: 10},
+			},
+		},
+		thumbnail: []byte("thumb"),
+		file:      []byte("0123456789"),
+		headSize:  10,
+	}
+
+	cs := newMockChannelSet()
+	mgr := NewGalleryManagerWithQuota(cs, client, 2, quota)
+	var expired atomic.Bool
+	var completeCalls atomic.Int32
+	mgr.OnSessionExpired = func() { expired.Store(true) }
+	mgr.OnDownloadComplete = func(int64) { completeCalls.Add(1) }
+
+	// Seed gallery items so thumbnail_batch_request works.
+	mgr.sendGallery()
+	require.Eventually(t, func() bool { return cs.control.hasTextType("thumbnail_list") }, time.Second, time.Millisecond)
+
+	// First video preview session consumes 1 slot.
+	open1, _ := json.Marshal(map[string]any{
+		"type": "asset_preview_request", "id": "vid-1", "quality": "video", "generation": 1, "request_id": "vp-1",
+	})
+	mgr.HandleMessage(open1)
+	require.Eventually(t, func() bool {
+		c, inf := quota.snapshot()
+		return cs.control.countTextType("asset_preview_end") == 1 && c == 1 && inf == 0
+	}, 2*time.Second, 5*time.Millisecond)
+	require.Equal(t, int32(1), completeCalls.Load())
+	parentOp := lastOperationIDForType(t, cs.control, "asset_preview_header")
+
+	// Seeking within the already-admitted video preview session must not double-count.
+	seekReq, _ := json.Marshal(map[string]any{
+		"type": "asset_preview_seek", "id": "vid-1", "quality": "video",
+		"start_offset": 4, "generation": 2, "operation_id": parentOp, "request_id": "vp-seek-1",
+	})
+	mgr.HandleMessage(seekReq)
+	require.Eventually(t, func() bool {
+		return cs.control.countTextType("asset_preview_end") == 2
+	}, 2*time.Second, 5*time.Millisecond)
+	c, inf := quota.snapshot()
+	require.Equal(t, 1, c)
+	require.Equal(t, 0, inf)
+	require.Equal(t, int32(1), completeCalls.Load())
+
+	// Second video preview session consumes the final slot.
+	open2, _ := json.Marshal(map[string]any{
+		"type": "asset_preview_request", "id": "vid-1", "quality": "video", "generation": 1, "request_id": "vp-2",
+	})
+	mgr.HandleMessage(open2)
+	require.Eventually(t, func() bool {
+		c, inf := quota.snapshot()
+		return cs.control.countTextType("asset_preview_end") == 3 && c == 2 && inf == 0
+	}, 2*time.Second, 5*time.Millisecond)
+	require.Equal(t, int32(2), completeCalls.Load())
+
+	// Third video preview request must be rejected on the media scope once exhausted.
+	open3, _ := json.Marshal(map[string]any{
+		"type": "asset_preview_request", "id": "vid-1", "quality": "video", "generation": 1, "request_id": "vp-3",
+	})
+	mgr.HandleMessage(open3)
+	scope, reqID, ok := cs.control.errorFieldsContaining("share has reached its download limit")
+	require.True(t, ok)
+	require.Equal(t, "media", scope)
+	require.Equal(t, "vp-3", reqID)
+	require.True(t, expired.Load())
+	require.Equal(t, 3, cs.control.countTextType("asset_preview_header"))
+
+	// Still previews and thumbnail batches must continue working when exhausted.
+	stillReq, _ := json.Marshal(map[string]any{
+		"type": "asset_preview_request", "id": "vid-1", "quality": "preview", "request_id": "img-1",
+	})
+	mgr.HandleMessage(stillReq)
+	require.Eventually(t, func() bool {
+		return cs.control.countTextType("asset_preview_end") == 4
+	}, 2*time.Second, 5*time.Millisecond)
+
+	thumbReq, _ := json.Marshal(map[string]any{
+		"type": "thumbnail_batch_request", "start": 0, "count": 1, "request_id": "thumb-1",
+	})
+	mgr.HandleMessage(thumbReq)
+	require.Eventually(t, func() bool {
+		return cs.control.hasTextType("thumbnail_batch_complete")
+	}, 2*time.Second, 5*time.Millisecond)
 }
