@@ -63,15 +63,17 @@ func main() {
 		// Public session & share routes
 		router.GET("/sessions/{code}", handler.GetSessionInfo(app, h))
 		router.GET("/share/{code}", serveShareRedirect(app))
+		router.GET("/s/{code}", handler.ServeSessionFileNoCache(app, "./web/index.html", "code", ""))
 		router.GET("/i/{key}", handler.ServeSessionFileNoCache(app, "./web/index.html", "key", "immich"))
 
 		staticFiles := [][2]string{
 			{"/", "./web/home.html"},
-			{"/s/{code}", "./web/index.html"},
 			{"/join", "./web/index.html"},
 			{"/sw.js", "./web/sw.js"},
 			{"/theme.js", "./web/theme.js"},
 			{"/theme.css", "./web/theme.css"},
+			{"/favicon.svg", "./web/favicon.svg"},
+			{"/link-preview.png", "./web/link-preview.png"},
 			{"/register", "./web/register.html"},
 			{"/login", "./web/login.html"},
 			{"/account", "./web/account.html"},

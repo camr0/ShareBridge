@@ -48,9 +48,10 @@ header.container nav ul {
 }
 header.container nav li { margin: 0; padding: 0; }
 header.container nav .brand {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 8px;
+  margin: 0;
   padding: 0;
   color: var(--text);
   font-size: 16px;
@@ -90,6 +91,8 @@ header.container nav .nav-links a[aria-current="page"] {
 }
 header.container nav .nav-utils { gap: 10px; flex: none; }
 .theme-item { display: flex; align-items: center; }
+/* Pico adds a bottom margin to every role="group". */
+.theme-item .theme-switch { margin: 0; }
 #conn-status { padding: 0; }
 
 /* Footer */
@@ -452,7 +455,7 @@ dialog h3, dialog td { overflow-wrap: anywhere; }
   header.container nav .nav-links {
     order: 3;
     width: 100%;
-    justify-content: flex-start;
+    justify-content: center;
     gap: 2px;
     margin-top: 2px;
     padding-top: 8px;
@@ -477,6 +480,16 @@ dialog h3, dialog td { overflow-wrap: anywhere; }
   .theme-switch { gap: 0; padding: 2px; }
   .theme-switch button { width: 24px; height: 24px; }
   .theme-switch svg { width: 14px; height: 14px; }
+}
+
+/* Keep the logo, status and theme switch on one row, even while "Connecting...". */
+@media (max-width: 359px) {
+  header.container, main.container, footer.container { padding-left: 8px; padding-right: 8px; }
+  header.container nav { column-gap: 6px; }
+  header.container nav .nav-utils { gap: 4px; }
+  header.container nav .brand { font-size: 14px; gap: 5px; }
+  .brand-ic { width: 20px; height: 18px; }
+  .status-chip { padding: 3px 4px; }
 }
 
 /* Uploads */
