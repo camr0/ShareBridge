@@ -10,6 +10,7 @@ import (
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/types"
 	"sharebridge/server/internal/config"
 )
 
@@ -41,8 +42,16 @@ func ConfigureAuthMethods(app core.App, cfg *config.Config) error {
 	}
 	sameProviders := (!oauthEnabled && len(usersCol.OAuth2.Providers) == 0) ||
 		reflect.DeepEqual(usersCol.OAuth2.Providers, providers)
-	if sameProviders && usersCol.PasswordAuth.Enabled == cfg.AuthPasswordEnabled && usersCol.OAuth2.Enabled == oauthEnabled {
+	signupsOpen := usersCol.CreateRule != nil
+	sameSignups := cfg.SignupsEnabled == nil || *cfg.SignupsEnabled == signupsOpen
+	if sameSignups && sameProviders && usersCol.PasswordAuth.Enabled == cfg.AuthPasswordEnabled && usersCol.OAuth2.Enabled == oauthEnabled {
 		return nil
+	}
+	if !sameSignups {
+		usersCol.CreateRule = nil
+		if *cfg.SignupsEnabled {
+			usersCol.CreateRule = types.Pointer("")
+		}
 	}
 	usersCol.PasswordAuth.Enabled = cfg.AuthPasswordEnabled
 	usersCol.OAuth2.Enabled = oauthEnabled

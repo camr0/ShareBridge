@@ -87,6 +87,11 @@
     .status-revoked { background: var(--surface-2); color: var(--muted-2); border-color: var(--line); }
     .key-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 
+    .invite-form { padding: 14px; margin-bottom: 10px; background: var(--bg); border: 1px solid var(--line-soft); border-radius: 10px; }
+    .invite-form label { font-weight: 600; font-size: 13.5px; }
+    .invite-form p { margin: 4px 0 12px; color: var(--muted); font-size: 12.5px; }
+    .invite-row { display: flex; gap: 9px; }
+
     .empty-state { text-align: center; padding: 32px 16px; color: var(--muted-2); font-size: 13px; }
     .empty-state p + p { margin-top: 4px; font-size: 12px; color: var(--muted-2); }
 
@@ -249,8 +254,17 @@
     <section class="section">
       <div class="section-header">
         <span class="section-title">API keys</span>
-        <button id="create-key-btn" onclick="showCreateModal()">Create new key</button>
+        <button id="create-key-btn" class="hidden" onclick="showCreateModal()">Create new key</button>
       </div>
+      <form id="invite-form" class="invite-form hidden">
+        <label for="invite-code">Hosting is in private beta</label>
+        <p>Enter your invite code to create API keys and connect an agent. You don't need one to open shares.</p>
+        <div class="invite-row">
+          <input type="text" id="invite-code" placeholder="Invite code" maxlength="64" autocomplete="off" autocapitalize="characters" spellcheck="false">
+          <button id="invite-submit-btn">Redeem</button>
+        </div>
+        <div id="invite-error" class="error-message hidden" role="alert"></div>
+      </form>
       <div id="key-list-container"><div class="empty-state"><p>Loading API keys...</p></div></div>
     </section>
   </main>
@@ -624,6 +638,7 @@
         currentUserId = account.id;
         if (account.email) $('account-subtitle').textContent = 'Signed in as ' + account.email;
         renderQuota(account);
+        window.renderHosting(account.can_host);
       } catch (error) {
         container.innerHTML = `<div class="quota-error">Error loading quota: ${escapeHtml(error.message)}</div>`;
       }
@@ -657,6 +672,8 @@
 
   <script type="module">
     import { initAccountMethods } from '/src/accountMethods.js';
+    import { initHostingInvite } from '/src/hostingInvite.js';
+    window.renderHosting = initHostingInvite({ apiRequest });
     initAccountMethods({ apiRequest, getJWT, getUserId: () => currentUserId, escapeHtml, closeModalById });
   </script>
 </body>

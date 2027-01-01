@@ -20,6 +20,7 @@ func bindPasswordSetHooks(app core.App) {
 				return err
 			}
 			mergeCredentials(e.Record, stored)
+			mergeHostingAccess(e.Record, stored)
 			return e.Next()
 		})
 	})
@@ -92,5 +93,16 @@ func mergeCredentials(user, stored *core.Record) {
 	}
 	if user.TokenKey() == original.TokenKey() {
 		user.SetTokenKey(stored.TokenKey())
+	}
+}
+
+// A stale save must not undo an invite redeemed after the record was loaded.
+func mergeHostingAccess(user, stored *core.Record) {
+	original := user.Original()
+	if user.GetBool("can_host") == original.GetBool("can_host") {
+		user.Set("can_host", stored.GetBool("can_host"))
+	}
+	if user.GetString("invite") == original.GetString("invite") {
+		user.Set("invite", stored.GetString("invite"))
 	}
 }

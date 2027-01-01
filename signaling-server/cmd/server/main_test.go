@@ -601,3 +601,37 @@ func TestUnverifiedUserCannotPasswordLogin(t *testing.T) {
 	require.Equal(t, http.StatusOK, code)
 	require.NotEmpty(t, token)
 }
+
+func TestStaleUserSaveKeepsRedeemedInvite(t *testing.T) {
+	app, cleanup := setupServerTestApp(t)
+	defer cleanup()
+	require.NoError(t, migrations.AddHostingInvites(app))
+	bindPasswordSetHooks(app)
+	user := createServerTestUser(t, app, "race@example.com")
+	stale, err := app.FindRecordById("users", user.Id)
+	require.NoError(t, err)
+
+	invites, err := app.FindCollectionByNameOrId("invites")
+	require.NoError(t, err)
+	invite := core.NewRecord(invites)
+	invite.Set("max_uses", 1)
+	require.NoError(t, app.Save(invite))
+	user.Set("can_host", true)
+	user.Set("invite", invite.Id)
+	require.NoError(t, app.Save(user))
+
+	stale.Set("name", "New name")
+	require.NoError(t, app.Save(stale))
+	fresh, err := app.FindRecordById("users", user.Id)
+	require.NoError(t, err)
+	require.True(t, fresh.GetBool("can_host"))
+	require.Equal(t, invite.Id, fresh.GetString("invite"))
+	require.Equal(t, "New name", fresh.GetString("name"))
+
+	// An admin can still take access away.
+	fresh.Set("can_host", false)
+	require.NoError(t, app.Save(fresh))
+	fresh, err = app.FindRecordById("users", user.Id)
+	require.NoError(t, err)
+	require.False(t, fresh.GetBool("can_host"))
+}
