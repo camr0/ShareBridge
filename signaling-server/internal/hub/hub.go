@@ -20,6 +20,8 @@ type browserOwner struct {
 	agentConn *websocket.Conn
 }
 
+const wsWriteTimeout = 10 * time.Second
+
 type Hub struct {
 	mu              sync.RWMutex
 	authBudget      map[string]time.Time
@@ -31,6 +33,7 @@ type Hub struct {
 	connFails       map[string]int // connID → HMAC auth failure count
 	connImmichFails map[string]int // connID → Immich password failure count
 	connWrites      map[*websocket.Conn]*sync.Mutex
+	writeTimeout    time.Duration
 }
 
 func New() *Hub {
@@ -44,6 +47,7 @@ func New() *Hub {
 		connFails:       make(map[string]int),
 		connImmichFails: make(map[string]int),
 		connWrites:      make(map[*websocket.Conn]*sync.Mutex),
+		writeTimeout:    wsWriteTimeout,
 	}
 }
 
@@ -166,10 +170,12 @@ func (h *Hub) send(ctx context.Context, conn *websocket.Conn, msg any) error {
 	if err != nil {
 		return err
 	}
-	mu := h.writeMu(conn)
+	mu, timeout := h.writeState(conn)
+	writeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	mu.Lock()
 	defer mu.Unlock()
-	return conn.Write(ctx, websocket.MessageText, data)
+	return conn.Write(writeCtx, websocket.MessageText, data)
 }
 
 func (h *Hub) ensureWriteMuLocked(conn *websocket.Conn) {
@@ -178,14 +184,18 @@ func (h *Hub) ensureWriteMuLocked(conn *websocket.Conn) {
 	}
 }
 
-func (h *Hub) writeMu(conn *websocket.Conn) *sync.Mutex {
-	if conn == nil {
-		return &sync.Mutex{}
-	}
+func (h *Hub) writeState(conn *websocket.Conn) (*sync.Mutex, time.Duration) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	timeout := h.writeTimeout
+	if timeout <= 0 {
+		timeout = wsWriteTimeout
+	}
+	if conn == nil {
+		return &sync.Mutex{}, timeout
+	}
 	h.ensureWriteMuLocked(conn)
-	return h.connWrites[conn]
+	return h.connWrites[conn], timeout
 }
 
 // CloseAgent disconnects the agent for apiKeyID and purges its codes and pairs.

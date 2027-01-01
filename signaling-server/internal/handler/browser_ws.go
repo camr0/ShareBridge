@@ -45,7 +45,7 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 			return
 		}
 
-		browserConn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		browserConn, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			log.Printf("browser_ws accept: %v", err)
 			return

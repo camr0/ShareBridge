@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -381,4 +382,44 @@ func TestAgentAuthBudget(t *testing.T) {
 	require.True(t, h.AllowAuthMessage("second", now))
 	require.True(t, h.AllowAuthMessage("first", now.Add(500*time.Millisecond)))
 	require.False(t, h.AllowAuthMessage("first", now.Add(500*time.Millisecond)))
+}
+
+func TestSend_StalledPeerTimesOutPromptly(t *testing.T) {
+	h := New()
+	h.writeTimeout = 50 * time.Millisecond
+
+	stalledClient, stalledServer := newTestWebSocketPair(t)
+	defer stalledClient.CloseNow()
+	defer stalledServer.CloseNow()
+
+	agentConn := new(websocket.Conn)
+	h.RegisterAgent("owner", agentConn)
+	h.RegisterCode("share", "owner")
+	require.NoError(t, h.PairSession("share", "stalled-browser", "owner", stalledServer))
+
+	// Never read from stalledClient so TCP send/receive buffers fill up and
+	// conn.Write blocks until the hub's per-write timeout fires.
+	payload := map[string]string{"type": "offer", "sdp": strings.Repeat("x", 64*1024)}
+	var writeErr error
+	var elapsed time.Duration
+	for range 512 {
+		start := time.Now()
+		err := h.ForwardToBrowserByConnID(context.Background(), "owner", agentConn, "stalled-browser", payload)
+		if err != nil {
+			writeErr = err
+			elapsed = time.Since(start)
+			break
+		}
+	}
+
+	require.Error(t, writeErr, "expected stalled peer write to time out")
+	assert.ErrorIs(t, writeErr, context.DeadlineExceeded)
+	assert.Less(t, elapsed, 500*time.Millisecond)
+
+	// Confirm the per-conn write mutex was released so subsequent sends fail fast
+	// instead of deadlocking.
+	start := time.Now()
+	err := h.SendDirect(context.Background(), stalledServer, map[string]string{"type": "ping"})
+	require.Error(t, err)
+	assert.Less(t, time.Since(start), 500*time.Millisecond)
 }

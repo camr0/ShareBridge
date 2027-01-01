@@ -4,12 +4,15 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 )
 
 const TokenLifetime = 120 * time.Second
+
+var ErrMissingSecret = errors.New("relay: JWT secret is required")
 
 type BrowserPolicyClaims struct {
 	SID               string `json:"sid"`
@@ -29,6 +32,9 @@ type AgentRelayClaims struct {
 }
 
 func SignBrowserPolicyJWT(secret string, claims BrowserPolicyClaims, issuedAt time.Time) (string, error) {
+	if err := validateSecret(secret); err != nil {
+		return "", err
+	}
 	claims.Purpose = "browser_policy"
 	claims.RegisteredClaims = registeredClaims(claims.RegisteredClaims.ID, issuedAt)
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(secret))
@@ -46,6 +52,9 @@ func VerifyBrowserPolicyJWT(secret, token string, now time.Time) (*BrowserPolicy
 }
 
 func SignAgentRelayJWT(secret string, claims AgentRelayClaims, issuedAt time.Time) (string, error) {
+	if err := validateSecret(secret); err != nil {
+		return "", err
+	}
 	claims.Purpose = "agent_relay"
 	claims.RegisteredClaims = registeredClaims(claims.RegisteredClaims.ID, issuedAt)
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(secret))
@@ -70,10 +79,21 @@ func registeredClaims(id string, issuedAt time.Time) jwt.RegisteredClaims {
 	}
 }
 
+func validateSecret(secret string) error {
+	if strings.TrimSpace(secret) == "" {
+		return ErrMissingSecret
+	}
+	return nil
+}
+
 func parseJWT(secret, token string, now time.Time, claims jwt.Claims) error {
+	if err := validateSecret(secret); err != nil {
+		return err
+	}
 	parser := jwt.NewParser(
 		jwt.WithTimeFunc(func() time.Time { return now }),
 		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+		jwt.WithExpirationRequired(),
 	)
 	_, err := parser.ParseWithClaims(token, claims, func(*jwt.Token) (any, error) {
 		return []byte(secret), nil
