@@ -177,8 +177,16 @@ func APIKeyAuthWithOptions(app core.App, opts APIKeyAuthOptions) func(http.Handl
 				return
 			}
 
-			release, ok := limiter.acquire(r.Context())
-			if !ok {
+			storedHash := record.GetString("key_hash")
+			bcryptErr, limited := func() (error, bool) {
+				release, ok := limiter.acquire(r.Context())
+				if !ok {
+					return nil, true
+				}
+				defer release()
+				return bcrypt.CompareHashAndPassword([]byte(storedHash), []byte(apiKeyFull)), false
+			}()
+			if limited {
 				if r.Context().Err() != nil {
 					return
 				}
@@ -186,9 +194,6 @@ func APIKeyAuthWithOptions(app core.App, opts APIKeyAuthOptions) func(http.Handl
 				http.Error(w, `{"error":"too many authentication requests"}`, http.StatusTooManyRequests)
 				return
 			}
-			storedHash := record.GetString("key_hash")
-			bcryptErr := bcrypt.CompareHashAndPassword([]byte(storedHash), []byte(apiKeyFull))
-			release()
 			if bcryptErr != nil {
 				http.Error(w, `{"error":"invalid api_key"}`, http.StatusUnauthorized)
 				return

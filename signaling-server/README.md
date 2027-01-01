@@ -26,6 +26,7 @@ Users behind symmetric NAT (typically corporate/ISP firewalls) will automaticall
 | `GOOGLE_CLIENT_SECRET` | Google OAuth client secret | (optional) |
 | `GITHUB_CLIENT_ID` | GitHub OAuth client ID | (optional) |
 | `GITHUB_CLIENT_SECRET` | GitHub OAuth client secret | (optional) |
+| `ALLOW_QUERY_API_KEY` | Allow legacy `?api_key=` query-string auth (`v0.11.0` and older agents; `v0.12.0+` use Bearer headers) | `false` |
 
 Auth methods are environment-driven at startup: the users collection's password
 toggle and Google/GitHub OAuth providers are applied from the variables above when

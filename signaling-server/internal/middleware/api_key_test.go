@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -522,4 +523,70 @@ func TestAPIKeyAuth_EmptyOrDuplicateAuthHeadersDoNotFallback(t *testing.T) {
 	dupRec := httptest.NewRecorder()
 	router.ServeHTTP(dupRec, dupReq)
 	assert.Equal(t, http.StatusUnauthorized, dupRec.Code)
+}
+
+func TestAPIKeyAuth_Returns429WhenBcryptLimiterSaturated(t *testing.T) {
+	app, cleanup := setupTestApp(t)
+	defer cleanup()
+
+	user, err := createTestUser(app, "ratelimit@example.com")
+	require.NoError(t, err)
+
+	apiKeysCol, err := app.FindCollectionByNameOrId("api_keys")
+	require.NoError(t, err)
+
+	record := core.NewRecord(apiKeysCol)
+	record.Set("account_id", user.Id)
+	record.Set("is_active", true)
+	record.Set("label", "slow key")
+	require.NoError(t, app.Save(record))
+
+	fullKey := record.Id + ".slowsecret123"
+	hash, err := bcrypt.GenerateFromPassword([]byte(fullKey), 12)
+	require.NoError(t, err)
+	record.Set("key_hash", string(hash))
+	require.NoError(t, app.Save(record))
+
+	router := APIKeyAuthWithOptions(app, APIKeyAuthOptions{
+		MaxConcurrentBcrypt: 1,
+		MaxBcryptWaiters:    -1, // disable waiter queue so saturation returns 429 immediately
+		BcryptWaitTimeout:   50 * time.Millisecond,
+	})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	const numRequests = 6
+	results := make([]*httptest.ResponseRecorder, numRequests)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(numRequests)
+	for i := range numRequests {
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			req := httptest.NewRequest("GET", "/ws/agent", nil)
+			req.Header.Set("Authorization", "Bearer "+fullKey)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			results[idx] = rec
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	saw200 := false
+	saw429 := false
+	for _, rec := range results {
+		switch rec.Code {
+		case http.StatusOK:
+			saw200 = true
+		case http.StatusTooManyRequests:
+			saw429 = true
+			assert.Equal(t, "1", rec.Header().Get("Retry-After"))
+		default:
+			t.Fatalf("unexpected status code %d: %s", rec.Code, rec.Body.String())
+		}
+	}
+	assert.True(t, saw200, "expected at least one request to succeed")
+	assert.True(t, saw429, "expected at least one request to be rate-limited with 429")
 }
