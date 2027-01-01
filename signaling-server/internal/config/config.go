@@ -16,7 +16,7 @@ type Config struct {
 	RelayJWTSecret         string
 	RelayPendingWaitWindow time.Duration
 
-	// SMTP (optional - if absent, email verification is disabled and login is allowed immediately)
+	// SMTP (optional - if absent, password accounts need an admin to mark them verified)
 	SMTPHost     string
 	SMTPPort     string
 	SMTPUser     string
@@ -31,6 +31,9 @@ type Config struct {
 	GoogleClientSecret  string
 	GitHubClientID      string
 	GitHubClientSecret  string
+
+	// Legacy compatibility: allow ?api_key= query-string auth (default off).
+	AllowQueryAPIKey bool
 }
 
 func Load() *Config {
@@ -54,6 +57,8 @@ func Load() *Config {
 		GoogleClientSecret:  getEnv("GOOGLE_CLIENT_SECRET", ""),
 		GitHubClientID:      getEnv("GITHUB_CLIENT_ID", ""),
 		GitHubClientSecret:  getEnv("GITHUB_CLIENT_SECRET", ""),
+
+		AllowQueryAPIKey: getEnvBool("ALLOW_QUERY_API_KEY", false),
 	}
 }
 
