@@ -1335,7 +1335,7 @@ func TestAlbumDownloadStreamsOrderedPartsAfterBrowserAcknowledgementAndCountsOnc
 	require.False(t, manager.bulkTransfer.Load())
 }
 
-func TestAlbumDownloadNegativeAcknowledgementStopsWithoutCounting(t *testing.T) {
+func TestAlbumDownloadNegativeAcknowledgementStillCommits(t *testing.T) {
 	channels := newMockChannelSet()
 	client := &mockAlbumGalleryClient{
 		mockGalleryClient: &mockGalleryClient{},
@@ -1356,11 +1356,11 @@ func TestAlbumDownloadNegativeAcknowledgementStopsWithoutCounting(t *testing.T) 
 	})
 	manager.HandleMessage(ack)
 	require.Eventually(t, func() bool { return !manager.bulkTransfer.Load() }, time.Second, time.Millisecond)
-	require.Zero(t, manager.downloads.Load())
+	require.Equal(t, int32(1), manager.downloads.Load())
 	require.False(t, channels.control.hasTextType("album_download_complete"))
 }
 
-func TestAlbumDownloadAcknowledgementTimeoutStopsWithoutCounting(t *testing.T) {
+func TestAlbumDownloadAcknowledgementTimeoutStillCommits(t *testing.T) {
 	channels := newMockChannelSet()
 	client := &mockAlbumGalleryClient{
 		mockGalleryClient: &mockGalleryClient{},
@@ -1378,7 +1378,7 @@ func TestAlbumDownloadAcknowledgementTimeoutStopsWithoutCounting(t *testing.T) {
 		return channels.control.hasErrorContaining("acknowledgement timed out")
 	}, time.Second, time.Millisecond)
 	require.Eventually(t, func() bool { return !manager.bulkTransfer.Load() }, time.Second, time.Millisecond)
-	require.Zero(t, manager.downloads.Load())
+	require.Equal(t, int32(1), manager.downloads.Load())
 	require.False(t, channels.control.hasTextType("album_download_complete"))
 }
 

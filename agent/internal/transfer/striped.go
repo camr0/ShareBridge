@@ -191,6 +191,8 @@ type stripedTransfer struct {
 	operationID uint64
 	host        multilane.DirectStripeHost
 	onSent      func(payloadBytes int)
+	onAllSent   func(totalBytes int64)
+	allSentOnce sync.Once
 	rtt         time.Duration
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -204,8 +206,10 @@ type stripedTransfer struct {
 
 	ackedIdx         atomic.Int64
 	ackedBytes       atomic.Int64
+	sentChunks       atomic.Int64
 	issuedIdx        atomic.Int64
 	totalChunks      atomic.Int64 // -1 until producer finishes
+	totalBytes       atomic.Int64
 	lastFrontierNano atomic.Int64
 	estRateBps       atomic.Int64 // observed delivery rate (bytes/sec), 0 until first window
 	openCount        atomic.Int32
@@ -225,6 +229,15 @@ type stripedTransfer struct {
 
 func (t *stripedTransfer) finishSignal() {
 	t.doneOnce.Do(func() { close(t.doneCh) })
+}
+
+func (t *stripedTransfer) notifyAllSent() {
+	if t.onAllSent == nil {
+		return
+	}
+	t.allSentOnce.Do(func() {
+		t.onAllSent(t.totalBytes.Load())
+	})
 }
 
 func (t *stripedTransfer) isStopped() bool {
@@ -255,6 +268,7 @@ func (t *stripedTransfer) onAck(nextIdx, uniqueBytes int64, now time.Time) {
 		t.updateRateEstimate(uniqueBytes, now)
 	}
 	if tc := t.totalChunks.Load(); tc >= 0 && t.ackedIdx.Load() >= tc {
+		t.notifyAllSent()
 		t.finishSignal()
 	}
 }
@@ -453,6 +467,10 @@ func (t *stripedTransfer) runStripeWorker(stripe multilane.BulkStripe) {
 			}
 			if chunk.sent.CompareAndSwap(false, true) {
 				t.onSent(len(chunk.frame) - indexedChunkEnvelopeSize)
+				sent := t.sentChunks.Add(1)
+				if tc := t.totalChunks.Load(); tc >= 0 && sent >= tc {
+					t.notifyAllSent()
+				}
 			}
 		}
 	}
@@ -532,7 +550,7 @@ func (t *stripedTransfer) runHedger(ackTimeout time.Duration) {
 // pumpBulkStriped streams produce's output across all open direct bulk stripes
 // using indexed frames (0x12), bounded 32 MiB reorder backpressure, adaptive
 // UDP pacing, and frontier tail-hedging.
-func (m *Manager) pumpBulkStriped(ctx context.Context, operationID uint64, produce func(io.Writer) error) (total int64, totalChunks int64, sendFailed bool, err error) {
+func (m *Manager) pumpBulkStriped(ctx context.Context, operationID uint64, produce func(io.Writer) error, onAllSent func(int64)) (total int64, totalChunks int64, sendFailed bool, err error) {
 	m.stripes.mu.Lock()
 	rtt := m.stripes.rtt
 	if rtt <= 0 {
@@ -552,6 +570,7 @@ func (m *Manager) pumpBulkStriped(ctx context.Context, operationID uint64, produ
 		operationID: operationID,
 		host:        m.stripeHost,
 		onSent:      m.bulkPayloadSent,
+		onAllSent:   onAllSent,
 		rtt:         rtt,
 		ctx:         tCtx,
 		cancel:      cancel,
@@ -653,13 +672,19 @@ func (m *Manager) pumpBulkStriped(ctx context.Context, operationID uint64, produ
 	}
 
 	close(tr.workCh)
+	tr.totalBytes.Store(total)
 	tr.totalChunks.Store(nextIdx)
+	if nextIdx == 0 || tr.sentChunks.Load() >= nextIdx {
+		tr.notifyAllSent()
+	}
 	if nextIdx == 0 || tr.ackedIdx.Load() >= nextIdx {
+		tr.notifyAllSent()
 		tr.finishSignal()
 		return total, nextIdx, false, nil
 	}
 
 	// Wait for browser to acknowledge all chunks in order (hedger rescues tail stalls).
+	// Quota commit is already triggered via onAllSent once every chunk leaves the agent.
 	if err := waitStripe(func() bool { return tr.ackedIdx.Load() < nextIdx }, tr.doneCh, 25*time.Millisecond, "direct bulk stripes closed before tail ack"); err != nil {
 		return total, 0, true, err
 	}

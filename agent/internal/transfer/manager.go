@@ -168,9 +168,12 @@ type Manager struct {
 	quota             DownloadQuota
 
 	mediaMu                 sync.Mutex
+	mediaClosed             bool
 	mediaCancel             context.CancelFunc
 	mediaID                 string
 	mediaQuality            string
+	mediaReservation        *downloadReservation
+	mediaCommitted          bool
 	operationSequence       atomic.Uint64
 	mediaOperation          atomic.Uint64
 	bulkOperation           atomic.Uint64
@@ -179,6 +182,9 @@ type Manager struct {
 	bulkCtx                 context.Context
 	bulkCancel              context.CancelFunc
 	bulkReservation         *downloadReservation
+	bulkCommitted           bool
+	bulkNotified            bool
+	bulkCommittedBytes      int64
 	currentGeneration       atomic.Uint32
 	albumMu                 sync.Mutex
 	albumBatch              *albumBatch
@@ -271,6 +277,18 @@ func (m *Manager) handleClose() {
 	m.bulkReservation = nil
 	m.bulkMu.Unlock()
 	res.Release()
+
+	var mediaRes *downloadReservation
+	m.mediaMu.Lock()
+	m.mediaClosed = true
+	if m.mediaCancel != nil {
+		m.mediaCancel()
+		m.mediaCancel = nil
+	}
+	mediaRes = m.mediaReservation
+	m.mediaReservation = nil
+	m.mediaMu.Unlock()
+	mediaRes.Release()
 
 	m.stripes.mu.Lock()
 	active := m.stripes.activeTransfer
@@ -460,14 +478,18 @@ func (m *Manager) isQuotaExhausted() bool {
 }
 
 func (m *Manager) sendQuotaDenied(requestID string) {
+	m.sendQuotaDeniedScoped("bulk", requestID)
+}
+
+func (m *Manager) sendQuotaDeniedScoped(scope, requestID string) {
 	if m.isQuotaExhausted() {
-		m.sendError("bulk", requestID, "share has reached its download limit")
+		m.sendError(scope, requestID, "share has reached its download limit")
 		if m.OnSessionExpired != nil {
 			m.OnSessionExpired()
 		}
 		return
 	}
-	m.sendError("bulk", requestID, "share download limit is currently in use, try again in a moment")
+	m.sendError(scope, requestID, "share download limit is currently in use, try again in a moment")
 }
 
 func (m *Manager) downloadLimitReached(requestID string) bool {
@@ -512,31 +534,68 @@ func (m *Manager) reserveBulkDownload(operation uint64, requestID string) bool {
 	return true
 }
 
-// finishBulkDownload atomically transitions an active bulk reservation to
-// completed under bulkMu. Close (handleClose) and completion are mutually
-// exclusive: if the manager has already closed or the reservation was already
-// released, completion is rejected and OnDownloadComplete is not invoked.
-func (m *Manager) finishBulkDownload(operation uint64, totalBytes int64) bool {
+func (m *Manager) isBulkCommitted(operation uint64) bool {
 	m.bulkMu.Lock()
-	if m.bulkClosed || m.bulkOperation.Load() != operation || m.bulkReservation == nil {
-		m.bulkMu.Unlock()
+	defer m.bulkMu.Unlock()
+	return m.bulkOperation.Load() == operation && m.bulkCommitted
+}
+
+// commitBulkDownload atomically commits an active bulk reservation once all
+// payload bytes for the transfer (or final album archive part) have been sent.
+// It is idempotent and does not fire OnDownloadComplete so callers can still
+// finish transport teardown and send chunk_end before notifying persistence.
+func (m *Manager) commitBulkDownload(operation uint64, totalBytes int64) bool {
+	m.bulkMu.Lock()
+	defer m.bulkMu.Unlock()
+	return m.commitBulkLocked(operation, totalBytes)
+}
+
+func (m *Manager) commitBulkLocked(operation uint64, totalBytes int64) bool {
+	if m.bulkOperation.Load() != operation {
+		return false
+	}
+	if m.bulkCommitted {
+		return true
+	}
+	if m.bulkClosed || m.bulkReservation == nil {
 		return false
 	}
 	res := m.bulkReservation
 	m.bulkReservation = nil
 	newCount, ok := res.Complete()
 	if !ok {
-		m.bulkMu.Unlock()
 		return false
 	}
+	m.bulkCommitted = true
+	m.bulkCommittedBytes = totalBytes
 	m.download.Result = "sent"
 	if m.quota != nil {
 		m.downloads.Store(int32(newCount))
 	}
+	return true
+}
+
+// finishBulkDownload atomically transitions an active bulk reservation to
+// completed under bulkMu and invokes OnDownloadComplete once. Close
+// (handleClose) and completion are mutually exclusive: if the manager closed
+// before all bytes were committed, completion is rejected and
+// OnDownloadComplete is not invoked.
+func (m *Manager) finishBulkDownload(operation uint64, totalBytes int64) bool {
+	m.bulkMu.Lock()
+	if !m.commitBulkLocked(operation, totalBytes) {
+		m.bulkMu.Unlock()
+		return false
+	}
+	if m.bulkNotified {
+		m.bulkMu.Unlock()
+		return true
+	}
+	m.bulkNotified = true
+	notifyBytes := m.bulkCommittedBytes
 	m.bulkMu.Unlock()
 
 	if m.OnDownloadComplete != nil {
-		m.OnDownloadComplete(totalBytes)
+		m.OnDownloadComplete(notifyBytes)
 	}
 	return true
 }
@@ -601,11 +660,11 @@ func (m *Manager) handleAlbumArchiveAck(batchID string, partIndex int, rawOperat
 // streamAlbumDownload streams all ZIP archive parts for an Immich "Download All"
 // batch under a single download reservation.
 //
-// Quota accounting policy: max_downloads commits only after every archive part
-// has been streamed and acknowledged by the client via album_archive_ack
-// (completed batch). If any part fails, disconnects, receives a negative/invalid
-// ACK, or times out waiting for ACK, the reservation is released without
-// incrementing the completed download count.
+// Quota accounting policy: max_downloads commits once all bytes of the final
+// archive part have been sent by the agent (agent-authoritative). Client ACKs
+// are used strictly for inter-part flow control and the album_download_complete
+// notification. If streaming fails before the final part finishes sending, the
+// reservation is released without incrementing the completed download count.
 func (m *Manager) streamAlbumDownload(ctx context.Context, backend AlbumDownloadBackend, batch *albumBatch, operationID uint64, download AlbumDownload) {
 	m.download.ItemName = download.AlbumName
 	currentOp := operationID
@@ -625,6 +684,7 @@ func (m *Manager) streamAlbumDownload(ctx context.Context, backend AlbumDownload
 			currentOp = nextOp
 		}
 		partIndex := index + 1
+		isFinalPart := index == len(download.Archives)-1
 		suffix := ""
 		if len(download.Archives) > 1 {
 			suffix = "+" + strconv.Itoa(partIndex)
@@ -639,18 +699,31 @@ func (m *Manager) streamAlbumDownload(ctx context.Context, backend AlbumDownload
 			return
 		}
 
-		partBytes, partChunks, _, err := m.pumpBulk(ctx, currentOp, func(w io.Writer) error {
+		var onAllSent func(int64)
+		if isFinalPart {
+			baseBytes := totalBytes
+			op := currentOp
+			onAllSent = func(partBytes int64) {
+				m.commitBulkDownload(op, baseBytes+partBytes)
+			}
+		}
+		partBytes, partChunks, sendFailed, err := m.pumpBulk(ctx, currentOp, func(w io.Writer) error {
 			_, err := backend.StreamAlbumArchive(ctx, archive.AssetIDs, w)
 			return err
-		})
+		}, onAllSent)
 		if err != nil {
-			log.Printf("transfer: StreamAlbumArchive failed request_id=%s part=%d: %v", batch.requestID, partIndex, err)
-			m.sendBulkErrorIfActive(currentOp, batch.requestID, "album archive transfer failed")
+			if !sendFailed && !m.isBulkCommitted(currentOp) {
+				log.Printf("transfer: StreamAlbumArchive failed request_id=%s part=%d: %v", batch.requestID, partIndex, err)
+				m.sendBulkErrorIfActive(currentOp, batch.requestID, "album archive transfer failed")
+			}
 			return
 		}
 		totalBytes += partBytes
 		if err := m.sendChunkEnd(batch.requestID, currentOp, partBytes, partChunks); err != nil {
 			return
+		}
+		if isFinalPart {
+			m.finishBulkDownload(currentOp, totalBytes)
 		}
 
 		timer := time.NewTimer(m.albumAckTimeout)
@@ -670,9 +743,6 @@ func (m *Manager) streamAlbumDownload(ctx context.Context, backend AlbumDownload
 		}
 	}
 
-	if !m.finishBulkDownload(currentOp, totalBytes) {
-		return
-	}
 	_ = m.sendControl(ctrl{
 		"type": "album_download_complete", "batch_id": batch.requestID,
 		"part_count": len(download.Archives), "bytes_sent": strconv.FormatInt(totalBytes, 10),
@@ -1096,9 +1166,25 @@ func (m *Manager) handleAssetPreviewRequest(id, quality string, generation int, 
 	}
 	quality = normalized
 
+	var res *downloadReservation
+	if quality == "video" {
+		var ok bool
+		res, ok = m.reserveDownload()
+		if !ok {
+			m.sendQuotaDeniedScoped("media", requestID)
+			return
+		}
+	}
+
 	m.mediaMu.Lock()
-	ctx, mediaOperation := m.beginMediaLocked(id, quality, uint32(generation))
+	if m.mediaClosed {
+		m.mediaMu.Unlock()
+		res.Release()
+		return
+	}
+	ctx, mediaOperation, oldRes := m.beginMediaLocked(id, quality, uint32(generation), res)
 	m.mediaMu.Unlock()
+	oldRes.Release()
 
 	mimeType := "image/jpeg"
 	_, previewSize, _, _ := m.gallery.GetAssetInfo(context.Background(), id)
@@ -1150,9 +1236,11 @@ func (m *Manager) streamBulk(requestID string, operationID uint64, produce func(
 	ctx := m.bulkContext()
 	totalBytes, totalChunks, sendFailed, err := m.pumpBulk(ctx, operationID, func(w io.Writer) error {
 		return produce(ctx, w)
+	}, func(total int64) {
+		m.commitBulkDownload(operationID, total)
 	})
 	if err != nil {
-		if !sendFailed {
+		if !sendFailed && !m.isBulkCommitted(operationID) {
 			log.Printf("transfer: bulk transfer failed request_id=%s: %v", requestID, err)
 			m.sendBulkErrorIfActive(operationID, requestID, "transfer failed")
 		}
@@ -1273,6 +1361,7 @@ func (m *Manager) streamAssetPreviewFromReader(ctx context.Context, id string, r
 	if transferErr != nil || ctx.Err() != nil || m.mediaOperation.Load() != mediaOperation || m.currentGeneration.Load() != generation {
 		return
 	}
+	m.commitMediaDownload(mediaOperation, totalBytes)
 	end := ctrl{
 		"type": "asset_preview_end", "id": id, "generation": int(generation),
 		"scope": "media", "operation_id": operationIDString(mediaOperation), "bytes_sent": strconv.FormatInt(totalBytes, 10),
@@ -1343,6 +1432,9 @@ func (m *Manager) acquireBulk(requestID string) (uint64, bool) {
 	operation := m.nextOperationID()
 	m.download = Download{Start: time.Now(), Result: "failed"}
 	m.bulkBytes.Store(0)
+	m.bulkCommitted = false
+	m.bulkNotified = false
+	m.bulkCommittedBytes = 0
 	m.recipientCancelled = false
 	m.bulkCtx, m.bulkCancel = context.WithCancel(context.Background())
 	m.bulkOperation.Store(operation)
@@ -1367,6 +1459,8 @@ func (m *Manager) bulkPayloadSent(n int) {
 func (m *Manager) releaseBulk(operation uint64) {
 	var report Download
 	var res *downloadReservation
+	var shouldNotify bool
+	var notifyBytes int64
 	m.bulkMu.Lock()
 	if m.bulkOperation.Load() == operation {
 		if m.bulkCancel != nil {
@@ -1378,14 +1472,25 @@ func (m *Manager) releaseBulk(operation uint64) {
 		if m.recipientCancelled && report.Result != "sent" {
 			report.Result = "cancelled"
 		}
+		if m.bulkCommitted && !m.bulkNotified {
+			m.bulkNotified = true
+			shouldNotify = true
+			notifyBytes = m.bulkCommittedBytes
+		}
 		res = m.bulkReservation
 		m.bulkReservation = nil
+		m.bulkCommitted = false
+		m.bulkNotified = false
+		m.bulkCommittedBytes = 0
 		m.bulkCancel, m.bulkCtx = nil, nil
 		m.bulkOperation.Store(0)
 		m.bulkTransfer.Store(false)
 	}
 	m.bulkMu.Unlock()
 	res.Release()
+	if shouldNotify && m.OnDownloadComplete != nil {
+		m.OnDownloadComplete(notifyBytes)
+	}
 	// Persistence must never keep the next request waiting for the bulk slot.
 	if report.ItemType != "" && m.OnDownloadEnded != nil {
 		m.OnDownloadEnded(report)
@@ -1415,10 +1520,14 @@ func (m *Manager) finishAlbumBatch(batch *albumBatch, operationID uint64) {
 func (m *Manager) beginMediaIfNewer(parentOperation uint64, id, quality string, generation uint32) (context.Context, uint64, bool) {
 	m.mediaMu.Lock()
 	defer m.mediaMu.Unlock()
-	if m.mediaOperation.Load() != parentOperation || m.mediaID != id || m.mediaQuality != "video" || quality != "video" || generation <= m.currentGeneration.Load() {
+	if m.mediaClosed || m.mediaOperation.Load() != parentOperation || m.mediaID != id || m.mediaQuality != "video" || quality != "video" || generation <= m.currentGeneration.Load() {
 		return nil, 0, false
 	}
-	ctx, operation := m.beginMediaLocked(id, quality, generation)
+	// Preserve the admitted video session's reservation and committed state across seeks.
+	res := m.mediaReservation
+	committed := m.mediaCommitted
+	ctx, operation, _ := m.beginMediaLocked(id, quality, generation, res)
+	m.mediaCommitted = committed
 	return ctx, operation, true
 }
 
@@ -1428,17 +1537,45 @@ func (m *Manager) isCurrentMediaOperation(operation uint64, id, quality string) 
 	return operation != 0 && m.mediaOperation.Load() == operation && m.mediaID == id && m.mediaQuality == quality
 }
 
-func (m *Manager) beginMediaLocked(id, quality string, generation uint32) (context.Context, uint64) {
+func (m *Manager) beginMediaLocked(id, quality string, generation uint32, res *downloadReservation) (context.Context, uint64, *downloadReservation) {
 	if m.mediaCancel != nil {
 		m.mediaCancel()
 	}
+	oldRes := m.mediaReservation
+	m.mediaReservation = res
+	m.mediaCommitted = false
 	ctx, cancel := context.WithCancel(context.Background())
 	m.mediaCancel = cancel
 	operation := m.nextOperationID()
 	m.mediaOperation.Store(operation)
 	m.mediaID, m.mediaQuality = id, quality
 	m.currentGeneration.Store(generation)
-	return ctx, operation
+	return ctx, operation, oldRes
+}
+
+func (m *Manager) commitMediaDownload(operation uint64, totalBytes int64) bool {
+	m.mediaMu.Lock()
+	if m.mediaClosed || m.mediaOperation.Load() != operation || m.mediaReservation == nil || m.mediaCommitted {
+		m.mediaMu.Unlock()
+		return false
+	}
+	res := m.mediaReservation
+	m.mediaReservation = nil
+	newCount, ok := res.Complete()
+	if !ok {
+		m.mediaMu.Unlock()
+		return false
+	}
+	m.mediaCommitted = true
+	if m.quota != nil {
+		m.downloads.Store(int32(newCount))
+	}
+	m.mediaMu.Unlock()
+
+	if m.OnDownloadComplete != nil {
+		m.OnDownloadComplete(totalBytes)
+	}
+	return true
 }
 
 func (m *Manager) nextOperationID() uint64 {
@@ -1454,14 +1591,18 @@ func operationIDString(operation uint64) string {
 }
 
 func (m *Manager) finishMedia(operation uint64) {
+	var res *downloadReservation
 	m.mediaMu.Lock()
 	if m.mediaOperation.Load() == operation {
 		if m.mediaCancel != nil {
 			m.mediaCancel()
 		}
 		m.mediaCancel = nil
+		res = m.mediaReservation
+		m.mediaReservation = nil
 	}
 	m.mediaMu.Unlock()
+	res.Release()
 }
 
 func waitBackpressure(ctx context.Context, endpoint multilane.Endpoint) error {
