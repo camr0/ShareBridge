@@ -19,6 +19,7 @@ services:
       - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET:-}
       - GITHUB_CLIENT_ID=${GITHUB_CLIENT_ID:-}
       - GITHUB_CLIENT_SECRET=${GITHUB_CLIENT_SECRET:-}
+      - ALLOW_QUERY_API_KEY=${ALLOW_QUERY_API_KEY:-false}
     volumes:
       - sharebridge-data:/data
 

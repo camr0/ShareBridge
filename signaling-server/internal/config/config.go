@@ -31,6 +31,9 @@ type Config struct {
 	GoogleClientSecret  string
 	GitHubClientID      string
 	GitHubClientSecret  string
+
+	// Legacy compatibility: allow ?api_key= query-string auth (default off).
+	AllowQueryAPIKey bool
 }
 
 func Load() *Config {
@@ -54,6 +57,8 @@ func Load() *Config {
 		GoogleClientSecret:  getEnv("GOOGLE_CLIENT_SECRET", ""),
 		GitHubClientID:      getEnv("GITHUB_CLIENT_ID", ""),
 		GitHubClientSecret:  getEnv("GITHUB_CLIENT_SECRET", ""),
+
+		AllowQueryAPIKey: getEnvBool("ALLOW_QUERY_API_KEY", false),
 	}
 }
 

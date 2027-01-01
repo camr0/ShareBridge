@@ -44,6 +44,7 @@ func main() {
 			return err
 		}
 		app.OnRecordAuthWithOAuth2Request().BindFunc(handler.GuardOAuth2Linking)
+		app.OnRecordRequestVerificationRequest("users").BindFunc(handler.GuardVerificationResend(2 * time.Minute))
 
 		router := se.Router
 		router.Bind(&hook.Handler[*core.RequestEvent]{
@@ -53,7 +54,9 @@ func main() {
 		})
 		router.BindFunc(noIndexExceptHomepage)
 		router.BindFunc(noReferrerOnOAuthCallback)
-		apiKeyAuth := middleware.APIKeyAuth(app)
+		apiKeyAuth := middleware.APIKeyAuthWithOptions(app, middleware.APIKeyAuthOptions{
+			AllowQueryParam: cfg.AllowQueryAPIKey,
+		})
 
 		// WebSocket endpoints
 		router.GET("/ws/agent", wrapHTTP(apiKeyAuth(handler.AgentWS(app, h, reg, cfg))))
