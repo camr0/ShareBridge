@@ -61,6 +61,7 @@ func sessionUnavailableHTML(shareType string, missing bool) string {
 		message = "If this link was just created, wait 5 seconds and try again. Otherwise it may have expired or been removed. Ask the sender for a new link."
 	}
 	return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Link unavailable · ShareBridge</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>body{background:#10131f;color:#f4f6ff;font:16px/1.5 system-ui;margin:15vh auto;padding:1.5rem;max-width:28rem}h1{font-size:1.6rem}p{color:#afb9cf}</style>
 <main>ShareBridge<h1>This link is unavailable</h1><p>` + message + `</p></main></html>`
 }
