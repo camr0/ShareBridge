@@ -283,13 +283,13 @@ func waitForBrowserDone(
 		case <-ctx.Done():
 			t.Fatalf("timed out waiting for transfer completion: %v (browser errors: %v)", ctx.Err(), readBrowserErrors(b))
 		case <-poll.C:
-			var res browserDoneResult
-			var hasResult bool
-			if err := chromedp.Run(b.ctx, chromedp.Evaluate(`Boolean(window.__e2eResult)`, &hasResult)); err != nil {
+			hasResult, err := chromedp.Run(b.ctx, chromedp.Evaluate[bool](`Boolean(window.__e2eResult)`))
+			if err != nil {
 				t.Fatalf("browser poll failed: %v", err)
 			}
 			if hasResult {
-				if err := chromedp.Run(b.ctx, chromedp.Evaluate(`window.__e2eResult`, &res)); err != nil {
+				res, err := chromedp.Run(b.ctx, chromedp.Evaluate[browserDoneResult](`window.__e2eResult`))
+				if err != nil {
 					t.Fatalf("read browser result failed: %v", err)
 				}
 				return res
@@ -302,8 +302,7 @@ func readBrowserErrors(b *browserSession) []string {
 	if b == nil {
 		return nil
 	}
-	var errs []string
-	_ = chromedp.Run(b.ctx, chromedp.Evaluate(`window.__e2eErrors || []`, &errs))
+	errs, _ := chromedp.Run(b.ctx, chromedp.Evaluate[[]string](`window.__e2eErrors || []`))
 	return errs
 }
 
@@ -443,7 +442,7 @@ func TestE2ERelayLoopback(t *testing.T) {
 	}
 	defer b.close()
 
-	if err := chromedp.Run(b.ctx, chromedp.Navigate(baseURL+"/bench-relay.html")); err != nil {
+	if err := chromedp.Do(b.ctx, chromedp.Navigate(baseURL+"/bench-relay.html")); err != nil {
 		t.Fatalf("navigate browser: %v", err)
 	}
 
@@ -692,7 +691,7 @@ func runDirectParityTest(t *testing.T, shaped bool, shimCfg shimConfig) {
 	}
 	defer b.close()
 
-	if err := chromedp.Run(b.ctx, chromedp.Navigate(baseURL+"/bench-direct.html")); err != nil {
+	if err := chromedp.Do(b.ctx, chromedp.Navigate(baseURL+"/bench-direct.html")); err != nil {
 		t.Fatalf("navigate browser: %v", err)
 	}
 

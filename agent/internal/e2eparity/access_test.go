@@ -67,10 +67,23 @@ func TestRecipientPasswords(t *testing.T) {
 	})
 	server := httptest.NewServer(mux)
 	defer server.Close()
-	var title string
-	err = chromedp.Run(browser.ctx, chromedp.EmulateViewport(390, 844), chromedp.Navigate(server.URL+"/i/ALBUM123"),
-		chromedp.WaitVisible("#agent-password", chromedp.ByQuery), chromedp.Text("#access-title", &title, chromedp.ByQuery),
-		chromedp.SendKeys("#agent-password", password, chromedp.ByQuery), chromedp.SendKeys("#password-input", "album secret", chromedp.ByQuery), chromedp.Click("#unlock", chromedp.ByQuery))
+	err = chromedp.Do(browser.ctx,
+		chromedp.EmulateViewport(390, 844),
+		chromedp.Navigate(server.URL+"/i/ALBUM123"),
+		chromedp.WaitVisible(chromedp.CSS("#agent-password")),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	title, err := chromedp.Run(browser.ctx, chromedp.Text(chromedp.CSS("#access-title")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = chromedp.Do(browser.ctx,
+		chromedp.SendKeys(chromedp.CSS("#agent-password"), password),
+		chromedp.SendKeys(chromedp.CSS("#password-input"), "album secret"),
+		chromedp.Click(chromedp.CSS("#unlock")),
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
