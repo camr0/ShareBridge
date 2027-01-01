@@ -73,6 +73,7 @@ func main() {
 			{"/theme.js", "./web/theme.js"},
 			{"/theme.css", "./web/theme.css"},
 			{"/favicon.svg", "./web/favicon.svg"},
+			{"/link-preview.png", "./web/link-preview.png"},
 			{"/register", "./web/register.html"},
 			{"/login", "./web/login.html"},
 			{"/account", "./web/account.html"},
