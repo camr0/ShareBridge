@@ -514,3 +514,77 @@ func TestBrowserWS_AuthenticatedSurvivesAuthTimeout(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(rawAnswer), `"type":"answer"`)
 }
+
+func TestBrowserWS_LegitimateVisitorSignInDuringPenaltyWindow(t *testing.T) {
+	testApp, serverURL, cleanup := setupBrowserWSTest(t)
+	defer cleanup()
+	apiKey := createTestAgentAPIKey(t, testApp)
+	agentConn := dialAgentAndHello(t, serverURL, apiKey, "agent-penalty-signin")
+	defer agentConn.CloseNow()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"register_share","code":"PENALTYSIGN1"}`)))
+	_, _, err := agentConn.Read(ctx)
+	require.NoError(t, err)
+
+	// Trigger the HMAC failure penalty threshold (3) on the share.
+	for i := 0; i < 3; i++ {
+		badConn := dialBrowser(t, serverURL, "PENALTYSIGN1")
+		_, _, err = badConn.Read(ctx) // ice_config
+		require.NoError(t, err)
+		require.NoError(t, badConn.Write(ctx, websocket.MessageText, []byte(`{"type":"join","hmac":"bad"}`)))
+		_, rawJoin, err := agentConn.Read(ctx)
+		require.NoError(t, err)
+		connID := extractJSONField(t, rawJoin, "conn_id")
+		require.NoError(t, agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"auth_failed","conn_id":"`+connID+`","code":"PENALTYSIGN1"}`)))
+		_, _, _ = badConn.Read(ctx)
+		badConn.CloseNow()
+	}
+
+	// Legitimate visitor connects during the penalty window: knock -> nonce -> join -> auth_ok must succeed.
+	goodConn := dialBrowser(t, serverURL, "PENALTYSIGN1")
+	defer goodConn.CloseNow()
+	_, iceRaw, err := goodConn.Read(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, string(iceRaw), `"type":"ice_config"`)
+
+	require.NoError(t, goodConn.Write(ctx, websocket.MessageText, []byte(`{"type":"knock"}`)))
+	_, rawKnock, err := agentConn.Read(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, string(rawKnock), `"type":"knock"`)
+	goodConnID := extractJSONField(t, rawKnock, "conn_id")
+
+	require.NoError(t, agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"nonce","conn_id":"`+goodConnID+`","value":"freshnonce","has_password":false}`)))
+	_, rawNonce, err := goodConn.Read(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, string(rawNonce), `"type":"nonce"`)
+
+	require.NoError(t, goodConn.Write(ctx, websocket.MessageText, []byte(`{"type":"join","hmac":"valid"}`)))
+	_, rawJoin, err := agentConn.Read(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, string(rawJoin), `"type":"join"`)
+
+	require.NoError(t, agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"auth_ok","code":"PENALTYSIGN1","conn_id":"`+goodConnID+`"}`)))
+	_, rawPolicy, err := goodConn.Read(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, string(rawPolicy), `"type":"relay_policy"`)
+
+	// A second rapid join within 10s IS throttled by the penalty gate.
+	secondConn := dialBrowser(t, serverURL, "PENALTYSIGN1")
+	defer secondConn.CloseNow()
+	_, _, err = secondConn.Read(ctx) // ice_config
+	require.NoError(t, err)
+	require.NoError(t, secondConn.Write(ctx, websocket.MessageText, []byte(`{"type":"knock"}`)))
+	_, rawKnock2, err := agentConn.Read(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, string(rawKnock2), `"type":"knock"`)
+
+	require.NoError(t, secondConn.Write(ctx, websocket.MessageText, []byte(`{"type":"join","hmac":"guess"}`)))
+	_, rawErr, err := secondConn.Read(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, string(rawErr), "Too many connection attempts. Try again shortly.")
+	_, _, err = secondConn.Read(ctx)
+	require.Error(t, err)
+	assert.Equal(t, websocket.StatusPolicyViolation, websocket.CloseStatus(err))
+}

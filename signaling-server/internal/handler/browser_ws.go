@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -59,15 +58,11 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 		apiKeyID := sessionRecord.GetString("api_key_id")
 		connID := generateConnID()
 		if err := sessionHub.PairSession(sessionCode, connID, apiKeyID, browserConn); err != nil {
-			if errors.Is(err, hub.ErrTooManyPending) {
-				closeWSError(ctx, sessionHub, browserConn, websocket.StatusPolicyViolation, "too many pending connections", "too many pending connections")
-				return
-			}
 			closeWSError(ctx, sessionHub, browserConn, websocket.StatusNormalClosure, "agent not connected", "agent not connected")
 			return
 		}
 		defer sessionHub.UnpairSession(sessionCode, browserConn)
-		defer sessionHub.UnregisterBrowserConn(connID)
+		defer sessionHub.ReleaseBrowserConn(connID, browserConn)
 
 		authDone := make(chan struct{})
 		defer close(authDone)
@@ -104,8 +99,8 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 			return
 		}
 
-		allowAuth := func() bool {
-			if sessionHub.AllowShareAuthMessage(apiKeyID, sessionCode, time.Now()) {
+		allowAuth := func(isCredentialSubmit bool) bool {
+			if sessionHub.AllowShareAuthAttempt(apiKeyID, sessionCode, isCredentialSubmit, time.Now()) {
 				return true
 			}
 			closeWSError(ctx, sessionHub, browserConn, websocket.StatusPolicyViolation, "Too many connection attempts. Try again shortly.", "connection limit")
@@ -124,7 +119,7 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 		}
 		sessionHub.SendDirect(ctx, browserConn, iceMsg)
 		if relayOnly {
-			if !allowAuth() {
+			if !allowAuth(false) {
 				return
 			}
 			if err := sessionHub.SendToAgent(ctx, apiKeyID, map[string]any{"type": "knock", "conn_id": connID, "code": sessionCode}); err != nil {
@@ -152,7 +147,8 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 			}
 			switch msg.Type {
 			case "knock", "password_submit", "join", "account":
-				if !allowAuth() {
+				isCredentialSubmit := msg.Type == "join" || msg.Type == "password_submit"
+				if !allowAuth(isCredentialSubmit) {
 					return
 				}
 			}

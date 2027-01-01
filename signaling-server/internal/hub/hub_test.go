@@ -516,13 +516,16 @@ func TestAllowShareAuthMessagePenaltyBackoff(t *testing.T) {
 		h.UnregisterBrowserConn(connID)
 	}
 
-	// Reconnecting client hits penalty rate: 1 allowed immediately, no burst, next allowed only after 10s.
-	require.True(t, h.AllowShareAuthMessage("owner", "share-hmac", current))
-	require.False(t, h.AllowShareAuthMessage("owner", "share-hmac", current))
-	require.False(t, h.AllowShareAuthMessage("owner", "share-hmac", current.Add(1*time.Second)))
-	require.False(t, h.AllowShareAuthMessage("owner", "share-hmac", current.Add(9*time.Second)))
-	require.True(t, h.AllowShareAuthMessage("owner", "share-hmac", current.Add(sharePenaltyAuthStep)))
-	require.False(t, h.AllowShareAuthMessage("owner", "share-hmac", current.Add(sharePenaltyAuthStep)))
+	// Reconnecting client: non-credential messages (knock/account) remain allowed during penalty
+	// and do not consume the credential-submission penalty slot.
+	require.True(t, h.AllowShareAuthAttempt("owner", "share-hmac", false, current))
+	require.True(t, h.AllowShareAuthAttempt("owner", "share-hmac", true, current))
+	require.False(t, h.AllowShareAuthAttempt("owner", "share-hmac", true, current))
+	require.False(t, h.AllowShareAuthAttempt("owner", "share-hmac", true, current.Add(1*time.Second)))
+	require.False(t, h.AllowShareAuthAttempt("owner", "share-hmac", true, current.Add(9*time.Second)))
+	require.True(t, h.AllowShareAuthAttempt("owner", "share-hmac", false, current.Add(1*time.Second)))
+	require.True(t, h.AllowShareAuthAttempt("owner", "share-hmac", true, current.Add(sharePenaltyAuthStep)))
+	require.False(t, h.AllowShareAuthAttempt("owner", "share-hmac", true, current.Add(sharePenaltyAuthStep)))
 
 	// Trigger Immich failure threshold (5).
 	for i := range 5 {
@@ -531,16 +534,42 @@ func TestAllowShareAuthMessagePenaltyBackoff(t *testing.T) {
 		require.Equal(t, i+1, h.IncrementImmichAuthFailure("owner", agentConn, connID))
 		h.UnregisterBrowserConn(connID)
 	}
-	require.True(t, h.AllowShareAuthMessage("owner", "share-immich", current))
-	require.False(t, h.AllowShareAuthMessage("owner", "share-immich", current.Add(5*time.Second)))
-	require.True(t, h.AllowShareAuthMessage("owner", "share-immich", current.Add(sharePenaltyAuthStep)))
+	require.True(t, h.AllowShareAuthAttempt("owner", "share-immich", true, current))
+	require.False(t, h.AllowShareAuthAttempt("owner", "share-immich", true, current.Add(5*time.Second)))
+	require.True(t, h.AllowShareAuthAttempt("owner", "share-immich", true, current.Add(sharePenaltyAuthStep)))
 
 	// After the 5-minute fail window expires, normal burst resumes.
 	afterWindow := current.Add(shareFailWindow + sharePenaltyAuthStep)
 	for range 15 {
-		require.True(t, h.AllowShareAuthMessage("owner", "share-hmac", afterWindow))
+		require.True(t, h.AllowShareAuthAttempt("owner", "share-hmac", true, afterWindow))
 	}
-	require.False(t, h.AllowShareAuthMessage("owner", "share-hmac", afterWindow))
+	require.False(t, h.AllowShareAuthAttempt("owner", "share-hmac", true, afterWindow))
+}
+
+func TestReleaseBrowserConnCleansConnWritesAfterEviction(t *testing.T) {
+	h := New()
+	agentConn := new(websocket.Conn)
+	h.RegisterAgent("owner", agentConn)
+	h.RegisterCode("share1", "owner")
+
+	evictedConn := new(websocket.Conn)
+	require.NoError(t, h.PairSession("share1", "evicted-conn", "owner", evictedConn))
+	// Simulate eviction deleting connBrowsers/connWrites before the evicted handler calls writeMu.
+	h.mu.Lock()
+	h.evictOldestPendingLocked("share1")
+	h.mu.Unlock()
+
+	_ = h.writeMu(evictedConn)
+	h.mu.RLock()
+	_, recreated := h.connWrites[evictedConn]
+	h.mu.RUnlock()
+	require.True(t, recreated)
+
+	h.ReleaseBrowserConn("evicted-conn", evictedConn)
+	h.mu.RLock()
+	_, leaked := h.connWrites[evictedConn]
+	h.mu.RUnlock()
+	assert.False(t, leaked)
 }
 
 func TestUnregisterReregisterOldBrowserDisconnectDoesNotDecrementNewPending(t *testing.T) {
@@ -630,11 +659,14 @@ func TestShareStateClearedOnUnregisterAndClose(t *testing.T) {
 
 	require.NoError(t, h.PairSession("share1", "c1", "owner", browser1))
 	require.Equal(t, 1, h.IncrementAuthFailure("owner", agentConn, "c1"))
-	require.True(t, h.AllowShareAuthMessage("owner", "share1", time.Now()))
+	require.Equal(t, 2, h.IncrementAuthFailure("owner", agentConn, "c1"))
+	require.Equal(t, 3, h.IncrementAuthFailure("owner", agentConn, "c1"))
+	require.True(t, h.AllowShareAuthAttempt("owner", "share1", true, time.Now()))
 	h.UnregisterCode(ctx, "share1", "owner", "removed")
 	assert.NotContains(t, h.pendingByShare, "share1")
 	assert.NotContains(t, h.shareFails, "share1")
 	assert.NotContains(t, h.shareAuthBudget, "share1")
+	assert.NotContains(t, h.sharePenaltyBudget, "share1")
 
 	require.NoError(t, h.PairSession("share2", "c2", "owner", browser2))
 	require.Equal(t, 1, h.IncrementImmichAuthFailure("owner", agentConn, "c2"))
@@ -650,4 +682,5 @@ func TestShareStateClearedOnUnregisterAndClose(t *testing.T) {
 	assert.Empty(t, h.shareFails)
 	assert.Empty(t, h.shareImmichFails)
 	assert.Empty(t, h.shareAuthBudget)
+	assert.Empty(t, h.sharePenaltyBudget)
 }
