@@ -16,7 +16,10 @@ const (
 	agentAuthWindow            = 30 * time.Second
 	shareAuthStep              = 1 * time.Second
 	shareAuthWindow            = 15 * time.Second
-	maxPendingBrowsersPerShare = 8
+	sharePenaltyAuthStep       = 10 * time.Second
+	shareAuthFailThreshold     = 3
+	shareImmichFailThreshold   = 5
+	maxPendingBrowsersPerShare = 32
 	shareFailWindow            = 5 * time.Minute
 	maxTrackedShareEntries     = 1024
 )
@@ -51,6 +54,7 @@ type Hub struct {
 	connBrowsers     map[string]*websocket.Conn // connID → browser conn
 	browserOwners    map[string]browserOwner
 	pendingByShare   map[string]int
+	pendingOrder     map[string][]string
 	connFails        map[string]int        // connID → HMAC auth failure count
 	connImmichFails  map[string]int        // connID → Immich password failure count
 	shareFails       map[string]failWindow // sessionID → HMAC auth failure window
@@ -69,6 +73,7 @@ func New() *Hub {
 		connBrowsers:     make(map[string]*websocket.Conn),
 		browserOwners:    make(map[string]browserOwner),
 		pendingByShare:   make(map[string]int),
+		pendingOrder:     make(map[string][]string),
 		connFails:        make(map[string]int),
 		connImmichFails:  make(map[string]int),
 		shareFails:       make(map[string]failWindow),
@@ -150,36 +155,44 @@ func (h *Hub) GetAgentConn(code string) (*websocket.Conn, bool) {
 }
 
 // PairSession atomically pairs and registers a browser with its persisted share owner.
+// When the share is already at maxPendingBrowsersPerShare, the oldest pending browser is evicted and closed.
 func (h *Hub) PairSession(sessionID, connID, apiKeyID string, browserConn *websocket.Conn) error {
+	var evictedConn *websocket.Conn
+
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	apiKey, ok := h.codes[sessionID]
 	if !ok || apiKey != apiKeyID {
+		h.mu.Unlock()
 		return fmt.Errorf("code not registered")
 	}
 	agentConn, ok := h.agents[apiKey]
 	if !ok {
+		h.mu.Unlock()
 		return fmt.Errorf("agent not connected")
 	}
 	if connID == "" || browserConn == nil {
-		return fmt.Errorf("browser identity required")
-	}
-	if connID == "" || browserConn == nil {
+		h.mu.Unlock()
 		return fmt.Errorf("browser identity required")
 	}
 	existing, hasExisting := h.browserOwners[connID]
 	alreadyPendingHere := hasExisting && !existing.authenticated && existing.sessionID == sessionID
 	if !alreadyPendingHere && h.pendingByShare[sessionID] >= maxPendingBrowsersPerShare {
-		return ErrTooManyPending
+		evictedConn = h.evictOldestPendingLocked(sessionID)
 	}
 	if hasExisting && !existing.authenticated {
-		h.decrementPendingLocked(existing.sessionID)
+		h.removePendingLocked(existing.sessionID, connID)
 	}
 	h.pairs[sessionID] = &pair{browserConn: browserConn}
 	h.connBrowsers[connID] = browserConn
 	h.browserOwners[connID] = browserOwner{apiKeyID: apiKey, sessionID: sessionID, agentConn: agentConn}
 	h.pendingByShare[sessionID]++
+	h.pendingOrder[sessionID] = append(h.pendingOrder[sessionID], connID)
 	h.ensureWriteMuLocked(browserConn)
+	h.mu.Unlock()
+
+	if evictedConn != nil {
+		_ = evictedConn.CloseNow()
+	}
 	return nil
 }
 
@@ -195,9 +208,17 @@ func (h *Hub) MarkBrowserAuthenticated(apiKeyID string, agentConn *websocket.Con
 	if !owner.authenticated {
 		owner.authenticated = true
 		h.browserOwners[connID] = owner
-		h.decrementPendingLocked(owner.sessionID)
+		h.removePendingLocked(owner.sessionID, connID)
 	}
 	return true
+}
+
+// IsBrowserAuthenticated reports whether connID is currently registered and authenticated.
+func (h *Hub) IsBrowserAuthenticated(connID string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	owner, ok := h.browserOwners[connID]
+	return ok && owner.authenticated
 }
 
 // UnpairSession removes the active browser pair if browserConn is still current.
@@ -288,7 +309,7 @@ func (h *Hub) UnregisterBrowserConn(connID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if owner, ok := h.browserOwners[connID]; ok && !owner.authenticated {
-		h.decrementPendingLocked(owner.sessionID)
+		h.removePendingLocked(owner.sessionID, connID)
 	}
 	if conn, ok := h.connBrowsers[connID]; ok {
 		delete(h.connWrites, conn)
@@ -384,14 +405,32 @@ func (h *Hub) AllowShareAuthMessage(apiKey, shareCode string, now time.Time) boo
 		h.authBudget[apiKey] = agentNext
 		return true
 	}
-	shareNext, ok := nextBudget(h.shareAuthBudget[shareCode], now, shareAuthStep, shareAuthWindow)
-	if !ok {
-		return false
+	var shareNext time.Time
+	if h.isShareInPenaltyLocked(shareCode, now) {
+		if now.Before(h.shareAuthBudget[shareCode]) {
+			return false
+		}
+		shareNext = now.Add(sharePenaltyAuthStep)
+	} else {
+		shareNext, ok = nextBudget(h.shareAuthBudget[shareCode], now, shareAuthStep, shareAuthWindow)
+		if !ok {
+			return false
+		}
 	}
 	h.pruneShareBudgetLocked(shareCode, now)
 	h.shareAuthBudget[shareCode] = shareNext
 	h.authBudget[apiKey] = agentNext
 	return true
+}
+
+func (h *Hub) isShareInPenaltyLocked(shareCode string, now time.Time) bool {
+	if fw, ok := h.shareFails[shareCode]; ok && now.Before(fw.expires) && fw.count >= shareAuthFailThreshold {
+		return true
+	}
+	if fw, ok := h.shareImmichFails[shareCode]; ok && now.Before(fw.expires) && fw.count >= shareImmichFailThreshold {
+		return true
+	}
+	return false
 }
 
 func nextBudget(current, now time.Time, step, window time.Duration) (time.Time, bool) {
@@ -412,19 +451,77 @@ func (h *Hub) now() time.Time {
 	return time.Now()
 }
 
-func (h *Hub) decrementPendingLocked(sessionID string) {
+func (h *Hub) removePendingLocked(sessionID, connID string) {
 	if n := h.pendingByShare[sessionID]; n <= 1 {
 		delete(h.pendingByShare, sessionID)
 	} else {
 		h.pendingByShare[sessionID] = n - 1
 	}
+	order := h.pendingOrder[sessionID]
+	for i, id := range order {
+		if id == connID {
+			copy(order[i:], order[i+1:])
+			order = order[:len(order)-1]
+			break
+		}
+	}
+	if len(order) == 0 {
+		delete(h.pendingOrder, sessionID)
+	} else {
+		h.pendingOrder[sessionID] = order
+	}
+}
+
+func (h *Hub) evictOldestPendingLocked(sessionID string) *websocket.Conn {
+	order := h.pendingOrder[sessionID]
+	for len(order) > 0 {
+		oldestID := order[0]
+		order = order[1:]
+		owner, ok := h.browserOwners[oldestID]
+		if !ok || owner.authenticated || owner.sessionID != sessionID {
+			continue
+		}
+		if len(order) == 0 {
+			delete(h.pendingOrder, sessionID)
+		} else {
+			h.pendingOrder[sessionID] = order
+		}
+		if n := h.pendingByShare[sessionID]; n <= 1 {
+			delete(h.pendingByShare, sessionID)
+		} else {
+			h.pendingByShare[sessionID] = n - 1
+		}
+		conn := h.connBrowsers[oldestID]
+		delete(h.connBrowsers, oldestID)
+		delete(h.browserOwners, oldestID)
+		delete(h.connFails, oldestID)
+		delete(h.connImmichFails, oldestID)
+		if conn != nil {
+			delete(h.connWrites, conn)
+		}
+		if p := h.pairs[sessionID]; p != nil && p.browserConn == conn {
+			delete(h.pairs, sessionID)
+		}
+		return conn
+	}
+	delete(h.pendingOrder, sessionID)
+	return nil
 }
 
 func (h *Hub) deleteShareStateLocked(code string) {
 	delete(h.pendingByShare, code)
+	delete(h.pendingOrder, code)
 	delete(h.shareFails, code)
 	delete(h.shareImmichFails, code)
 	delete(h.shareAuthBudget, code)
+	for connID, owner := range h.browserOwners {
+		if owner.sessionID != code {
+			continue
+		}
+		delete(h.browserOwners, connID)
+		delete(h.connFails, connID)
+		delete(h.connImmichFails, connID)
+	}
 }
 
 func (h *Hub) pruneFailWindowsLocked(m map[string]failWindow, keepKey string, now time.Time) {

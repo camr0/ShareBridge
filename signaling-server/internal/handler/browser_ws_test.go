@@ -441,3 +441,76 @@ func TestBrowserWS_ImmichAuthFailClosesAfterFiveAttempts(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowserWS_UnauthenticatedAuthTimeoutClosesConn(t *testing.T) {
+	prev := defaultBrowserAuthTimeout
+	defaultBrowserAuthTimeout = 80 * time.Millisecond
+	t.Cleanup(func() { defaultBrowserAuthTimeout = prev })
+
+	testApp, serverURL, cleanup := setupBrowserWSTest(t)
+	defer cleanup()
+	apiKey := createTestAgentAPIKey(t, testApp)
+	agentConn := dialAgentAndHello(t, serverURL, apiKey, "agent-auth-timeout")
+	defer agentConn.CloseNow()
+
+	ctx := context.Background()
+	require.NoError(t, agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"register_share","code":"AUTHTIMEOUT1"}`)))
+	_, _, err := agentConn.Read(ctx)
+	require.NoError(t, err)
+
+	browserConn := dialBrowser(t, serverURL, "AUTHTIMEOUT1")
+	defer browserConn.CloseNow()
+	_, iceRaw, err := browserConn.Read(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, string(iceRaw), `"type":"ice_config"`)
+
+	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	_, raw, err := browserConn.Read(readCtx)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), "authentication timeout")
+
+	_, _, err = browserConn.Read(readCtx)
+	require.Error(t, err)
+	assert.Equal(t, websocket.StatusPolicyViolation, websocket.CloseStatus(err))
+}
+
+func TestBrowserWS_AuthenticatedSurvivesAuthTimeout(t *testing.T) {
+	prev := defaultBrowserAuthTimeout
+	defaultBrowserAuthTimeout = 80 * time.Millisecond
+	t.Cleanup(func() { defaultBrowserAuthTimeout = prev })
+
+	testApp, serverURL, cleanup := setupBrowserWSTest(t)
+	defer cleanup()
+	apiKey := createTestAgentAPIKey(t, testApp)
+	agentConn := dialAgentAndHello(t, serverURL, apiKey, "agent-auth-survives")
+	defer agentConn.CloseNow()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	require.NoError(t, agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"register_share","code":"AUTHSURVIVE1","share_type":"immich","is_password_protected":true,"relay_only":false,"relay_static_pub":"04abcd"}`)))
+	_, _, err := agentConn.Read(ctx)
+	require.NoError(t, err)
+
+	browserConn := dialBrowser(t, serverURL, "AUTHSURVIVE1")
+	defer browserConn.CloseNow()
+	_, _, err = browserConn.Read(ctx) // ice_config
+	require.NoError(t, err)
+
+	require.NoError(t, browserConn.Write(ctx, websocket.MessageText, []byte(`{"type":"password_submit","code":"AUTHSURVIVE1","password":"secret"}`)))
+	_, rawSubmit, err := agentConn.Read(ctx)
+	require.NoError(t, err)
+	connID := extractJSONField(t, rawSubmit, "conn_id")
+	require.NoError(t, agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"auth_ok","code":"AUTHSURVIVE1","conn_id":"`+connID+`"}`)))
+
+	_, rawPolicy, err := browserConn.Read(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, string(rawPolicy), `"type":"relay_policy"`)
+
+	// Wait past the auth deadline and verify messages still flow.
+	time.Sleep(150 * time.Millisecond)
+	require.NoError(t, browserConn.Write(ctx, websocket.MessageText, []byte(`{"type":"answer","sdp":"fake-sdp"}`)))
+	_, rawAnswer, err := agentConn.Read(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, string(rawAnswer), `"type":"answer"`)
+}

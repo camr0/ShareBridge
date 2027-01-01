@@ -17,6 +17,8 @@ import (
 	"sharebridge/server/internal/hub"
 )
 
+var defaultBrowserAuthTimeout = 2 * time.Minute
+
 type browserMsg struct {
 	Type       string          `json:"type"`
 	Code       string          `json:"code,omitempty"`
@@ -66,6 +68,22 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 		}
 		defer sessionHub.UnpairSession(sessionCode, browserConn)
 		defer sessionHub.UnregisterBrowserConn(connID)
+
+		authDone := make(chan struct{})
+		defer close(authDone)
+		if authTimeout := defaultBrowserAuthTimeout; authTimeout > 0 {
+			authTimer := time.AfterFunc(authTimeout, func() {
+				select {
+				case <-authDone:
+					return
+				default:
+				}
+				if !sessionHub.IsBrowserAuthenticated(connID) {
+					closeWSError(ctx, sessionHub, browserConn, websocket.StatusPolicyViolation, "authentication timeout", "authentication timeout")
+				}
+			})
+			defer authTimer.Stop()
+		}
 
 		log.Printf("browser connected to session %s (conn %s)", sessionCode, connID)
 
