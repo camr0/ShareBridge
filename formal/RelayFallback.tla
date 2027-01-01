@@ -6,9 +6,9 @@
  * Models:
  *   - signaling-server/internal/relay/registry.go
  *   - signaling-server/internal/handler/relay_ws.go
- *   - signaling-server/internal/handler/agent_ws.go (handleAuthOK)
+ *   - signaling-server/internal/handler/gateway_ws.go (handleAuthOK)
  *   - signaling-server/web/src/connectTransferChannel.js
- *   - agent/internal/daemon/daemon.go (handleRelayPrepare)
+ *   - gateway/internal/daemon/daemon.go (handleRelayPrepare)
  *
  * Time is modeled as discrete ticks t \in 0..MaxTime, preserving real
  * strict orderings:
@@ -21,7 +21,7 @@
  *     models the proposed cleanup behavior.
  *   - Registry-unit configs set AllowForeignJTI / AllowFreshSessionSameJTI = TRUE.
  *     EnforceJTIBinding = TRUE tests that the fixed registry rejects those inputs.
- *   - End-to-end configs enforce signed SID/JTI pairing from agent_ws.go.
+ *   - End-to-end configs enforce signed SID/JTI pairing from gateway_ws.go.
  *)
 EXTENDS Integers, FiniteSets
 
@@ -49,11 +49,11 @@ VARIABLES
     t,                           \* Current discrete clock tick
     regState,                    \* "absent" | "pending" | "active" | "closed"
     expiresAt,                   \* Session/JWT expiry tick
-    agentBound,                  \* Agent socket bound
+    gatewayBound,                  \* Gateway socket bound
     browserBound,                \* Browser socket bound
-    agentDeadline,               \* Relative deadline set when agent enters waitForPeer (-1 = unset)
+    gatewayDeadline,               \* Relative deadline set when gateway enters waitForPeer (-1 = unset)
     browserDeadline,             \* Relative deadline set when browser enters waitForPeer (-1 = unset)
-    agentWaitState,              \* "idle" | "waiting" | "timed_out_pre_lock" | "paired" | "timeout" | "closed"
+    gatewayWaitState,              \* "idle" | "waiting" | "timed_out_pre_lock" | "paired" | "timeout" | "closed"
     browserWaitState,            \* "idle" | "waiting" | "timed_out_pre_lock" | "paired" | "watching" | "timeout" | "closed"
     helloState,                  \* "open" | "expired" (independent hello read deadline)
     browserState,                \* "trying_direct" | "direct_ok" | "fallback_needed"
@@ -69,8 +69,8 @@ VARIABLES
     sessionGeneration            \* 1 = initial session, 2 = fresh session created (unit test only)
 
 vars == <<
-    t, regState, expiresAt, agentBound, browserBound, agentDeadline, browserDeadline,
-    agentWaitState, browserWaitState, helloState, browserState, fallbackFailAt,
+    t, regState, expiresAt, gatewayBound, browserBound, gatewayDeadline, browserDeadline,
+    gatewayWaitState, browserWaitState, helloState, browserState, fallbackFailAt,
     proxyStarted, spentJTIs, successfulSessionJTIBinds, successfulForeignJTIBinds,
     killedWhileActive, stalePendingAfterDir, sessionGeneration
 >>
@@ -79,11 +79,11 @@ Init ==
     /\ t = 0
     /\ regState = IF RelayAllowed THEN "pending" ELSE "absent"
     /\ expiresAt = TokenLifetime
-    /\ agentBound = FALSE
+    /\ gatewayBound = FALSE
     /\ browserBound = FALSE
-    /\ agentDeadline = -1
+    /\ gatewayDeadline = -1
     /\ browserDeadline = -1
-    /\ agentWaitState = "idle"
+    /\ gatewayWaitState = "idle"
     /\ browserWaitState = "idle"
     /\ helloState = "open"
     /\ browserState = IF RelayOnly
@@ -113,22 +113,22 @@ CleanupLocked ==
 Min(a, b) == IF a < b THEN a ELSE b
 
 (*
- * Agent handles relay_prepare, passes hello, and calls BindAgentSocket.
+ * Gateway handles relay_prepare, passes hello, and calls BindGatewaySocket.
  * Mirrors relay_ws.go:56-105 + registry.go:93-112.
  *)
-AgentBind ==
+GatewayBind ==
     /\ regState = "pending"
-    /\ ~agentBound
+    /\ ~gatewayBound
     /\ helloState = "open"
     /\ t <= expiresAt
-    /\ agentBound' = TRUE
+    /\ gatewayBound' = TRUE
     /\ IF browserBound
           THEN /\ regState' = "active"
-               /\ agentWaitState' = "watching"
-               /\ UNCHANGED agentDeadline
+               /\ gatewayWaitState' = "watching"
+               /\ UNCHANGED gatewayDeadline
           ELSE /\ regState' = "pending"
-               /\ agentWaitState' = "waiting"
-               /\ agentDeadline' = Min(t + PendingWindow, expiresAt)
+               /\ gatewayWaitState' = "waiting"
+               /\ gatewayDeadline' = Min(t + PendingWindow, expiresAt)
     /\ UNCHANGED <<t, expiresAt, browserBound, browserDeadline, browserWaitState,
                    helloState, browserState, fallbackFailAt, proxyStarted,
                    spentJTIs, successfulSessionJTIBinds, successfulForeignJTIBinds,
@@ -143,8 +143,8 @@ DirectFails ==
     /\ t <= DirectTimeout
     /\ browserState' = IF RelayAllowed THEN "fallback_needed" ELSE "failed_no_relay"
     /\ fallbackFailAt' = IF RelayAllowed THEN t ELSE -1
-    /\ UNCHANGED <<t, regState, expiresAt, agentBound, browserBound, agentDeadline,
-                   browserDeadline, agentWaitState, browserWaitState, helloState,
+    /\ UNCHANGED <<t, regState, expiresAt, gatewayBound, browserBound, gatewayDeadline,
+                   browserDeadline, gatewayWaitState, browserWaitState, helloState,
                    proxyStarted, spentJTIs, successfulSessionJTIBinds,
                    successfulForeignJTIBinds, killedWhileActive,
                    stalePendingAfterDir, sessionGeneration>>
@@ -159,12 +159,12 @@ DirectSucceeds ==
     /\ IF DirectCleanupEnabled /\ regState = "pending"
           THEN /\ CleanupLocked
                /\ stalePendingAfterDir' = FALSE
-               /\ IF agentWaitState = "waiting"
-                     THEN agentWaitState' = "closed"
-                     ELSE UNCHANGED agentWaitState
+               /\ IF gatewayWaitState = "waiting"
+                     THEN gatewayWaitState' = "closed"
+                     ELSE UNCHANGED gatewayWaitState
           ELSE /\ stalePendingAfterDir' = (regState = "pending")
-               /\ UNCHANGED <<regState, spentJTIs, agentWaitState>>
-    /\ UNCHANGED <<t, expiresAt, agentBound, browserBound, agentDeadline,
+               /\ UNCHANGED <<regState, spentJTIs, gatewayWaitState>>
+    /\ UNCHANGED <<t, expiresAt, gatewayBound, browserBound, gatewayDeadline,
                    browserDeadline, browserWaitState, helloState, fallbackFailAt,
                    proxyStarted, successfulSessionJTIBinds, successfulForeignJTIBinds,
                    killedWhileActive, sessionGeneration>>
@@ -180,15 +180,15 @@ BrowserHelloTimeout ==
     /\ t >= fallbackFailAt + HelloTimeout
     /\ helloState' = "expired"
     /\ browserState' = "relay_failed_hello"
-    /\ UNCHANGED <<t, regState, expiresAt, agentBound, browserBound, agentDeadline,
-                   browserDeadline, agentWaitState, browserWaitState, fallbackFailAt,
+    /\ UNCHANGED <<t, regState, expiresAt, gatewayBound, browserBound, gatewayDeadline,
+                   browserDeadline, gatewayWaitState, browserWaitState, fallbackFailAt,
                    proxyStarted, spentJTIs, successfulSessionJTIBinds,
                    successfulForeignJTIBinds, killedWhileActive,
                    stalePendingAfterDir, sessionGeneration>>
 
 (*
  * Browser calls BindBrowserSocket (registry.go:73-91).
- * Note: browser can arrive before OR after the agent (symmetric waiting).
+ * Note: browser can arrive before OR after the gateway (symmetric waiting).
  * In end-to-end configs (AllowForeignJTI = FALSE), signed JWTs only carry jti_session.
  *)
 BrowserBind(jti) ==
@@ -210,7 +210,7 @@ BrowserBind(jti) ==
                           /\ UNCHANGED successfulForeignJTIBinds
                      ELSE /\ successfulForeignJTIBinds' = successfulForeignJTIBinds + 1
                           /\ UNCHANGED successfulSessionJTIBinds
-               /\ IF agentBound
+               /\ IF gatewayBound
                      THEN /\ regState' = "active"
                           /\ browserState' = "relay_ok"
                           /\ browserWaitState' = "watching"
@@ -223,20 +223,20 @@ BrowserBind(jti) ==
                /\ UNCHANGED <<regState, spentJTIs, browserBound, browserWaitState,
                               browserDeadline, successfulSessionJTIBinds,
                               successfulForeignJTIBinds>>
-    /\ UNCHANGED <<t, expiresAt, agentBound, agentDeadline, agentWaitState,
+    /\ UNCHANGED <<t, expiresAt, gatewayBound, gatewayDeadline, gatewayWaitState,
                    helloState, fallbackFailAt, proxyStarted, killedWhileActive,
                    stalePendingAfterDir, sessionGeneration>>
 
 (*
  * Waiting peer observes ready closed and enters proxyRelayPair (relay_ws.go:96-105).
  *)
-AgentWaitPaired ==
-    /\ agentWaitState = "waiting"
+GatewayWaitPaired ==
+    /\ gatewayWaitState = "waiting"
     /\ browserBound
     /\ regState = "active"
-    /\ agentWaitState' = "paired"
+    /\ gatewayWaitState' = "paired"
     /\ proxyStarted' = TRUE
-    /\ UNCHANGED <<t, regState, expiresAt, agentBound, browserBound, agentDeadline,
+    /\ UNCHANGED <<t, regState, expiresAt, gatewayBound, browserBound, gatewayDeadline,
                    browserDeadline, browserWaitState, helloState, browserState,
                    fallbackFailAt, spentJTIs, successfulSessionJTIBinds,
                    successfulForeignJTIBinds, killedWhileActive,
@@ -244,12 +244,12 @@ AgentWaitPaired ==
 
 BrowserWaitPaired ==
     /\ browserWaitState = "waiting"
-    /\ agentBound
+    /\ gatewayBound
     /\ regState = "active"
     /\ browserWaitState' = "paired"
     /\ proxyStarted' = TRUE
-    /\ UNCHANGED <<t, regState, expiresAt, agentBound, browserBound, agentDeadline,
-                   browserDeadline, agentWaitState, helloState, browserState,
+    /\ UNCHANGED <<t, regState, expiresAt, gatewayBound, browserBound, gatewayDeadline,
+                   browserDeadline, gatewayWaitState, helloState, browserState,
                    fallbackFailAt, spentJTIs, successfulSessionJTIBinds,
                    successfulForeignJTIBinds, killedWhileActive,
                    stalePendingAfterDir, sessionGeneration>>
@@ -258,13 +258,13 @@ BrowserWaitPaired ==
  * Timeout branch selected in waitForPeer, BEFORE acquiring r.mu (registry.go:137-143).
  * Models the real two-step race: Go select picks time.After, then acquires r.mu later.
  *)
-AgentSelectTimeout ==
-    /\ agentWaitState = "waiting"
-    /\ agentDeadline >= 0
-    /\ t >= agentDeadline
+GatewaySelectTimeout ==
+    /\ gatewayWaitState = "waiting"
+    /\ gatewayDeadline >= 0
+    /\ t >= gatewayDeadline
     /\ (AllowGoSelectRace \/ ~browserBound)
-    /\ agentWaitState' = "timed_out_pre_lock"
-    /\ UNCHANGED <<t, regState, expiresAt, agentBound, browserBound, agentDeadline,
+    /\ gatewayWaitState' = "timed_out_pre_lock"
+    /\ UNCHANGED <<t, regState, expiresAt, gatewayBound, browserBound, gatewayDeadline,
                    browserDeadline, browserWaitState, helloState, browserState,
                    fallbackFailAt, proxyStarted, spentJTIs,
                    successfulSessionJTIBinds, successfulForeignJTIBinds,
@@ -274,10 +274,10 @@ BrowserSelectTimeout ==
     /\ browserWaitState = "waiting"
     /\ browserDeadline >= 0
     /\ t >= browserDeadline
-    /\ (AllowGoSelectRace \/ ~agentBound)
+    /\ (AllowGoSelectRace \/ ~gatewayBound)
     /\ browserWaitState' = "timed_out_pre_lock"
-    /\ UNCHANGED <<t, regState, expiresAt, agentBound, browserBound, agentDeadline,
-                   browserDeadline, agentWaitState, helloState, browserState,
+    /\ UNCHANGED <<t, regState, expiresAt, gatewayBound, browserBound, gatewayDeadline,
+                   browserDeadline, gatewayWaitState, helloState, browserState,
                    fallbackFailAt, proxyStarted, spentJTIs,
                    successfulSessionJTIBinds, successfulForeignJTIBinds,
                    killedWhileActive, stalePendingAfterDir, sessionGeneration>>
@@ -289,19 +289,19 @@ BrowserSelectTimeout ==
  * - When AllowGoSelectRace = FALSE (fixed), it re-checks regState = "active"
  *   under r.mu and returns the paired peer instead of cleaning up.
  *)
-AgentTimeoutCleanup ==
-    /\ agentWaitState = "timed_out_pre_lock"
+GatewayTimeoutCleanup ==
+    /\ gatewayWaitState = "timed_out_pre_lock"
     /\ IF regState = "active" /\ ~AllowGoSelectRace
-          THEN /\ agentWaitState' = "paired"
+          THEN /\ gatewayWaitState' = "paired"
                /\ proxyStarted' = TRUE
                /\ UNCHANGED <<regState, spentJTIs, killedWhileActive>>
           ELSE /\ IF regState = "active"
                      THEN killedWhileActive' = TRUE
                      ELSE UNCHANGED killedWhileActive
                /\ CleanupLocked
-               /\ agentWaitState' = "timeout"
+               /\ gatewayWaitState' = "timeout"
                /\ UNCHANGED proxyStarted
-    /\ UNCHANGED <<t, expiresAt, agentBound, browserBound, agentDeadline,
+    /\ UNCHANGED <<t, expiresAt, gatewayBound, browserBound, gatewayDeadline,
                    browserDeadline, browserWaitState, helloState, browserState,
                    fallbackFailAt, successfulSessionJTIBinds,
                    successfulForeignJTIBinds, stalePendingAfterDir, sessionGeneration>>
@@ -318,8 +318,8 @@ BrowserTimeoutCleanup ==
                /\ CleanupLocked
                /\ browserWaitState' = "timeout"
                /\ UNCHANGED proxyStarted
-    /\ UNCHANGED <<t, expiresAt, agentBound, browserBound, agentDeadline,
-                   browserDeadline, agentWaitState, helloState, browserState,
+    /\ UNCHANGED <<t, expiresAt, gatewayBound, browserBound, gatewayDeadline,
+                   browserDeadline, gatewayWaitState, helloState, browserState,
                    fallbackFailAt, successfulSessionJTIBinds,
                    successfulForeignJTIBinds, stalePendingAfterDir, sessionGeneration>>
 
@@ -330,8 +330,8 @@ PeriodicCleanupExpired ==
     /\ regState = "pending"
     /\ t > expiresAt
     /\ CleanupLocked
-    /\ UNCHANGED <<t, expiresAt, agentBound, browserBound, agentDeadline,
-                   browserDeadline, agentWaitState, browserWaitState, helloState,
+    /\ UNCHANGED <<t, expiresAt, gatewayBound, browserBound, gatewayDeadline,
+                   browserDeadline, gatewayWaitState, browserWaitState, helloState,
                    browserState, fallbackFailAt, proxyStarted,
                    successfulSessionJTIBinds, successfulForeignJTIBinds,
                    killedWhileActive, stalePendingAfterDir, sessionGeneration>>
@@ -343,9 +343,9 @@ CloseActiveRelay ==
     /\ regState = "active"
     /\ proxyStarted
     /\ CleanupLocked
-    /\ agentWaitState' = "closed"
+    /\ gatewayWaitState' = "closed"
     /\ browserWaitState' = "closed"
-    /\ UNCHANGED <<t, expiresAt, agentBound, browserBound, agentDeadline,
+    /\ UNCHANGED <<t, expiresAt, gatewayBound, browserBound, gatewayDeadline,
                    browserDeadline, helloState, browserState, fallbackFailAt,
                    proxyStarted, successfulSessionJTIBinds, successfulForeignJTIBinds,
                    killedWhileActive, stalePendingAfterDir, sessionGeneration>>
@@ -364,10 +364,10 @@ CreateFreshSessionSameJTI ==
     /\ sessionGeneration' = 2
     /\ regState' = "pending"
     /\ browserBound' = FALSE
-    /\ agentBound' = FALSE
-    /\ agentWaitState' = "idle"
+    /\ gatewayBound' = FALSE
+    /\ gatewayWaitState' = "idle"
     /\ browserWaitState' = "idle"
-    /\ agentDeadline' = -1
+    /\ gatewayDeadline' = -1
     /\ browserDeadline' = -1
     /\ UNCHANGED <<t, expiresAt, helloState, browserState, fallbackFailAt,
                    proxyStarted, spentJTIs, successfulSessionJTIBinds,
@@ -384,8 +384,8 @@ Tick ==
     /\ ~(browserState = "trying_direct" /\ t = DirectTimeout)
     /\ ~(browserState = "fallback_needed" /\ t = fallbackFailAt + FallbackDelay)
     /\ t' = t + 1
-    /\ UNCHANGED <<regState, expiresAt, agentBound, browserBound, agentDeadline,
-                   browserDeadline, agentWaitState, browserWaitState, helloState,
+    /\ UNCHANGED <<regState, expiresAt, gatewayBound, browserBound, gatewayDeadline,
+                   browserDeadline, gatewayWaitState, browserWaitState, helloState,
                    browserState, fallbackFailAt, proxyStarted, spentJTIs,
                    successfulSessionJTIBinds, successfulForeignJTIBinds,
                    killedWhileActive, stalePendingAfterDir, sessionGeneration>>
@@ -395,16 +395,16 @@ DoneStutter ==
     /\ UNCHANGED vars
 
 Next ==
-    \/ AgentBind
+    \/ GatewayBind
     \/ DirectFails
     \/ DirectSucceeds
     \/ BrowserHelloTimeout
     \/ \E jti \in {"jti_session", "jti_foreign"} : BrowserBind(jti)
-    \/ AgentWaitPaired
+    \/ GatewayWaitPaired
     \/ BrowserWaitPaired
-    \/ AgentSelectTimeout
+    \/ GatewaySelectTimeout
     \/ BrowserSelectTimeout
-    \/ AgentTimeoutCleanup
+    \/ GatewayTimeoutCleanup
     \/ BrowserTimeoutCleanup
     \/ PeriodicCleanupExpired
     \/ CloseActiveRelay
@@ -419,7 +419,7 @@ Spec == Init /\ [][Next]_vars
 TypeOK ==
     /\ t \in 0..MaxTime
     /\ regState \in {"absent", "pending", "active", "closed"}
-    /\ agentBound \in BOOLEAN
+    /\ gatewayBound \in BOOLEAN
     /\ browserBound \in BOOLEAN
     /\ helloState \in {"open", "expired"}
     /\ browserState \in {"trying_direct", "direct_ok", "fallback_needed",

@@ -66,7 +66,7 @@ class ReleaseTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         repo, tools = Path(temp.name, "repo"), Path(temp.name, "bin")
-        for path in (repo / "scripts", repo / "agent", repo / "signaling-server/web", tools):
+        for path in (repo / "scripts", repo / "gateway", repo / "signaling-server/web", tools):
             path.mkdir(parents=True)
         for name in ("go", "npm"):
             (tools / name).write_text('#!/bin/sh\nfor t in $PASSED; do echo "--- PASS: $t (0.1s)"; done\n')

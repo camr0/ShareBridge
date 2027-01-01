@@ -80,7 +80,7 @@ func CreateAPIKey(app core.App) func(*core.RequestEvent) error {
 	}
 }
 
-// RotateAPIKey replaces an active key, moves its sessions, revokes it, and disconnects its agent.
+// RotateAPIKey replaces an active key, moves its sessions, revokes it, and disconnects its gateway.
 func RotateAPIKey(app core.App, sessionHub *hub.Hub) func(*core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
 		if e.Auth == nil {
@@ -137,7 +137,7 @@ func RotateAPIKey(app core.App, sessionHub *hub.Hub) func(*core.RequestEvent) er
 			}
 		}
 
-		sessionHub.CloseAgent(oldKeyID)
+		sessionHub.CloseGateway(oldKeyID)
 		return e.JSON(http.StatusCreated, CreateAPIKeyResponse{
 			ID: newRecord.Id, Key: newFullKey, Label: newLabel, CreatedAt: createdAt,
 		})
@@ -178,7 +178,7 @@ func ListAPIKeys(app core.App) func(*core.RequestEvent) error {
 	}
 }
 
-// RevokeAPIKey marks an API key as inactive and disconnects any connected agent (DELETE /api/keys/:id).
+// RevokeAPIKey marks an API key as inactive and disconnects any connected gateway (DELETE /api/keys/:id).
 func RevokeAPIKey(app core.App, h *hub.Hub) func(*core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
 		record, errResp, handled := loadOwnedAPIKey(app, e)
@@ -189,7 +189,7 @@ func RevokeAPIKey(app core.App, h *hub.Hub) func(*core.RequestEvent) error {
 		if err := app.Save(record); err != nil {
 			return jsonErr(e, http.StatusInternalServerError, "failed to revoke key")
 		}
-		h.CloseAgent(record.Id)
+		h.CloseGateway(record.Id)
 		return e.JSON(http.StatusOK, map[string]string{"message": "key revoked"})
 	}
 }

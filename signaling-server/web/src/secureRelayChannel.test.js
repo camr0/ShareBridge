@@ -217,7 +217,7 @@ test('SecureRelayChannel fails closed when msg2 does not authenticate under the 
   socket.readyState = 1
   const started = channel.start()
   await socket.waitForSentCount(2)
-  // A server that lacks the agent's private key cannot answer msg1 correctly.
+  // A server that lacks the gateway's private key cannot answer msg1 correctly.
   const impostor = new TestNKResponder()
   const [{ payload: msg1 }] = [...new FrameDecoder().push(socket.sent[1])]
   assert.throws(() => impostor.respond(msg1))

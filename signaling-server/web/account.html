@@ -292,10 +292,10 @@
       <div class="modal-body">
         <div class="warning-box">
           <strong>Rotate replaces a lost key immediately.</strong>
-          Rotation creates a replacement key, transfers every share to it, and revokes the old key right away. Copy the new key and update your agent after rotating.
+          Rotation creates a replacement key, transfers every share to it, and revokes the old key right away. Copy the new key and update your gateway after rotating.
         </div>
         <p class="confirm-text">Rotate <span id="rotate-key-label" class="confirm-key-label"></span>?</p>
-        <p>This revokes the old key immediately, disconnects any agent using it, and transfers all shares to the replacement key.</p>
+        <p>This revokes the old key immediately, disconnects any gateway using it, and transfers all shares to the replacement key.</p>
         <div id="rotate-error" class="error-message hidden"></div>
       </div>
       <div class="modal-footer">
@@ -310,7 +310,7 @@
       <div class="modal-title">Revoke API key</div>
       <div class="modal-body">
         <p class="confirm-text">Are you sure you want to revoke <span id="revoke-key-label" class="confirm-key-label"></span>?</p>
-        <p>This will immediately disconnect any agent using this key. This action cannot be undone.</p>
+        <p>This will immediately disconnect any gateway using this key. This action cannot be undone.</p>
         <div id="revoke-error" class="error-message hidden"></div>
       </div>
       <div class="modal-footer">
@@ -418,7 +418,7 @@
     function renderKeys() {
       const container = $('key-list-container');
       if (apiKeys.length === 0) {
-        container.innerHTML = '<div class="empty-state"><p>No API keys yet</p><p>Create a key to authenticate your agents</p></div>';
+        container.innerHTML = '<div class="empty-state"><p>No API keys yet</p><p>Create a key to authenticate your gateways</p></div>';
         return;
       }
 
@@ -527,7 +527,7 @@
           showNewKeyModal({
             key: data.key,
             title: 'Replacement Key Created',
-            warning: '<strong>Old key revoked:</strong>The previous key stopped working immediately and all shares were transferred to this replacement key. Update your agent with this new key now.'
+            warning: '<strong>Old key revoked:</strong>The previous key stopped working immediately and all shares were transferred to this replacement key. Update your gateway with this new key now.'
           });
           loadKeys();
         }

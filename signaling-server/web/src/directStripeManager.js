@@ -211,7 +211,7 @@ export function createDirectStripeManager({
     if (!msg || typeof msg.type !== 'string') return false
     switch (msg.type) {
       case 'error':
-        // Pre-striping agents reject this optional probe as a connection error.
+        // Pre-striping gateways reject this optional probe as a connection error.
         if (!closed && capsPending && msg.scope === 'connection' &&
             msg.message === 'unknown message type: direct_caps' && !msg.request_id) {
           capsPending = false

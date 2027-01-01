@@ -294,7 +294,7 @@ test('only consume the legacy direct_caps rejection once during negotiation', ()
   current.close()
 })
 
-test('only send operation-specific cancellation after the agent advertises it', () => {
+test('only send operation-specific cancellation after the gateway advertises it', () => {
   const controlChannel = createFakeChannel()
   const mgr = createDirectStripeManager({ controlChannel })
   mgr.start()

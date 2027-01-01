@@ -110,7 +110,7 @@ func TestBuildQuotaResponse(t *testing.T) {
 }
 
 func TestGetAccount(t *testing.T) {
-	app, cleanup := setupAgentTestApp(t)
+	app, cleanup := setupGatewayTestApp(t)
 	defer cleanup()
 
 	user, err := createTestUser(app, "account-test@example.com")
@@ -149,7 +149,7 @@ func TestGetAccount(t *testing.T) {
 }
 
 func TestGetAccount_Unauthorized(t *testing.T) {
-	app, cleanup := setupAgentTestApp(t)
+	app, cleanup := setupGatewayTestApp(t)
 	defer cleanup()
 	defer cleanup()
 
@@ -168,7 +168,7 @@ func TestGetAccount_Unauthorized(t *testing.T) {
 }
 
 func TestGetAccountQuota(t *testing.T) {
-	app, cleanup := setupAgentTestApp(t)
+	app, cleanup := setupGatewayTestApp(t)
 	defer cleanup()
 
 	user, err := createTestUser(app, "quota-test@example.com")
@@ -218,7 +218,7 @@ func TestGetAccountQuota(t *testing.T) {
 }
 
 func TestGetAccountQuota_MissingAuth(t *testing.T) {
-	app, cleanup := setupAgentTestApp(t)
+	app, cleanup := setupGatewayTestApp(t)
 	defer cleanup()
 
 	request := httptest.NewRequest(http.MethodGet, "/api/account/quota", nil)
@@ -236,7 +236,7 @@ func TestGetAccountQuota_MissingAuth(t *testing.T) {
 }
 
 func TestGetAccountQuota_UserNotFound(t *testing.T) {
-	app, cleanup := setupAgentTestApp(t)
+	app, cleanup := setupGatewayTestApp(t)
 	defer cleanup()
 
 	request := httptest.NewRequest(http.MethodGet, "/api/account/quota", nil)

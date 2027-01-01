@@ -66,7 +66,7 @@ func extractAPIKey(r *http.Request) string {
 }
 
 // APIKeyAuth extracts and validates an API key from the Authorization Bearer
-// header, falling back to the legacy api_key query parameter for older agents.
+// header, falling back to the legacy api_key query parameter for older gateways.
 // The API key format is: <record_id>.<secret>
 // Returns 401 if the key is missing, invalid, inactive, or the bcrypt comparison fails.
 func APIKeyAuth(app core.App) func(http.Handler) http.Handler {

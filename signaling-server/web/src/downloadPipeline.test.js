@@ -352,9 +352,9 @@ test('explicit failure reports the provided code and message', async () => {
     clearScheduledTimeout: () => {},
   })
 
-  const result = await pipeline.fail('transfer-error', 'Agent reported an error')
+  const result = await pipeline.fail('transfer-error', 'Gateway reported an error')
 
   assert.equal(abortReason, 'transfer-error')
   assert.equal(result.code, 'transfer-error')
-  assert.equal(result.statusText, '✗ Agent reported an error')
+  assert.equal(result.statusText, '✗ Gateway reported an error')
 })

@@ -78,7 +78,7 @@ export function decodeRelayPolicyToken(token) {
   const [, payload] = token.split('.')
   const json = JSON.parse(new TextDecoder().decode(base64UrlToBytes(payload)))
   return {
-    expectedStaticPubHex: json.expected_agent_static_pub,
+    expectedStaticPubHex: json.expected_gateway_static_pub,
     relayAllowed: Boolean(json.relay_allowed),
     relayOnly: Boolean(json.relay_only),
   }

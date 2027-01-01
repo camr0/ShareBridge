@@ -15,7 +15,7 @@ import (
 	"sharebridge/server/internal/relay"
 )
 
-func TestRelayWS_AgentAndBrowserPairAndForwardOpaqueBytes(t *testing.T) {
+func TestRelayWS_GatewayAndBrowserPairAndForwardOpaqueBytes(t *testing.T) {
 	// Setup registry with pending session
 	reg := relay.NewRegistry(2 * time.Second)
 	cfg := config.Load()
@@ -25,13 +25,13 @@ func TestRelayWS_AgentAndBrowserPairAndForwardOpaqueBytes(t *testing.T) {
 	reg.CreatePendingSession(relay.PendingSession{
 		SID:          "sid-1",
 		AccountID:    "acct-1",
-		AgentID:      "agent-1",
+		GatewayID:    "gateway-1",
 		RelayAllowed: true,
 		JTI:          "jti-1",
 		ExpiresAt:    now.Add(relay.TokenLifetime),
 	}, now)
 
-	agentToken, _ := relay.SignAgentRelayJWT("secret", relay.AgentRelayClaims{SID: "sid-1", AgentID: "agent-1"}, now)
+	gatewayToken, _ := relay.SignGatewayRelayJWT("secret", relay.GatewayRelayClaims{SID: "sid-1", GatewayID: "gateway-1"}, now)
 	browserToken, _ := relay.SignBrowserPolicyJWT("secret", relay.BrowserPolicyClaims{
 		SID:              "sid-1",
 		RelayAllowed:     true,
@@ -44,10 +44,10 @@ func TestRelayWS_AgentAndBrowserPairAndForwardOpaqueBytes(t *testing.T) {
 	defer server.Close()
 
 	ctx := context.Background()
-	// Agent connects
-	agentConn, _, _ := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/relay", nil)
-	defer agentConn.CloseNow()
-	agentConn.Write(ctx, websocket.MessageText, []byte(`{"token":"`+agentToken+`"}`))
+	// Gateway connects
+	gatewayConn, _, _ := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/relay", nil)
+	defer gatewayConn.CloseNow()
+	gatewayConn.Write(ctx, websocket.MessageText, []byte(`{"token":"`+gatewayToken+`"}`))
 
 	// Browser connects
 	browserConn, _, _ := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/relay", nil)
@@ -57,8 +57,8 @@ func TestRelayWS_AgentAndBrowserPairAndForwardOpaqueBytes(t *testing.T) {
 	// Browser sends ciphertext
 	browserConn.Write(ctx, websocket.MessageBinary, []byte("ciphertext"))
 
-	// Agent receives ciphertext
-	typ, data, err := agentConn.Read(ctx)
+	// Gateway receives ciphertext
+	typ, data, err := gatewayConn.Read(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,8 +69,8 @@ func TestRelayWS_AgentAndBrowserPairAndForwardOpaqueBytes(t *testing.T) {
 		t.Errorf("data = %q, want 'ciphertext'", data)
 	}
 
-	// Agent can still send back to browser after the normal pre-registration flow.
-	agentConn.Write(ctx, websocket.MessageBinary, []byte("return-path"))
+	// Gateway can still send back to browser after the normal pre-registration flow.
+	gatewayConn.Write(ctx, websocket.MessageBinary, []byte("return-path"))
 	typ, data, err = browserConn.Read(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -92,13 +92,13 @@ func TestRelayWS_ForwardsOpaqueFrameLargerThanDefaultReadLimit(t *testing.T) {
 	reg.CreatePendingSession(relay.PendingSession{
 		SID:          "sid-large",
 		AccountID:    "acct-1",
-		AgentID:      "agent-1",
+		GatewayID:    "gateway-1",
 		RelayAllowed: true,
 		JTI:          "jti-large",
 		ExpiresAt:    now.Add(relay.TokenLifetime),
 	}, now)
 
-	agentToken, _ := relay.SignAgentRelayJWT("secret", relay.AgentRelayClaims{SID: "sid-large", AgentID: "agent-1"}, now)
+	gatewayToken, _ := relay.SignGatewayRelayJWT("secret", relay.GatewayRelayClaims{SID: "sid-large", GatewayID: "gateway-1"}, now)
 	browserToken, _ := relay.SignBrowserPolicyJWT("secret", relay.BrowserPolicyClaims{
 		SID:              "sid-large",
 		RelayAllowed:     true,
@@ -111,12 +111,12 @@ func TestRelayWS_ForwardsOpaqueFrameLargerThanDefaultReadLimit(t *testing.T) {
 	defer server.Close()
 
 	ctx := context.Background()
-	agentConn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/relay", nil)
+	gatewayConn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/relay", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer agentConn.CloseNow()
-	agentConn.Write(ctx, websocket.MessageText, []byte(`{"token":"`+agentToken+`"}`))
+	defer gatewayConn.CloseNow()
+	gatewayConn.Write(ctx, websocket.MessageText, []byte(`{"token":"`+gatewayToken+`"}`))
 
 	browserConn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/relay", nil)
 	if err != nil {
@@ -127,7 +127,7 @@ func TestRelayWS_ForwardsOpaqueFrameLargerThanDefaultReadLimit(t *testing.T) {
 	browserConn.Write(ctx, websocket.MessageText, []byte(`{"token":"`+browserToken+`"}`))
 
 	largePayload := strings.Repeat("x", 5+65535)
-	if err := agentConn.Write(ctx, websocket.MessageBinary, []byte(largePayload)); err != nil {
+	if err := gatewayConn.Write(ctx, websocket.MessageBinary, []byte(largePayload)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -141,12 +141,12 @@ func TestRelayWS_ForwardsOpaqueFrameLargerThanDefaultReadLimit(t *testing.T) {
 	if string(data) != largePayload {
 		t.Errorf("large relay payload corrupted: got %d bytes, want %d", len(data), len(largePayload))
 	}
-	if err := agentConn.Write(ctx, websocket.MessageBinary, []byte(largePayload+"x")); err != nil {
+	if err := gatewayConn.Write(ctx, websocket.MessageBinary, []byte(largePayload+"x")); err != nil {
 		t.Fatal(err)
 	}
 	readCtx, cancelRead := context.WithTimeout(ctx, 5*time.Second)
 	defer cancelRead()
-	if _, _, err := agentConn.Read(readCtx); websocket.CloseStatus(err) != websocket.StatusMessageTooBig {
+	if _, _, err := gatewayConn.Read(readCtx); websocket.CloseStatus(err) != websocket.StatusMessageTooBig {
 		t.Fatalf("oversized relay frame: %v", err)
 	}
 }
@@ -158,7 +158,7 @@ func TestRelayWS_RejectsReplayedBrowserJTI(t *testing.T) {
 
 	now := time.Unix(1_800_000_000, 0)
 	reg.CreatePendingSession(relay.PendingSession{
-		SID: "sid-2", AccountID: "acct-1", AgentID: "agent-1",
+		SID: "sid-2", AccountID: "acct-1", GatewayID: "gateway-1",
 		RelayAllowed: true, JTI: "jti-2", ExpiresAt: now.Add(relay.TokenLifetime),
 	}, now)
 
@@ -249,13 +249,13 @@ func TestRelayWS_ProxySessionOutlivesHelloTimeout(t *testing.T) {
 	reg.CreatePendingSession(relay.PendingSession{
 		SID:          "sid-3",
 		AccountID:    "acct-1",
-		AgentID:      "agent-1",
+		GatewayID:    "gateway-1",
 		RelayAllowed: true,
 		JTI:          "jti-3",
 		ExpiresAt:    now.Add(relay.TokenLifetime),
 	}, now)
 
-	agentToken, _ := relay.SignAgentRelayJWT("secret", relay.AgentRelayClaims{SID: "sid-3", AgentID: "agent-1"}, now)
+	gatewayToken, _ := relay.SignGatewayRelayJWT("secret", relay.GatewayRelayClaims{SID: "sid-3", GatewayID: "gateway-1"}, now)
 	browserToken, _ := relay.SignBrowserPolicyJWT("secret", relay.BrowserPolicyClaims{
 		SID:              "sid-3",
 		RelayAllowed:     true,
@@ -265,12 +265,12 @@ func TestRelayWS_ProxySessionOutlivesHelloTimeout(t *testing.T) {
 	server := newRelayTimeoutTestServer(t, reg, cfg, 100*time.Millisecond, 2)
 
 	ctx := context.Background()
-	agentConn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/relay", nil)
+	gatewayConn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/relay", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer agentConn.CloseNow()
-	agentConn.Write(ctx, websocket.MessageText, []byte(`{"token":"`+agentToken+`"}`))
+	defer gatewayConn.CloseNow()
+	gatewayConn.Write(ctx, websocket.MessageText, []byte(`{"token":"`+gatewayToken+`"}`))
 
 	browserConn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/relay", nil)
 	if err != nil {
@@ -282,7 +282,7 @@ func TestRelayWS_ProxySessionOutlivesHelloTimeout(t *testing.T) {
 	time.Sleep(250 * time.Millisecond)
 
 	browserConn.Write(ctx, websocket.MessageBinary, []byte("after-timeout"))
-	typ, data, err := agentConn.Read(ctx)
+	typ, data, err := gatewayConn.Read(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

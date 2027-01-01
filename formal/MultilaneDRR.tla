@@ -4,7 +4,7 @@
  * admission waiters, cancellation, close/error termination, and bounded
  * control burst limit.
  *
- * Models agent/internal/multilane/scheduler.go (scaled capacities & burst limit):
+ * Models gateway/internal/multilane/scheduler.go (scaled capacities & burst limit):
  *   - ControlBurstLimit = 2 (models real ControlBurstLimit = 8)
  *   - Per-class queue byte caps: bytes[c] = queuedBytes[c] + activeBytes[c] <= Cap[c]
  *   - Admission waiters block when bytes[c] + size > Cap[c] and admit in FIFO order

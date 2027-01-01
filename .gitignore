@@ -19,15 +19,15 @@ pb_data/
 bin/
 dist/
 signaling-server/server
-agent/opencloudshare
-agent/agent
-agent/benchdirect
-agent/forks/sctp/
-agent/forks/sctp-pristine/
+gateway/opencloudshare
+gateway/gateway
+gateway/benchdirect
+gateway/forks/sctp/
+gateway/forks/sctp-pristine/
 
 # local-only notes (never commit: infra details, IPs, hostnames)
 *.local.md
 
-# Local agent logs and benchmark run outputs
-agent/*.log
-agent/*.jsonl
+# Local gateway logs and benchmark run outputs
+gateway/*.log
+gateway/*.jsonl

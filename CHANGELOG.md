@@ -7,9 +7,21 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **The agent is now called the gateway, everywhere.** The WebSocket endpoint and message fields changed with it, so update the signaling server and every gateway together. Older agents cannot connect to the new server. Existing shares keep working because both sides keep the saved ID.
+- **Back up first:** copy `sessions.json` and the signaling server's `pb_data` before upgrading. Older versions cannot read the renamed ID, so a rollback needs those copies.
+- **Container:** the image is now `ghcr.io/camr0/sharebridge-gateway`, the binary is `gateway`, and the Compose service is `sharebridge-gateway`. Keep your existing data mount when you change the image.
+- **Compose volume:** the bundled `docker-compose.yml` now uses the volume `sharebridge-gateway-data`. Copy the old `sharebridge-agent-data` volume into it before starting. An empty volume creates a new ID, and the server then refuses your existing share links.
+- **Global access password:** browsers that remembered it ask once more.
+
+### Changed
+
+- Renamed the agent to the gateway in the dashboard, website, code, container image and docs.
+
 ### Fixed
 
-- The agent dashboard no longer flashes "Connecting..." when you switch between Dashboard, History and Settings while connected.
+- The gateway dashboard no longer flashes "Connecting..." when you switch between Dashboard, History and Settings while connected.
 
 ## [0.13.1] - 2027-01-01
 

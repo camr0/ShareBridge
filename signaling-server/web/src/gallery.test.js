@@ -1552,7 +1552,7 @@ test('gallery tracks thumbnail loading progress', () => {
   assert.deepEqual(progress.classList.added, ['hidden'])
 })
 
-test('gallery completes thumbnail progress when the agent reports unavailable thumbnails', () => {
+test('gallery completes thumbnail progress when the gateway reports unavailable thumbnails', () => {
   const root = fakeRoot()
   const progressText = { textContent: '' }
   const progressFill = { style: { width: '' } }

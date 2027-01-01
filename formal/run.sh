@@ -124,7 +124,7 @@ run_tlc_single_inv "SignalingLifecycle pre-#97 (client mismatch)"    "SignalingL
 run_tlc_single_inv "SignalingLifecycle pre-#97 (daemon mismatch)"    "SignalingLifecycle.tla" "SignalingLifecycle_current.cfg"    "NoWrongCodeAcceptedByDaemon" "pass"
 run_tlc_single_inv "SignalingLifecycle pre-#97 (same-code stale)"    "SignalingLifecycle.tla" "SignalingLifecycle_current.cfg"    "NoSameCodeStaleAck"          "fail"
 run_tlc_single_inv "SignalingLifecycle pre-#97 (pending removal)"    "SignalingLifecycle.tla" "SignalingLifecycle_current.cfg"    "NoLostPendingRemoval"        "pass"
-run_tlc_single_inv "SignalingLifecycle multiagent (Bug 2)"           "SignalingLifecycle.tla" "SignalingLifecycle_multiagent.cfg" "NoSilentDisplacement"        "fail"
+run_tlc_single_inv "SignalingLifecycle multigateway (Bug 2)"         "SignalingLifecycle.tla" "SignalingLifecycle_multigateway.cfg" "NoSilentDisplacement"        "fail"
 run_tlc            "SignalingLifecycle safe"                         "SignalingLifecycle.tla" "$SCRIPT_DIR/SignalingLifecycle_safe.cfg" "pass"
 
 echo ""

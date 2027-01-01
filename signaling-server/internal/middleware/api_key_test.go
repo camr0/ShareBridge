@@ -304,7 +304,7 @@ func TestAPIKeyAuth_AuthorizationBearerHeader(t *testing.T) {
 	})
 
 	router := APIKeyAuth(app)(testHandler)
-	req := httptest.NewRequest("GET", "/ws/agent", nil)
+	req := httptest.NewRequest("GET", "/ws/gateway", nil)
 	req.Header.Set("Authorization", "Bearer "+fullKey)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -332,7 +332,7 @@ func TestAPIKeyAuth_RedactsLegacyQueryParam(t *testing.T) {
 	})
 
 	router := APIKeyAuth(app)(testHandler)
-	req := httptest.NewRequest("GET", "/ws/agent?api_key="+fullKey+"&v=1", nil)
+	req := httptest.NewRequest("GET", "/ws/gateway?api_key="+fullKey+"&v=1", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -361,7 +361,7 @@ func TestAPIKeyAuth_RejectsMalformedAuthorizationHeader(t *testing.T) {
 	})
 
 	router := APIKeyAuth(app)(testHandler)
-	req := httptest.NewRequest("GET", "/ws/agent?api_key="+fullKey, nil)
+	req := httptest.NewRequest("GET", "/ws/gateway?api_key="+fullKey, nil)
 	req.Header.Set("Authorization", "Basic "+fullKey)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -371,7 +371,7 @@ func TestAPIKeyAuth_RejectsMalformedAuthorizationHeader(t *testing.T) {
 }
 
 func TestRedactAPIKeyInRequest_FailsClosedOnMalformedQuery(t *testing.T) {
-	req := httptest.NewRequest("GET", "/ws/agent?api_key=%ZZsecret_value", nil)
+	req := httptest.NewRequest("GET", "/ws/gateway?api_key=%ZZsecret_value", nil)
 	redactAPIKeyInRequest(req)
 	assert.Empty(t, req.URL.RawQuery)
 	assert.NotContains(t, req.URL.RequestURI(), "secret_value")
@@ -424,7 +424,7 @@ func TestAPIKeyAuth_EmptyOrDuplicateAuthHeadersDoNotFallback(t *testing.T) {
 	}))
 
 	// Explicitly empty Authorization header must not fall back to query param.
-	emptyReq := httptest.NewRequest("GET", "/ws/agent?api_key="+fullKey, nil)
+	emptyReq := httptest.NewRequest("GET", "/ws/gateway?api_key="+fullKey, nil)
 	emptyReq.Header.Add("Authorization", "")
 	emptyRec := httptest.NewRecorder()
 	router.ServeHTTP(emptyRec, emptyReq)
@@ -432,7 +432,7 @@ func TestAPIKeyAuth_EmptyOrDuplicateAuthHeadersDoNotFallback(t *testing.T) {
 	assert.NotContains(t, emptyReq.URL.RequestURI(), fullKey)
 
 	// Duplicate Authorization headers must be rejected even if the first is valid.
-	dupReq := httptest.NewRequest("GET", "/ws/agent", nil)
+	dupReq := httptest.NewRequest("GET", "/ws/gateway", nil)
 	dupReq.Header.Add("Authorization", "Bearer "+fullKey)
 	dupReq.Header.Add("Authorization", "Bearer other.key")
 	dupRec := httptest.NewRecorder()

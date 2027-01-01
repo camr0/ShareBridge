@@ -51,12 +51,12 @@ docker-compose up -d
 
 ## Immich Backend
 
-Immich support is configured on the agent, not on the signaling server. The
+Immich support is configured on the gateway, not on the signaling server. The
 signaling server stores Immich keys as normal sessions and serves gallery links at
 `/i/<immich-share-key>`.
 
-Use **Settings > Integrations** in the agent or set the environment variables below.
-The agent derives the allowed host and port from the server URL unless you set
+Use **Settings > Integrations** in the gateway or set the environment variables below.
+The gateway derives the allowed host and port from the server URL unless you set
 `IMMICH_ALLOWED_HOST`. An explicit value must match the server URL. If you supply
 the API key through the environment, set the URL or allowed host there too
 before editing the URL in Settings.
@@ -68,17 +68,17 @@ IMMICH_API_KEY=sb_immich_read_key_example
 IMMICH_POLL_INTERVAL=5
 ```
 
-Immich shares use the agent’s default connection mode when first discovered.
+Immich shares use the gateway’s default connection mode when first discovered.
 Protected Immich shares validate passwords
-through the agent against Immich before any transfer channel is opened; recipient
+through the gateway against Immich before any transfer channel is opened; recipient
 passwords are not persisted.
 
 ### Architecture
 
 The secure relay mode uses the signaling server as a relay when direct WebRTC connection fails:
 
-1. Browser and agent attempt direct WebRTC connection via STUN
+1. Browser and gateway attempt direct WebRTC connection via STUN
 2. If direct connection fails (symmetric NAT), both sides open a relay tunnel
-3. Traffic flows: Browser <-> Signaling Server <-> Agent
-4. All relay traffic is encrypted end-to-end with `Noise_NK_25519_AESGCM_SHA256`: the browser pins the agent's X25519 key, which currently reaches it through the relay policy token from this server (see #29), so the server cannot read the plaintext but could still impersonate the agent
-5. The agent's IP address remains hidden from recipients
+3. Traffic flows: Browser <-> Signaling Server <-> Gateway
+4. All relay traffic is encrypted end-to-end with `Noise_NK_25519_AESGCM_SHA256`: the browser pins the gateway's X25519 key, which currently reaches it through the relay policy token from this server (see #29), so the server cannot read the plaintext but could still impersonate the gateway
+5. The gateway's IP address remains hidden from recipients

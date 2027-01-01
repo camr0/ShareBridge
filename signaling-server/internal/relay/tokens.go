@@ -16,15 +16,15 @@ type BrowserPolicyClaims struct {
 	SessionCode       string `json:"session_code"`
 	RelayAllowed      bool   `json:"relay_allowed"`
 	RelayOnly         bool   `json:"relay_only"`
-	ExpectedStaticPub string `json:"expected_agent_static_pub"`
+	ExpectedStaticPub string `json:"expected_gateway_static_pub"`
 	Purpose           string `json:"purpose"`
 	jwt.RegisteredClaims
 }
 
-type AgentRelayClaims struct {
-	SID     string `json:"sid"`
-	AgentID string `json:"agent_id"`
-	Purpose string `json:"purpose"`
+type GatewayRelayClaims struct {
+	SID       string `json:"sid"`
+	GatewayID string `json:"gateway_id"`
+	Purpose   string `json:"purpose"`
 	jwt.RegisteredClaims
 }
 
@@ -45,18 +45,18 @@ func VerifyBrowserPolicyJWT(secret, token string, now time.Time) (*BrowserPolicy
 	return claims, nil
 }
 
-func SignAgentRelayJWT(secret string, claims AgentRelayClaims, issuedAt time.Time) (string, error) {
-	claims.Purpose = "agent_relay"
+func SignGatewayRelayJWT(secret string, claims GatewayRelayClaims, issuedAt time.Time) (string, error) {
+	claims.Purpose = "gateway_relay"
 	claims.RegisteredClaims = registeredClaims(claims.RegisteredClaims.ID, issuedAt)
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(secret))
 }
 
-func VerifyAgentRelayJWT(secret, token string, now time.Time) (*AgentRelayClaims, error) {
-	claims := &AgentRelayClaims{}
+func VerifyGatewayRelayJWT(secret, token string, now time.Time) (*GatewayRelayClaims, error) {
+	claims := &GatewayRelayClaims{}
 	if err := parseJWT(secret, token, now, claims); err != nil {
 		return nil, err
 	}
-	if claims.Purpose != "agent_relay" {
+	if claims.Purpose != "gateway_relay" {
 		return nil, errors.New("relay: invalid token purpose")
 	}
 	return claims, nil

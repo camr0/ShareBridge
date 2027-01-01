@@ -20,7 +20,7 @@ func createRecipientToken(t *testing.T, app core.App, email string, verified boo
 	return token
 }
 
-func TestBrowserWSTellsAgentWhetherAccountIsVerified(t *testing.T) {
+func TestBrowserWSTellsGatewayWhetherAccountIsVerified(t *testing.T) {
 	testApp, serverURL, cleanup := setupBrowserWSTest(t)
 	defer cleanup()
 	superusers, err := testApp.FindCollectionByNameOrId(core.CollectionNameSuperusers)
@@ -32,11 +32,11 @@ func TestBrowserWSTellsAgentWhetherAccountIsVerified(t *testing.T) {
 	adminToken, err := admin.NewAuthToken()
 	require.NoError(t, err)
 
-	agentConn := dialAgentAndHello(t, serverURL, createTestAgentAPIKey(t, testApp), "agent")
-	defer agentConn.CloseNow()
+	gatewayConn := dialGatewayAndHello(t, serverURL, createTestGatewayAPIKey(t, testApp), "gateway")
+	defer gatewayConn.CloseNow()
 	register := map[string]any{"type": "register_share", "share_url": "ocs://example", "code": "ACCOUNT01"}
-	writeOwnershipMessage(t, context.Background(), agentConn, register)
-	require.Equal(t, "share_registered", readOwnershipMessage(t, context.Background(), agentConn)["type"])
+	writeOwnershipMessage(t, context.Background(), gatewayConn, register)
+	require.Equal(t, "share_registered", readOwnershipMessage(t, context.Background(), gatewayConn)["type"])
 
 	for _, tc := range []struct {
 		name, token, reply, reason, email string
@@ -55,8 +55,8 @@ func TestBrowserWSTellsAgentWhetherAccountIsVerified(t *testing.T) {
 			require.Equal(t, "ice_config", readOwnershipMessage(t, ctx, browserConn)["type"])
 
 			writeOwnershipMessage(t, ctx, browserConn, map[string]any{"type": "knock"})
-			knock := readOwnershipMessage(t, ctx, agentConn)
-			writeOwnershipMessage(t, ctx, agentConn, map[string]any{"type": "nonce", "conn_id": knock["conn_id"], "value": "n", "account_required": true})
+			knock := readOwnershipMessage(t, ctx, gatewayConn)
+			writeOwnershipMessage(t, ctx, gatewayConn, map[string]any{"type": "nonce", "conn_id": knock["conn_id"], "value": "n", "account_required": true})
 			require.Equal(t, true, readOwnershipMessage(t, ctx, browserConn)["account_required"])
 
 			if tc.token != "" {
@@ -70,7 +70,7 @@ func TestBrowserWSTellsAgentWhetherAccountIsVerified(t *testing.T) {
 				}
 			}
 			writeOwnershipMessage(t, ctx, browserConn, map[string]any{"type": "join", "account_verified": true, "account_email": "forged@example.com"})
-			join := readOwnershipMessage(t, ctx, agentConn)
+			join := readOwnershipMessage(t, ctx, gatewayConn)
 			require.Equal(t, "join", join["type"])
 			require.Equal(t, tc.email != "", join["account_verified"])
 			require.Equal(t, tc.email, join["account_email"])
@@ -84,10 +84,10 @@ func TestBrowserWSForgetsAccountAfterFailedCheck(t *testing.T) {
 	defer cleanup()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	agentConn := dialAgentAndHello(t, serverURL, createTestAgentAPIKey(t, testApp), "agent")
-	defer agentConn.CloseNow()
-	writeOwnershipMessage(t, ctx, agentConn, map[string]any{"type": "register_share", "share_url": "ocs://example", "code": "ACCOUNT02"})
-	require.Equal(t, "share_registered", readOwnershipMessage(t, ctx, agentConn)["type"])
+	gatewayConn := dialGatewayAndHello(t, serverURL, createTestGatewayAPIKey(t, testApp), "gateway")
+	defer gatewayConn.CloseNow()
+	writeOwnershipMessage(t, ctx, gatewayConn, map[string]any{"type": "register_share", "share_url": "ocs://example", "code": "ACCOUNT02"})
+	require.Equal(t, "share_registered", readOwnershipMessage(t, ctx, gatewayConn)["type"])
 	browserConn := dialBrowser(t, serverURL, "ACCOUNT02")
 	defer browserConn.CloseNow()
 	require.Equal(t, "ice_config", readOwnershipMessage(t, ctx, browserConn)["type"])
@@ -99,7 +99,7 @@ func TestBrowserWSForgetsAccountAfterFailedCheck(t *testing.T) {
 		writeOwnershipMessage(t, ctx, browserConn, map[string]any{"type": "account", "token": check.token})
 		require.Equal(t, check.reply, readOwnershipMessage(t, ctx, browserConn)["type"])
 		writeOwnershipMessage(t, ctx, browserConn, map[string]any{"type": "join"})
-		join := readOwnershipMessage(t, ctx, agentConn)
+		join := readOwnershipMessage(t, ctx, gatewayConn)
 		require.Equal(t, check.email != "", join["account_verified"])
 		require.Equal(t, check.email, join["account_email"])
 	}

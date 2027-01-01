@@ -167,7 +167,7 @@ export class SecureRelayChannel {
 
   async _handleHandshakeFrame(msg2) {
     debugLog('Processing msg2 from responder')
-    // NK pins the agent key in the handshake: a wrong key fails to decrypt msg2.
+    // NK pins the gateway key in the handshake: a wrong key fails to decrypt msg2.
     const { send, recv } = await this._noise.readMessage2(msg2)
     if (this._closed) return
     ;[this._sendCipher, this._recvCipher] = [send, recv]

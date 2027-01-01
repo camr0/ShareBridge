@@ -161,8 +161,8 @@
       background: var(--surface); font-size: 12px; color: var(--text);
     }
     .node .ic { width: 14px; height: 14px; color: var(--accent-text); }
-    .connector { display: inline-flex; align-items: center; gap: 6px; padding: 0 6px; color: var(--muted-2); font-size: 10px; white-space: nowrap; }
-    .connector::before, .connector::after { content: ""; display: block; width: 11px; height: 1px; background: var(--flow-line); }
+    .flow-hop { display: inline-flex; align-items: center; gap: 6px; padding: 0 6px; color: var(--muted-2); font-size: 10px; white-space: nowrap; }
+    .flow-hop::before, .flow-hop::after { content: ""; display: block; width: 11px; height: 1px; background: var(--flow-line); }
     .arch-note { max-width: 660px; font-size: 12.5px; color: var(--muted); }
     .signal-line {
       display: flex; align-items: flex-start; gap: 9px; margin-top: 18px;
@@ -314,21 +314,21 @@
         <div class="flow-link">WebRTC · direct</div>
         <div class="flow-row">
           <span class="node-icon"><svg class="ic" aria-hidden="true"><use href="#server"/></svg></span>
-          <div><strong>Your agent</strong><span>Your home server</span></div>
+          <div><strong>Your gateway</strong><span>Your home server</span></div>
         </div>
         <div class="flow-link">API / WebDAV</div>
         <div class="flow-row">
           <span class="node-icon"><svg class="ic" aria-hidden="true"><use href="#cloud"/></svg></span>
           <div><strong>Your cloud</strong><span>Immich, Nextcloud, or OpenCloud</span></div>
         </div>
-        <div class="visual-foot">The signaling server only helps your browser and agent find each other.</div>
+        <div class="visual-foot">The signaling server only helps your browser and gateway find each other.</div>
       </aside>
     </section>
 
     <section class="trust" aria-label="Why ShareBridge">
       <div class="wrap trust-inner">
         <div class="trust-item"><svg class="ic" aria-hidden="true"><use href="#shield"/></svg>Your files never touch our servers</div>
-        <div class="trust-item"><svg class="ic" aria-hidden="true"><use href="#lock"/></svg>Passwords verified on your agent</div>
+        <div class="trust-item"><svg class="ic" aria-hidden="true"><use href="#lock"/></svg>Passwords verified on your gateway</div>
         <div class="trust-item"><svg class="ic" aria-hidden="true"><use href="#code"/></svg>GPLv3 open source</div>
       </div>
     </section>
@@ -375,8 +375,8 @@
             <span class="step-num">01</span>
             <span class="icon-chip"><svg class="ic" aria-hidden="true"><use href="#server"/></svg></span>
           </div>
-          <h3>Install the agent</h3>
-          <p>Run the ShareBridge agent on your home server and connect it to your cloud.</p>
+          <h3>Install the gateway</h3>
+          <p>Run the ShareBridge gateway on your home server and connect it to your cloud.</p>
         </article>
         <article class="step">
           <div class="step-top">
@@ -392,7 +392,7 @@
             <span class="icon-chip"><svg class="ic" aria-hidden="true"><use href="#bolt"/></svg></span>
           </div>
           <h3>Recipients join</h3>
-          <p>They open the link and stream files directly from your agent — no upload, no third party.</p>
+          <p>They open the link and stream files directly from your gateway — no upload, no third party.</p>
         </article>
       </div>
     </section>
@@ -411,12 +411,12 @@
         </div>
         <div class="flow">
           <span class="node"><svg class="ic" aria-hidden="true"><use href="#device"/></svg>Your device</span>
-          <span class="connector">WebRTC</span>
-          <span class="node"><svg class="ic" aria-hidden="true"><use href="#server"/></svg>Your agent</span>
-          <span class="connector">WebDAV</span>
+          <span class="flow-hop">WebRTC</span>
+          <span class="node"><svg class="ic" aria-hidden="true"><use href="#server"/></svg>Your gateway</span>
+          <span class="flow-hop">WebDAV</span>
           <span class="node"><svg class="ic" aria-hidden="true"><use href="#cloud"/></svg>Your cloud</span>
         </div>
-        <p class="arch-note">Files stream straight from your device to your agent. The signaling server only trades connection details.</p>
+        <p class="arch-note">Files stream straight from your device to your gateway. The signaling server only trades connection details.</p>
       </article>
 
       <article class="arch-block">
@@ -426,17 +426,17 @@
         </div>
         <div class="flow">
           <span class="node"><svg class="ic" aria-hidden="true"><use href="#device"/></svg>Your device</span>
-          <span class="connector">E2EE</span>
+          <span class="flow-hop">E2EE</span>
           <span class="node"><svg class="ic" aria-hidden="true"><use href="#relay"/></svg>Secure relay</span>
-          <span class="connector">E2EE</span>
-          <span class="node"><svg class="ic" aria-hidden="true"><use href="#server"/></svg>Your agent</span>
-          <span class="connector">WebDAV</span>
+          <span class="flow-hop">E2EE</span>
+          <span class="node"><svg class="ic" aria-hidden="true"><use href="#server"/></svg>Your gateway</span>
+          <span class="flow-hop">WebDAV</span>
           <span class="node"><svg class="ic" aria-hidden="true"><use href="#cloud"/></svg>Your cloud</span>
         </div>
-        <p class="arch-note">When a direct connection isn't possible, traffic passes through an encrypted relay. Your agent's IP address stays hidden.</p>
+        <p class="arch-note">When a direct connection isn't possible, traffic passes through an encrypted relay. Your gateway's IP address stays hidden.</p>
       </article>
 
-      <p class="signal-line"><svg class="ic" aria-hidden="true"><use href="#info"/></svg>Signaling is a WebSocket handshake only: it introduces your browser and agent, then steps aside.</p>
+      <p class="signal-line"><svg class="ic" aria-hidden="true"><use href="#info"/></svg>Signaling is a WebSocket handshake only: it introduces your browser and gateway, then steps aside.</p>
       <p class="arch-summary"><svg class="ic" aria-hidden="true"><use href="#check"/></svg>In both modes, no third-party server can read your files.</p>
     </section>
 
@@ -464,7 +464,7 @@
         </article>
         <article class="feature">
           <svg class="ic" aria-hidden="true"><use href="#lock"/></svg>
-          <div><h3>Secrets stay local</h3><p>Passwords are verified on your agent. The signaling server never sees them.</p></div>
+          <div><h3>Secrets stay local</h3><p>Passwords are verified on your gateway. The signaling server never sees them.</p></div>
         </article>
         <article class="feature">
           <svg class="ic" aria-hidden="true"><use href="#house"/></svg>
@@ -481,11 +481,11 @@
       <div class="faq">
         <details>
           <summary>Where are my files stored?<svg class="ic" aria-hidden="true"><use href="#chevd"/></svg></summary>
-          <p>In your own cloud — Immich, OpenCloud, Nextcloud, or any WebDAV storage you connect to the agent. ShareBridge doesn't upload copies to a public bucket.</p>
+          <p>In your own cloud — Immich, OpenCloud, Nextcloud, or any WebDAV storage you set up in the gateway. ShareBridge doesn't upload copies to a public bucket.</p>
         </details>
         <details>
           <summary>Do I need an account?<svg class="ic" aria-hidden="true"><use href="#chevd"/></svg></summary>
-          <p>Not to receive a share. Recipients just open the link. The operator dashboard uses a separate login for managing your agent.</p>
+          <p>Not to receive a share. Recipients just open the link. The operator dashboard uses a separate login for managing your gateway.</p>
         </details>
         <details>
           <summary>How do the transfers work?<svg class="ic" aria-hidden="true"><use href="#chevd"/></svg></summary>
@@ -493,7 +493,7 @@
         </details>
         <details>
           <summary>Is it free?<svg class="ic" aria-hidden="true"><use href="#chevd"/></svg></summary>
-          <p>Yes. ShareBridge is open source under GPLv3. You host the agent and can use the public signaling service or run your own.</p>
+          <p>Yes. ShareBridge is open source under GPLv3. You host the gateway and can use the public signaling service or run your own.</p>
         </details>
       </div>
     </section>
