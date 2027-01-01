@@ -65,6 +65,7 @@ class ReleaseTest(unittest.TestCase):
 
     def test_observations(self):
         for obj, key, value in [
+            (self.data["rows"]["firefox/direct"]["album"], "transport", "relay"),
             (self.row, "version", " "),
             (self.row, "gallery_preview", 1),
             (self.row["file"], "transport", "direct"),

@@ -11,30 +11,44 @@ ShareBridge uses Semantic Versioning tags in the form `vX.Y.Z`. A release covers
 
 ## 2. Verify the release candidate
 
-Run the complete gate from the repository root. Only run `gofmt` when changed Go files exist, and pass only those files to it; never invoke it with an empty file list.
+Run the full gate before every release, including hotfixes. Use the exact candidate commit. Keep downloaded files, share links and results outside the repository. Use `make test-release-local` for development without staging. A local-only pass does not qualify a release.
 
-```bash
-cd agent
-gofmt -w $(git diff --name-only -- '*.go')
-go test ./... -count=1
-go test -race ./internal/transfer ./internal/peer ./internal/relaychannel ./internal/multilane -count=1
-go vet ./...
-go build ./cmd/agent
+### Prepare an isolated run
 
-cd ../signaling-server
-go test ./... -count=1
-go vet ./...
-go build ./cmd/server
+Use a clean checkout of the exact candidate. Keep the printed directory for subsequent commands.
 
-cd web
-npm test
-
-cd ../..
-git diff --check
+```sh
+git rev-parse HEAD
 git status --short
+export RELEASE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/sharebridge-release.XXXXXXXX")"
+echo "$RELEASE_DIR"
+python3 scripts/test_release.py template
+cp docs/design/retro-theme.png docs/design/sharebridge-paper.png "$RELEASE_DIR/originals/"
 ```
 
-Review the final status and do not include unrelated working-tree files in the release commits.
+Use a staging agent and signaling/web server built from that SHA. Verify their revisions before testing. Use a second LAN host for the agent so discovery crosses machines. Keep default browser privacy settings and UDP pacing enabled. Use HTTPS and a disposable test account. OAuth provider sign-in is optional.
+
+Prepare an OpenCloud file share for `retro-theme.png` and a downloadable Immich album containing both originals with filenames intact. Use dedicated staging shares for Direct and Relay, or switch only the test shares between modes and reconnect. In the agent, confirm Direct allows WebRTC and Relay forces relay-only. Keep private URLs and credentials out of reports. If staging is unavailable, run `make test-release-local` and report the matrix as blocked.
+
+### Exercise every generated row
+
+Drive the actual browser named in each row of `$RELEASE_DIR/results.json`. Use installed Chrome, Firefox and Safari on desktop and Safari on an iPhone simulator or device. Never substitute a viewport preset, another engine or the Chrome loopback benchmark. Enter the browser and OS versions in `version`. Edit the generated JSON as you go and keep the generated paths.
+
+1. Start a new connection to the file share. Wait for content and a **visible** connection badge. The hidden badge defaults to Direct. Record the observed transport in `file.transport` as `direct` or `relay`. A fallback fails a Direct row. For relay-only, verify the agent skipped WebRTC for that session. Relay preparation alone proves neither mode.
+2. Download the original. Confirm completion in the browser download manager and save the actual bytes at the row's file path. Set `file.complete` only after the browser finishes.
+3. Open the album in a fresh connection. Independently record `album.transport`. Confirm both thumbnails load, open a full preview and navigate to the other image before setting `gallery_preview`.
+4. Choose **Download all**. Wait for both **Download Complete** and the browser's completed download. Preserve the original ZIP at the row's album path, then set `album.complete`. On Safari disable automatic archive extraction in the test profile if needed. On iOS check the Downloads sheet and export the completed file from Files or the simulator's Safari Downloads container.
+5. Keep each download separate. Never copy the source fixture or another row's result into a download path. Record failures and continue independent checks. Leave unverified fields unset.
+
+### Decide whether to release
+
+Use Python 3.10+, Go, Node.js, npm and Chrome. The local suite runs the release validator tests, Go tests and race checks, vet, builds, web tests and Chrome password and loopback tests. Run `python3 scripts/test_release.py evidence` to check downloads alone before the full run.
+
+```sh
+make test-release RELEASE_DIR="$RELEASE_DIR"
+```
+
+Report the SHA, each browser and mode, file and ZIP results, blockers and optional OAuth coverage. The command runs the local suites and checks the recorded observations and saved bytes. It does not provision staging or drive devices. Require exit code zero and a complete observed matrix. Recheck HEAD and the clean tree immediately before tagging. Start a fresh run if the candidate changes.
 
 ## 3. Publish the tag and GitHub Release
 

@@ -159,9 +159,19 @@ def evidence(directory, sha):
         print(f"Verified {key} {row['version']}")
 
 
+def head():
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+
+
+def candidate():
+    if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT):
+        raise ValueError("full release checks require a clean checkout")
+    return head()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("local", "template", "evidence"))
+    parser.add_argument("command", choices=("full", "local", "template", "evidence"))
     command = parser.parse_args().command
     if command == "local":
         return local()
@@ -170,11 +180,18 @@ def main():
     directory = Path(os.environ["RELEASE_DIR"]).resolve()
     if ROOT == directory or ROOT in directory.parents:
         parser.error("RELEASE_DIR must be outside the checkout")
-    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    sha = head()
     if command == "template":
         template(directory, sha)
-    else:
-        evidence(directory, sha)
+        return
+    if command == "full":
+        sha = candidate()
+        local()
+    evidence(directory, sha)
+    if command == "full":
+        if candidate() != sha:
+            raise ValueError("HEAD changed during release checks")
+        print(f"Release checks passed for {sha}")
 
 
 if __name__ == "__main__":
