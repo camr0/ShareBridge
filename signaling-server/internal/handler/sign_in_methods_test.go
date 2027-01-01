@@ -2,6 +2,8 @@ package handler
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/pocketbase/pocketbase/apis"
@@ -113,4 +115,73 @@ func TestGuardOAuth2Linking(t *testing.T) {
 		})
 	}
 	require.Equal(t, 500, apis.ToApiError(GuardOAuth2Linking(&core.RecordAuthWithOAuth2RequestEvent{})).Status)
+
+	t.Run("rejects expired or invalid Authorization header with 401 and creates no user", func(t *testing.T) {
+		beforeUsers, err := app.FindAllRecords("users")
+		require.NoError(t, err)
+
+		req := httptest.NewRequest(http.MethodPost, "/api/collections/users/auth-with-oauth2", nil)
+		req.Header.Set("Authorization", "Bearer expired-or-invalid-token")
+		event := &core.RecordAuthWithOAuth2RequestEvent{
+			RequestEvent: &core.RequestEvent{App: app, Auth: nil, Request: req},
+			Record:       nil,
+			ProviderName: "google",
+			OAuth2User:   &auth.AuthUser{Id: "expired-link-id", Email: "expired-link@example.com"},
+		}
+		called := false
+		err = app.OnRecordAuthWithOAuth2Request().Trigger(event, func(e *core.RecordAuthWithOAuth2RequestEvent) error {
+			called = true
+			return nil
+		})
+		require.False(t, called)
+		require.Error(t, err)
+		apiErr := apis.ToApiError(err)
+		require.Equal(t, http.StatusUnauthorized, apiErr.Status)
+		require.Equal(t, "Your session expired. Sign in again to link this provider.", apiErr.Message)
+
+		afterUsers, err := app.FindAllRecords("users")
+		require.NoError(t, err)
+		require.Len(t, afterUsers, len(beforeUsers))
+	})
+
+	t.Run("rejects account switch during explicit linking before e.Next", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/collections/users/auth-with-oauth2", nil)
+		req.Header.Set("Authorization", "Bearer user-b-token")
+		req.Header.Set("X-ShareBridge-Link-User", user.Id)
+		event := &core.RecordAuthWithOAuth2RequestEvent{
+			RequestEvent: &core.RequestEvent{App: app, Auth: other, Request: req},
+			Record:       nil,
+			ProviderName: "google",
+			OAuth2User:   &auth.AuthUser{Id: "switched-provider-id", Email: "switched@example.com"},
+		}
+		called := false
+		err := app.OnRecordAuthWithOAuth2Request().Trigger(event, func(e *core.RecordAuthWithOAuth2RequestEvent) error {
+			called = true
+			return nil
+		})
+		require.False(t, called)
+		require.Error(t, err)
+		apiErr := apis.ToApiError(err)
+		require.Equal(t, http.StatusConflict, apiErr.Status)
+		require.Equal(t, "Your active ShareBridge account changed during sign-in. Return to Account and try again.", apiErr.Message)
+	})
+
+	t.Run("allows explicit linking when X-ShareBridge-Link-User matches authenticated user", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/collections/users/auth-with-oauth2", nil)
+		req.Header.Set("Authorization", "Bearer user-a-token")
+		req.Header.Set("X-ShareBridge-Link-User", user.Id)
+		event := &core.RecordAuthWithOAuth2RequestEvent{
+			RequestEvent: &core.RequestEvent{App: app, Auth: user, Request: req},
+			Record:       nil,
+			ProviderName: "github",
+			OAuth2User:   &auth.AuthUser{Id: "matching-link-id", Email: "matching@example.com"},
+		}
+		called := false
+		err := app.OnRecordAuthWithOAuth2Request().Trigger(event, func(e *core.RecordAuthWithOAuth2RequestEvent) error {
+			called = true
+			return nil
+		})
+		require.True(t, called)
+		require.NoError(t, err)
+	})
 }

@@ -106,7 +106,7 @@ func setupRouterForTest(t *testing.T) (core.App, http.Handler) {
 	pbRouter, err := apis.NewRouter(app)
 	require.NoError(t, err)
 	pbRouter.BindFunc(noIndexExceptHomepage)
-	pbRouter.BindFunc(allowOAuthPopup)
+	pbRouter.BindFunc(noReferrerOnOAuthCallback)
 	account := pbRouter.Group("/api/account")
 	account.Bind(apis.RequireAuth())
 	handler.BindSignInMethods(account)
@@ -345,18 +345,17 @@ func TestOnlyHomepageIsIndexable(t *testing.T) {
 	}
 }
 
-func TestOAuthPopupKeepsItsOpener(t *testing.T) {
+func TestOAuthCallbackSecurityHeaders(t *testing.T) {
 	_, router := setupRouterForTest(t)
-	for path, policy := range map[string]string{
-		"/login":           "same-origin-allow-popups",
-		"/register":        "same-origin-allow-popups",
-		"/account":         "same-origin-allow-popups",
-		"/oauth2/callback": "unsafe-none",
-		"/join":            "same-origin",
-	} {
+	for _, path := range []string{"/login", "/register", "/account", "/oauth2/callback", "/join"} {
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-		require.Equal(t, policy, rec.Header().Get("Cross-Origin-Opener-Policy"), path)
+		require.Equal(t, "same-origin", rec.Header().Get("Cross-Origin-Opener-Policy"), path)
+		if path == "/oauth2/callback" {
+			require.Equal(t, "no-referrer", rec.Header().Get("Referrer-Policy"), path)
+		} else {
+			require.Empty(t, rec.Header().Get("Referrer-Policy"), path)
+		}
 	}
 }
 

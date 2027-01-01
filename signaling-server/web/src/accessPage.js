@@ -1,25 +1,37 @@
-import { discoverMethods, signInWithOAuth } from './oauth.js'
+import { discoverMethods, startOAuthRedirect } from './oauth.js'
 import { providerIcons } from './providerIcons.js'
-import { takeSignInDestination } from './shareReturn.js'
+import { pendingShare } from './shareReturn.js'
 import { accessPageViewState } from './signInMethods.js'
 
 export function initAccessPage(form, mode, setError) {
   const $ = id => document.getElementById(id)
   const stack = $('oauth-stack')
 
-  async function startOAuth(provider) {
-    setError('')
-    const buttons = [...stack.querySelectorAll('button')]
-    buttons.forEach(button => { button.disabled = true })
-    try {
-      const { token } = await signInWithOAuth({ provider })
-      localStorage.setItem('pb_token', token)
-      window.location.href = takeSignInDestination()
-    } catch (error) {
-      setError(error.message || 'Sign-in failed. Please try again.')
-      buttons.forEach(button => { button.disabled = false })
+  function setButtonsDisabled(disabled) {
+    for (const button of stack.querySelectorAll('button')) {
+      button.disabled = disabled
     }
   }
+
+  async function startOAuth(provider) {
+    setError('')
+    setButtonsDisabled(true)
+    try {
+      const share = pendingShare()
+      const basePath = mode === 'sign-up' ? '/register' : '/login'
+      await startOAuthRedirect({
+        provider,
+        purpose: 'signin',
+        returnTo: share || '/account',
+        fallbackPath: basePath + (share ? '?share=1' : ''),
+      })
+    } catch (error) {
+      setError(error.message || 'Sign-in failed. Please try again.')
+      setButtonsDisabled(false)
+    }
+  }
+
+  window.addEventListener('pageshow', () => setButtonsDisabled(false))
 
   function render(status, authMethods) {
     const view = accessPageViewState({ mode, status, authMethods })
