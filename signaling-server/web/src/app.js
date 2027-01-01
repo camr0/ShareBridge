@@ -377,9 +377,8 @@ export function installSessionMessageHandler({
                 // Throwing stops the attempt before it can fall back to relay.
                 if (isExpired()) throw new Error('Share expired')
                 debugLog('connectTransferChannel status', { status: s })
-                if (s === 'falling-back-to-relay') {
-                  onCancelDirect('falling back to relay')
-                } else if (s === 'failed') onCancelDirect('direct connection failed')
+                if (s === 'falling-back-to-relay') onCancelDirect('falling back to relay')
+                else if (s === 'failed') onCancelDirect('direct connection failed')
                 if (linkPhases[s]) {
                   onPhase(s === 'connected-relay' && !relayPolicy.relayOnly ? 'connected-fallback' : s)
                 }
@@ -703,7 +702,6 @@ function join() {
           break
       }
     } catch (err) {
-      if ((msg?.type === 'offer' || msg?.type === 'ice_candidate') && (peer !== pc || peer?.signalingState === 'closed')) return
       console.error('[secure-relay] signaling message handler error:', err)
       if (msg?.type === 'offer') {
         directChannelReject(err)
