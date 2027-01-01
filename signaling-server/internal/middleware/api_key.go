@@ -68,7 +68,8 @@ func extractAPIKey(r *http.Request) string {
 // APIKeyAuth extracts and validates an API key from the Authorization Bearer
 // header, falling back to the legacy api_key query parameter for older agents.
 // The API key format is: <record_id>.<secret>
-// Returns 401 if the key is missing, invalid, inactive, or the bcrypt comparison fails.
+// Returns 401 if the key is missing, invalid, inactive, or the bcrypt comparison fails,
+// and 403 if the owning account's email is not verified.
 func APIKeyAuth(app core.App) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -107,6 +108,28 @@ func APIKeyAuth(app core.App) func(http.Handler) http.Handler {
 				return
 			}
 
+			// Get account_id from the relation field
+			accountID := ""
+			if relRecord := record.ExpandedOne("account_id"); relRecord != nil {
+				accountID = relRecord.Id
+			} else {
+				// Fallback: get the raw value if expansion didn't work
+				accountID = record.GetString("account_id")
+			}
+			if accountID == "" {
+				http.Error(w, `{"error":"invalid api_key"}`, http.StatusUnauthorized)
+				return
+			}
+			user, err := app.FindRecordById("users", accountID)
+			if err != nil {
+				http.Error(w, `{"error":"invalid api_key"}`, http.StatusUnauthorized)
+				return
+			}
+			if !user.Verified() {
+				http.Error(w, `{"error":"email verification required"}`, http.StatusForbidden)
+				return
+			}
+
 			// Update only last_used_at for active keys so a concurrent revocation
 			// during bcrypt verification cannot be overwritten by a stale save.
 			if active, err := updateAPIKeyLastUsed(app, record.Id, types.NowDateTime()); err != nil {
@@ -115,15 +138,6 @@ func APIKeyAuth(app core.App) func(http.Handler) http.Handler {
 			} else if !active {
 				http.Error(w, `{"error":"api_key inactive"}`, http.StatusUnauthorized)
 				return
-			}
-
-			// Get account_id from the relation field
-			accountID := ""
-			if relRecord := record.ExpandedOne("account_id"); relRecord != nil {
-				accountID = relRecord.Id
-			} else {
-				// Fallback: get the raw value if expansion didn't work
-				accountID = record.GetString("account_id")
 			}
 
 			// Store api_key_id and account_id in request context

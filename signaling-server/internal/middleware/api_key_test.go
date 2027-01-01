@@ -42,6 +42,7 @@ func createTestUser(app core.App, email string) (*core.Record, error) {
 	user := core.NewRecord(usersCol)
 	user.SetEmail(email)
 	user.SetPassword("testpassword123")
+	user.SetVerified(true)
 	if err := app.Save(user); err != nil {
 		return nil, err
 	}
@@ -438,4 +439,38 @@ func TestAPIKeyAuth_EmptyOrDuplicateAuthHeadersDoNotFallback(t *testing.T) {
 	dupRec := httptest.NewRecorder()
 	router.ServeHTTP(dupRec, dupReq)
 	assert.Equal(t, http.StatusUnauthorized, dupRec.Code)
+}
+
+func TestAPIKeyAuth_RejectsUnverifiedUser(t *testing.T) {
+	app, cleanup := setupTestApp(t)
+	defer cleanup()
+
+	user, err := createTestUser(app, "unverified@example.com")
+	require.NoError(t, err)
+	user.SetVerified(false)
+	require.NoError(t, app.Save(user))
+
+	secret := "unverifiedsecret123"
+	apiKey, err := createTestAPIKey(app, user.Id, secret)
+	require.NoError(t, err)
+
+	pastTime := types.NowDateTime().Add(-time.Hour)
+	apiKey.Set("last_used_at", pastTime)
+	require.NoError(t, app.Save(apiKey))
+
+	router := APIKeyAuth(app)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("handler should not be called for unverified user")
+	}))
+
+	req := httptest.NewRequest(http.MethodGet, "/ws/agent", nil)
+	req.Header.Set("Authorization", "Bearer "+apiKey.Id+"."+secret)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Contains(t, rec.Body.String(), "email verification required")
+
+	reloaded, err := app.FindRecordById("api_keys", apiKey.Id)
+	require.NoError(t, err)
+	assert.Equal(t, pastTime.String(), reloaded.GetDateTime("last_used_at").String())
 }
