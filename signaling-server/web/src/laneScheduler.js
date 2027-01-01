@@ -12,6 +12,8 @@ export const CONTROL_QUEUE_CAP_BYTES = 8 * 1024 * 1024;
 export const INTERACTIVE_MEDIA_QUEUE_CAP_BYTES = 512 * 1024;
 export const THUMBNAIL_QUEUE_CAP_BYTES = 2 * 1024 * 1024;
 export const BULK_QUEUE_CAP_BYTES = 256 * 1024;
+export const MAX_WAITING_REQUESTS_PER_LANE = 64;
+export const MAX_WAITING_BYTES_PER_LANE = 16 * 1024 * 1024;
 
 const classes = [TRAFFIC_CLASS_CONTROL, TRAFFIC_CLASS_INTERACTIVE_MEDIA, TRAFFIC_CLASS_THUMBNAIL, TRAFFIC_CLASS_BULK];
 const caps = new Map([
@@ -35,12 +37,19 @@ function abortError() {
 }
 
 export class LaneScheduler {
-  constructor({ write }) {
+  constructor({
+    write,
+    maxWaitingRequests = MAX_WAITING_REQUESTS_PER_LANE,
+    maxWaitingBytes = MAX_WAITING_BYTES_PER_LANE,
+  }) {
     if (typeof write !== 'function') throw new TypeError('write must be a function');
     this.write = write;
+    this.maxWaitingRequests = maxWaitingRequests;
+    this.maxWaitingBytes = maxWaitingBytes;
     this.queues = new Map(classes.map((className) => [className, []]));
     this.bytes = new Map(classes.map((className) => [className, 0]));
     this.waiting = new Map(classes.map((className) => [className, []]));
+    this.waitingBytes = new Map(classes.map((className) => [className, 0]));
     this.terminal = null;
     this.active = null;
     this.pumpScheduled = false;
@@ -82,14 +91,22 @@ export class LaneScheduler {
   admit(request) {
     if (this.terminal) return Promise.reject(this.terminal);
     const className = request.className;
-    if (this.waiting.get(className).length === 0 && this.bytes.get(className) + request.payload.length <= caps.get(className)) {
+    const waiting = this.waiting.get(className);
+    if (waiting.length === 0 && this.bytes.get(className) + request.payload.length <= caps.get(className)) {
       this.enqueue(request);
       return Promise.resolve();
+    }
+    if (
+      waiting.length >= this.maxWaitingRequests ||
+      this.waitingBytes.get(className) + request.payload.length > this.maxWaitingBytes
+    ) {
+      return Promise.reject(new RangeError(`waiting queue full for ${className}`));
     }
     const admission = deferred();
     request.state = 'waiting';
     request.admission = admission;
-    this.waiting.get(className).push(request);
+    waiting.push(request);
+    this.waitingBytes.set(className, this.waitingBytes.get(className) + request.payload.length);
     this.attachAbort(request);
     return admission.promise;
   }
@@ -119,7 +136,10 @@ export class LaneScheduler {
     if (request.state === 'waiting') {
       const queue = this.waiting.get(request.className);
       const index = queue.indexOf(request);
-      if (index >= 0) queue.splice(index, 1);
+      if (index >= 0) {
+        queue.splice(index, 1);
+        this.waitingBytes.set(request.className, this.waitingBytes.get(request.className) - request.payload.length);
+      }
       request.state = 'done';
       request.admission.reject(error);
       this.detachAbort(request);
@@ -130,7 +150,10 @@ export class LaneScheduler {
     if (request.state === 'queued') {
       const queue = this.queues.get(request.className);
       const index = queue.indexOf(request);
-      if (index >= 0) queue.splice(index, 1);
+      if (index >= 0) {
+        queue.splice(index, 1);
+        this.waitingBytes.set(request.className, this.waitingBytes.get(request.className) - request.payload.length);
+      }
       this.bytes.set(request.className, this.bytes.get(request.className) - request.payload.length);
       request.state = 'done';
       request.completion.reject(error);
@@ -182,6 +205,7 @@ export class LaneScheduler {
       const request = waiting[0];
       if (this.bytes.get(className) + request.payload.length > caps.get(className)) break;
       waiting.shift();
+      this.waitingBytes.set(className, this.waitingBytes.get(className) - request.payload.length);
       this.detachAbort(request);
       this.enqueue(request);
       request.admission.resolve();
@@ -316,6 +340,7 @@ export class LaneScheduler {
       const waiting = this.waiting.get(className);
       while (waiting.length) {
         const request = waiting.shift();
+        this.waitingBytes.set(className, this.waitingBytes.get(className) - request.payload.length);
         request.state = 'done'; this.detachAbort(request); request.admission.reject(error);
       }
     }

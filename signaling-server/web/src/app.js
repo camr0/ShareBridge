@@ -1680,6 +1680,7 @@ async function buildDownloadSink(header, support) {
       fileName: header.name,
       mimeType: header.mimeType,
       tailBytes: 1024 * 1024,
+      expectedSize: header.size,
       createWriter: isExperimental ? createSafariBrowserStreamWriter : createBrowserStreamWriter,
       createHasher: isExperimental ? createIncrementalSha1 : () => createPreferredSha1(),
       ...albumCloseOptions,
@@ -1688,6 +1689,7 @@ async function buildDownloadSink(header, support) {
   return createBlobSink({
     fileName: header.name,
     mimeType: header.mimeType,
+    expectedSize: header.size,
     subtleDigest: (algorithm, bytes) => crypto.subtle.digest(algorithm, bytes),
     triggerBrowserSave: saveBlobToDisk,
   })

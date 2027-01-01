@@ -232,3 +232,63 @@ test('abort after writer activation waits for writer completion', async () => {
   await active.promise; controller.abort(); let settled = false; sent.finally(() => { settled = true; }); await tick(); assert.equal(settled, false);
   gate.resolve(); await sent; assert.equal(settled, true); await scheduler.close();
 });
+
+test('scheduler rejects waiting requests when waiting count or byte cap is reached', async () => {
+  const gate = deferred();
+  let writes = 0;
+  const scheduler = new LaneScheduler({
+    write: async () => { writes++; if (writes === 1) await gate.promise; },
+    maxWaitingRequests: 2,
+    maxWaitingBytes: 128 * 1024,
+  });
+
+  const admitted = Array.from({ length: 4 }, () => scheduler.send({ className: TRAFFIC_CLASS_BULK, kind: FRAME_BINARY, payload: payload(1, Q) }));
+  const controller = new AbortController();
+  const wait1 = scheduler.send({ className: TRAFFIC_CLASS_BULK, kind: FRAME_BINARY, payload: payload(2, Q), signal: controller.signal });
+  const wait2 = scheduler.send({ className: TRAFFIC_CLASS_BULK, kind: FRAME_BINARY, payload: payload(3, Q) });
+  await tick();
+
+  await assert.rejects(
+    scheduler.send({ className: TRAFFIC_CLASS_BULK, kind: FRAME_BINARY, payload: payload(4, 1) }),
+    /waiting queue full/i,
+  );
+  assert.equal(scheduler.waiting.get(TRAFFIC_CLASS_BULK).length, 2);
+  assert.equal(scheduler.waitingBytes.get(TRAFFIC_CLASS_BULK), 128 * 1024);
+
+  controller.abort();
+  await assert.rejects(wait1, /abort/i);
+  assert.equal(scheduler.waitingBytes.get(TRAFFIC_CLASS_BULK), Q);
+
+  const wait3 = scheduler.send({ className: TRAFFIC_CLASS_BULK, kind: FRAME_BINARY, payload: payload(5, Q) });
+  await tick();
+  assert.equal(scheduler.waiting.get(TRAFFIC_CLASS_BULK).length, 2);
+  assert.equal(scheduler.waitingBytes.get(TRAFFIC_CLASS_BULK), 128 * 1024);
+
+  gate.resolve();
+  await Promise.all([...admitted, wait2, wait3]);
+  assert.equal(scheduler.waitingBytes.get(TRAFFIC_CLASS_BULK), 0);
+  await scheduler.close();
+});
+
+test('scheduler enforces waiting byte cap before waiting count cap', async () => {
+  const gate = deferred();
+  let writes = 0;
+  const scheduler = new LaneScheduler({
+    write: async () => { writes++; if (writes === 1) await gate.promise; },
+    maxWaitingRequests: 10,
+    maxWaitingBytes: 96 * 1024,
+  });
+
+  const admitted = Array.from({ length: 4 }, () => scheduler.send({ className: TRAFFIC_CLASS_BULK, kind: FRAME_BINARY, payload: payload(1, Q) }));
+  const wait1 = scheduler.send({ className: TRAFFIC_CLASS_BULK, kind: FRAME_BINARY, payload: payload(2, Q) });
+  await tick();
+
+  await assert.rejects(
+    scheduler.send({ className: TRAFFIC_CLASS_BULK, kind: FRAME_BINARY, payload: payload(3, Q) }),
+    /waiting queue full/i,
+  );
+  gate.resolve();
+  await Promise.all([...admitted, wait1]);
+  assert.equal(scheduler.waitingBytes.get(TRAFFIC_CLASS_BULK), 0);
+  await scheduler.close();
+});

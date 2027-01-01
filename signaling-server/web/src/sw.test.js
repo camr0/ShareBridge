@@ -36,12 +36,12 @@ async function loadServiceWorker() {
   })
 
   return {
-    async dispatchFetch(path, headers = {}) {
+    async dispatchFetch(path, headers = {}, clientId = 'test-client') {
       const request = new Request(`https://example.test${path}`, { headers })
       let responsePromise
       listeners.get('fetch')({
         request,
-        clientId: 'test-client',
+        clientId,
         respondWith(response) {
           responsePromise = Promise.resolve(response)
         },
@@ -51,8 +51,8 @@ async function loadServiceWorker() {
       })
       return responsePromise
     },
-    dispatchMessage(data) {
-      listeners.get('message')({ data })
+    dispatchMessage(data, clientId = 'test-client') {
+      listeners.get('message')({ data, source: { id: clientId } })
     },
     async flushWaitUntil() {
       await Promise.all(pendingWaitUntil.splice(0))
@@ -303,4 +303,24 @@ test('open-ended 206 Range includes Content-Length and out-of-bounds Range retur
   const oob = await sw.dispatchFetch('/media/video', { range: 'bytes=100-120' })
   assert.equal(oob.status, 416)
   assert.equal(oob.headers.get('content-range'), 'bytes */100')
+})
+
+test('isolates media entries between different clients sharing the same mediaId', async () => {
+  const sw = await loadServiceWorker()
+  sw.dispatchMessage({ mediaId: 'shared', freshPreview: true, generation: 0, startOffset: 0, size: 3 }, 'client-a')
+  sw.dispatchMessage({ mediaId: 'shared', chunk: new Uint8Array([1, 2, 3]), generation: 0 }, 'client-a')
+  sw.dispatchMessage({ mediaId: 'shared', chunk: null }, 'client-a')
+
+  const responseB = await sw.dispatchFetch('/media/shared', {}, 'client-b')
+  const readerB = responseB.body.getReader()
+  assert.equal(responseB.headers.get('content-length'), null)
+
+  sw.dispatchMessage({ mediaId: 'shared', chunk: new Uint8Array([9, 8]), generation: 0 }, 'client-b')
+  assert.deepEqual(await readChunk(readerB), { done: false, value: [9, 8] })
+
+  const responseA = await sw.dispatchFetch('/media/shared', {}, 'client-a')
+  const readerA = responseA.body.getReader()
+  assert.equal(responseA.headers.get('content-length'), '3')
+  assert.deepEqual(await readChunk(readerA), { done: false, value: [1, 2, 3] })
+  assert.deepEqual(await readChunk(readerA), { done: true, value: undefined })
 })

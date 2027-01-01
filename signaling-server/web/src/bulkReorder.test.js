@@ -243,3 +243,31 @@ test('a hedged last chunk repeats a lost ACK without repeating delivery', () => 
   assert.equal(deliveries, 1)
   rb.close()
 })
+
+test('rejects out-of-order chunk gap beyond maxPendingGap and clears state', async () => {
+  const rb = createBulkReorderBuffer({
+    onChunk: () => {},
+    maxPendingGap: 4,
+    ackIntervalMs: 0,
+  })
+  rb.push(4, new Uint8Array([4]))
+  const waiter = rb.waitForTotalChunks(5)
+  assert.throws(() => rb.push(5, new Uint8Array([5])), /gap/i)
+  await assert.rejects(waiter, /gap/i)
+  assert.equal(rb.getStats().pendingCount, 0)
+  assert.equal(rb.getStats().bufferedBytes, 0)
+})
+
+test('rejects out-of-order chunks exceeding maxBufferedBytes and clears state', async () => {
+  const rb = createBulkReorderBuffer({
+    onChunk: () => {},
+    maxBufferedBytes: 5,
+    ackIntervalMs: 0,
+  })
+  rb.push(1, new Uint8Array([1, 2, 3]))
+  const waiter = rb.waitForTotalChunks(3)
+  assert.throws(() => rb.push(2, new Uint8Array([4, 5, 6])), /buffer bytes/i)
+  await assert.rejects(waiter, /buffer bytes/i)
+  assert.equal(rb.getStats().pendingCount, 0)
+  assert.equal(rb.getStats().bufferedBytes, 0)
+})

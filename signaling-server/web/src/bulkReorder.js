@@ -1,3 +1,6 @@
+export const DEFAULT_MAX_PENDING_GAP = 1024
+export const DEFAULT_MAX_BUFFERED_BYTES = 16 * 1024 * 1024
+
 export function createBulkReorderBuffer({
   operationId,
   onChunk,
@@ -5,6 +8,8 @@ export function createBulkReorderBuffer({
   ackChunkInterval = 8,
   ackByteInterval = 512 * 1024,
   ackIntervalMs = 15,
+  maxPendingGap = DEFAULT_MAX_PENDING_GAP,
+  maxBufferedBytes = DEFAULT_MAX_BUFFERED_BYTES,
 } = {}) {
   if (typeof onChunk !== 'function') {
     throw new TypeError('onChunk must be a function')
@@ -167,6 +172,17 @@ export function createBulkReorderBuffer({
       nextIndex += 1
       lastResult = deliverChunk(payload)
     } else {
+      const gap = chunkIndex - nextIndex
+      if (gap > maxPendingGap) {
+        const err = new RangeError(`out-of-order chunk gap ${gap} exceeds maximum ${maxPendingGap}`)
+        terminate(err)
+        throw err
+      }
+      if (bufferedBytes + payload.byteLength > maxBufferedBytes) {
+        const err = new RangeError(`reorder buffer bytes ${bufferedBytes + payload.byteLength} exceeds maximum ${maxBufferedBytes}`)
+        terminate(err)
+        throw err
+      }
       pending.set(chunkIndex, payload)
       bufferedBytes += payload.byteLength
       if (bufferedBytes > peakBufferedBytes) {
