@@ -153,6 +153,11 @@
       #link-progress svg { width: 111%; max-width: 111%; }
       #link-title { margin: 6px 0 12px; }
     }
+    #join-section[data-view="link-expired"]:not(.hidden) ~ #link-progress {
+      min-height: 0; padding: 16vh 0 0;
+    }
+    #join-section[data-view="link-expired"] ~ #link-progress :is(svg, ol) { display: none; }
+    #join-section[data-view="link-expired"] ~ #status { text-align: center; font-size: 14px; color: var(--dim); }
     #join-section[data-view="link-error"] ~ #link-progress #link-title { color: var(--err); }
     #join-section[data-view="link-error"]:not(.hidden) ~ #status {
       margin: -18px auto 0; max-width: 32rem; color: var(--dim);

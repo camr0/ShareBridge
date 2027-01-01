@@ -552,6 +552,7 @@ function showLinkPhase(phase, failed = false) {
 }
 
 function joinError(message) {
+  if ($('join-section').dataset?.view === 'link-expired') return
   updateStatus(message)
   showLinkPhase($('join-section').dataset?.phase || 'contact', true)
 }
@@ -660,6 +661,15 @@ function join() {
           break
 
         case 'error':
+          if ($('join-section').dataset?.view === 'link-loading' &&
+              /^(?:this )?(?:immich )?(?:share|link) (?:has )?expired(?:[.!]|$)/i.test(msg.message)) {
+            $('join-section').dataset.view = 'link-expired'
+            $('link-title').textContent = 'Share Expired'
+            updateStatus('Ask the sender for a new link.')
+            hideSection('password-section')
+            showSection('join-section')
+            break
+          }
           $('password-error').textContent = msg.message
           joinError('Error: ' + msg.message)
           break
