@@ -482,6 +482,16 @@ dialog h3, dialog td { overflow-wrap: anywhere; }
   .theme-switch svg { width: 14px; height: 14px; }
 }
 
+/* Keep the logo, status and theme switch on one row, even while "Connecting...". */
+@media (max-width: 359px) {
+  header.container, main.container, footer.container { padding-left: 8px; padding-right: 8px; }
+  header.container nav { column-gap: 6px; }
+  header.container nav .nav-utils { gap: 4px; }
+  header.container nav .brand { font-size: 14px; gap: 5px; }
+  .brand-ic { width: 20px; height: 18px; }
+  .status-chip { padding: 3px 4px; }
+}
+
 /* Uploads */
 #traffic-widget {
   display: grid;
