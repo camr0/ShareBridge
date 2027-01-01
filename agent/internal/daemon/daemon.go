@@ -1099,7 +1099,7 @@ func (d *Daemon) runImmichPoller(ctx context.Context) {
 			d.mu.Unlock()
 			interval := time.Duration(cfg.ImmichPollInterval) * time.Second
 			if interval <= 0 {
-				interval = 30 * time.Second
+				interval = time.Duration(config.DefaultImmichPollInterval) * time.Second
 			}
 			next = time.After(interval)
 		}

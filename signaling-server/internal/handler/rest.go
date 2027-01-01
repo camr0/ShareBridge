@@ -55,6 +55,16 @@ func sessionExpired(rec *core.Record) bool {
 	return !expires.IsZero() && !expires.Time().After(time.Now())
 }
 
+func sessionUnavailableHTML(shareType string, missing bool) string {
+	message := "It may have expired or been removed. Ask the sender for a new link."
+	if missing && shareType == "immich" {
+		message = "If this link was just created, wait 5 seconds and try again. Otherwise it may have expired or been removed. Ask the sender for a new link."
+	}
+	return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Link unavailable · ShareBridge</title>
+<style>body{background:#10131f;color:#f4f6ff;font:16px/1.5 system-ui;margin:15vh auto;padding:1.5rem;max-width:28rem}h1{font-size:1.6rem}p{color:#afb9cf}</style>
+<main>ShareBridge<h1>This link is unavailable</h1><p>` + message + `</p></main></html>`
+}
+
 // ServeSessionFileNoCache serves a static shell only when routeParam maps to an
 // existing session (optionally matching shareType).
 func ServeSessionFileNoCache(app core.App, path, routeParam, shareType string) func(*core.RequestEvent) error {
@@ -74,10 +84,9 @@ func ServeSessionFileNoCache(app core.App, path, routeParam, shareType string) f
 			return e.InternalServerError("failed to lookup session", err)
 		}
 		e.Response.Header().Set("Cache-Control", "no-store")
-		if len(records) == 0 || sessionExpired(records[0]) {
-			return e.HTML(http.StatusNotFound, `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Link unavailable · ShareBridge</title>
-<style>body{background:#10131f;color:#f4f6ff;font:16px/1.5 system-ui;margin:15vh auto;padding:1.5rem;max-width:28rem}h1{font-size:1.6rem}p{color:#afb9cf}</style>
-<main>ShareBridge<h1>This link is unavailable</h1><p>It may have expired or been removed. Ask the sender for a new link.</p></main></html>`)
+		missing := len(records) == 0
+		if missing || sessionExpired(records[0]) {
+			return e.HTML(http.StatusNotFound, sessionUnavailableHTML(shareType, missing))
 		}
 		http.ServeFile(e.Response, e.Request, path)
 		return nil

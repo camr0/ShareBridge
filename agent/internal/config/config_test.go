@@ -59,6 +59,15 @@ func TestNewManager_CreatesConfigDir(t *testing.T) {
 	}
 }
 
+func TestConfigDefaultsImmichPollInterval(t *testing.T) {
+	t.Setenv("IMMICH_POLL_INTERVAL", "")
+	mgr := newTempConfigManager(t)
+
+	if got := mgr.Get().ImmichPollInterval; got != 5 {
+		t.Fatalf("ImmichPollInterval = %d, want 5", got)
+	}
+}
+
 func TestConfigLoadsImmichEnv(t *testing.T) {
 	t.Setenv("IMMICH_URL", "http://immich.lan:2283")
 	t.Setenv("IMMICH_ALLOWED_HOST", "immich.lan")
