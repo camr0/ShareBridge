@@ -208,8 +208,16 @@ export async function completeOAuthCallback({
       fetchImpl, signal, authToken, tx.purpose === 'link' ? tx.userId : '',
       { provider: tx.provider, code: payload.code, codeVerifier: tx.codeVerifier, redirectURL: tx.redirectURL },
     ))
-    if (tx.purpose === 'link' && result.record.id !== tx.userId) {
-      throw new Error('This sign-in account is already linked to another ShareBridge account.')
+    if (tx.purpose === 'link') {
+      if (result.record.id !== tx.userId) {
+        throw new Error('This sign-in account is already linked to another ShareBridge account.')
+      }
+      let currentToken = ''
+      try { currentToken = localStore?.getItem?.('pb_token') || '' } catch {}
+      if (currentToken !== authToken) {
+        if (!currentToken) fallbackPath = '/login'
+        throw new Error('Your session changed while linking this provider.')
+      }
     }
 
     try {

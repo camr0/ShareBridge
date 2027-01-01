@@ -211,6 +211,36 @@ test('completeOAuthCallback link fails without overwriting pb_token when token i
   assert.equal(local.getItem('pb_token'), 'original-jwt')
 })
 
+test('completeOAuthCallback link preserves logout or account switch during in-flight exchange', async () => {
+  const linkTx = makeTx({ purpose: 'link', userId: 'user-1', fallbackPath: '/account' })
+
+  const loggedOutStore = makeStorage({ pb_token: 'account-a-jwt' })
+  const loggedOut = await runCallback({
+    tx: linkTx, localStorageRef: loggedOutStore,
+    fetchImpl: async () => {
+      loggedOutStore.removeItem('pb_token')
+      return Response.json(credentials)
+    },
+  }).promise
+  assert.equal(loggedOut.ok, false)
+  assert.equal(loggedOut.fallbackPath, '/login')
+  assert.match(loggedOut.message, /session changed/i)
+  assert.equal(loggedOutStore.getItem('pb_token'), null)
+
+  const switchedStore = makeStorage({ pb_token: 'account-a-jwt' })
+  const switched = await runCallback({
+    tx: linkTx, localStorageRef: switchedStore,
+    fetchImpl: async () => {
+      switchedStore.setItem('pb_token', 'account-b-jwt')
+      return Response.json(credentials)
+    },
+  }).promise
+  assert.equal(switched.ok, false)
+  assert.equal(switched.fallbackPath, '/account')
+  assert.match(switched.message, /session changed/i)
+  assert.equal(switchedStore.getItem('pb_token'), 'account-b-jwt')
+})
+
 test('completeOAuthCallback rejects state mismatch, provider error, and missing code without exchanging', async () => {
   for (const [search, pattern] of [
     ['?code=c&state=wrong', /did not match/],
