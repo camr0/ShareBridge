@@ -24,7 +24,7 @@ func TestIsLastUsableSignInMethod(t *testing.T) {
 }
 
 func TestConfigureAuthMethods(t *testing.T) {
-	app, cleanup := setupAgentTestApp(t)
+	app, cleanup := setupGatewayTestApp(t)
 	defer cleanup()
 	check := func(cfg config.Config, count int) *core.Collection {
 		t.Helper()
@@ -53,7 +53,7 @@ func TestConfigureAuthMethods(t *testing.T) {
 }
 
 func TestGuardOAuth2Linking(t *testing.T) {
-	app, cleanup := setupAgentTestApp(t)
+	app, cleanup := setupGatewayTestApp(t)
 	defer cleanup()
 	app.OnRecordAuthWithOAuth2Request().BindFunc(GuardOAuth2Linking)
 	stale, err := createTestUser(app, "old@example.com")

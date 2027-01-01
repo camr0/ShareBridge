@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: [agent, signaling-server]
+        module: [gateway, signaling-server]
     defaults:
       run:
         working-directory: ${{ matrix.module }}

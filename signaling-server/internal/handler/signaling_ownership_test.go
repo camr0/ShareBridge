@@ -41,21 +41,21 @@ func readOwnershipMessage(t *testing.T, ctx context.Context, conn *websocket.Con
 	return message
 }
 
-func registerOwnershipShare(t *testing.T, f *ownershipFixture, agent *websocket.Conn, code string) {
+func registerOwnershipShare(t *testing.T, f *ownershipFixture, gateway *websocket.Conn, code string) {
 	t.Helper()
-	writeOwnershipMessage(t, f.ctx, agent, map[string]any{"type": "register_share", "code": code, "relay_static_pub": "0123456789abcdef"})
-	require.Equal(t, "share_registered", readOwnershipMessage(t, f.ctx, agent)["type"])
+	writeOwnershipMessage(t, f.ctx, gateway, map[string]any{"type": "register_share", "code": code, "relay_static_pub": "0123456789abcdef"})
+	require.Equal(t, "share_registered", readOwnershipMessage(t, f.ctx, gateway)["type"])
 }
 
 func newOwnershipFixture(t *testing.T, sameAccount bool) *ownershipFixture {
 	t.Helper()
-	app, cleanup := setupAgentTestApp(t)
+	app, cleanup := setupGatewayTestApp(t)
 	t.Cleanup(cleanup)
 	cfg := &config.Config{RelayJWTSecret: "ownership-test-secret", STUNURL: "stun:stun.example.test:3478"}
 	h := hub.New()
 	reg := relay.NewRegistry(time.Second)
 	mux := http.NewServeMux()
-	mux.Handle("/ws/agent", middleware.APIKeyAuth(app)(http.HandlerFunc(AgentWS(app, h, reg, cfg))))
+	mux.Handle("/ws/gateway", middleware.APIKeyAuth(app)(http.HandlerFunc(GatewayWS(app, h, reg, cfg))))
 	mux.Handle("/ws/client", BrowserWS(app, h, cfg))
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
@@ -74,9 +74,9 @@ func newOwnershipFixture(t *testing.T, sameAccount bool) *ownershipFixture {
 	otherKey, err := createTestAPIKey(app, other.Id, "other-secret")
 	require.NoError(t, err)
 	f.serverURL, f.ownerKey = server.URL, ownerKey.Id+".owner-secret"
-	f.owner = dialAgentAndHello(t, server.URL, f.ownerKey, "owner-agent")
+	f.owner = dialGatewayAndHello(t, server.URL, f.ownerKey, "owner-gateway")
 	t.Cleanup(func() { f.owner.CloseNow() })
-	f.other = dialAgentAndHello(t, server.URL, otherKey.Id+".other-secret", "other-agent")
+	f.other = dialGatewayAndHello(t, server.URL, otherKey.Id+".other-secret", "other-gateway")
 	t.Cleanup(func() { f.other.CloseNow() })
 	registerOwnershipShare(t, f, f.owner, "VICTIM01")
 	registerOwnershipShare(t, f, f.other, "OTHER001")
@@ -90,7 +90,7 @@ func newOwnershipFixture(t *testing.T, sameAccount bool) *ownershipFixture {
 	return f
 }
 
-func TestAgentWSRejectsOtherOwnersMessages(t *testing.T) {
+func TestGatewayWSRejectsOtherOwnersMessages(t *testing.T) {
 	for _, sameAccount := range []bool{false, true} {
 		name := "different-account"
 		if sameAccount {
@@ -147,7 +147,7 @@ func TestSignalingReachesOnlyTheAdmittedBrowser(t *testing.T) {
 	require.Equal(t, f.connID, answer["peer_id"])
 }
 
-func TestAgentWSAuthOKMustMatchBrowserShare(t *testing.T) {
+func TestGatewayWSAuthOKMustMatchBrowserShare(t *testing.T) {
 	f := newOwnershipFixture(t, false)
 	registerOwnershipShare(t, f, f.owner, "OTHER002")
 	writeOwnershipMessage(t, f.ctx, f.owner, map[string]any{"type": "auth_ok", "conn_id": f.connID, "code": "OTHER002"})
@@ -156,7 +156,7 @@ func TestAgentWSAuthOKMustMatchBrowserShare(t *testing.T) {
 	require.Equal(t, "owner-control", readOwnershipMessage(t, f.ctx, f.browser)["value"])
 }
 
-func TestAgentWSAuthOKChecksPersistedOwner(t *testing.T) {
+func TestGatewayWSAuthOKChecksPersistedOwner(t *testing.T) {
 	f := newOwnershipFixture(t, false)
 	victim := findSessionByCode(t, f.app, "VICTIM01")
 	other := findSessionByCode(t, f.app, "OTHER001")
@@ -168,9 +168,9 @@ func TestAgentWSAuthOKChecksPersistedOwner(t *testing.T) {
 	require.Equal(t, "owner-control", readOwnershipMessage(t, f.ctx, f.browser)["value"])
 }
 
-func TestAgentWSReconnectPreservesBrowserOwnership(t *testing.T) {
+func TestGatewayWSReconnectPreservesBrowserOwnership(t *testing.T) {
 	f := newOwnershipFixture(t, false)
-	replacement := dialAgentAndHello(t, f.serverURL, f.ownerKey, "owner-agent")
+	replacement := dialGatewayAndHello(t, f.serverURL, f.ownerKey, "owner-gateway")
 	defer replacement.CloseNow()
 	writeOwnershipMessage(t, f.ctx, f.browser, map[string]any{"type": "knock"})
 	knock := readOwnershipMessage(t, f.ctx, replacement)
@@ -181,8 +181,8 @@ func TestAgentWSReconnectPreservesBrowserOwnership(t *testing.T) {
 	require.Equal(t, "replacement-control", readOwnershipMessage(t, ctx, f.browser)["value"])
 }
 
-func TestAgentWSIgnoresRepeatedHello(t *testing.T) {
+func TestGatewayWSIgnoresRepeatedHello(t *testing.T) {
 	f := newOwnershipFixture(t, false)
-	writeOwnershipMessage(t, f.ctx, f.owner, map[string]any{"type": "hello", "agent_id": "changed-agent"})
+	writeOwnershipMessage(t, f.ctx, f.owner, map[string]any{"type": "hello", "gateway_id": "changed-gateway"})
 	registerOwnershipShare(t, f, f.owner, "VICTIM01")
 }

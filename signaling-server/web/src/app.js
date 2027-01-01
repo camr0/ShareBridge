@@ -49,7 +49,7 @@ let pendingMediaID = ''
 let pendingMediaGeneration = undefined
 const pendingEnds = { media: null, bulk: null }
 let completionTimeoutMs = 60_000
-// Allow the browser to absorb the agent's 5 MiB backpressure window plus one 64 KiB chunk
+// Allow the browser to absorb the gateway's 5 MiB backpressure window plus one 64 KiB chunk
 // while the matching control header catches up.
 const EARLY_FRAME_MAX_BYTES = (5 * 1024 * 1024) + (64 * 1024)
 const EARLY_FRAME_COALESCE_BYTES = 64 * 1024
@@ -202,8 +202,8 @@ let challenge = null
 let immichPasswordRequired = false
 let accountVerified = false
 let challengeAwaitingAccount = null
-// The last agent-password attempt, kept until the agent accepts or rejects it.
-let lastAgentAttempt = null // { salt, key, remembered, needShare }
+// The last gateway-password attempt, kept until the gateway accepts or rejects it.
+let lastGatewayAttempt = null // { salt, key, remembered, needShare }
 
 export function detectPathMode(pathname = window.location.pathname) {
   const [, prefix, ...rest] = pathname.split('/')
@@ -343,8 +343,8 @@ export function installSessionMessageHandler({
     async handleMessage(msg) {
       switch (msg.type) {
         case 'relay_policy': {
-          rememberAcceptedAgentKey()
-          updateStatus('Connecting to agent...')
+          rememberAcceptedGatewayKey()
+          updateStatus('Connecting to sender...')
           const relayPolicy = decodeToken(msg.token)
           // Use server's authoritative relay_only / relay_allowed values, not token defaults.
           relayPolicy.relayOnly = msg.relay_only
@@ -728,62 +728,62 @@ async function computeHMAC(password, nonce) {
   return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, '0')).join('')
 }
 
-const AGENT_KEY_STORAGE = 'sharebridge.agentKeys.v1'
-const AGENT_KEY_LIMIT = 8
+const GATEWAY_KEY_STORAGE = 'sharebridge.gatewayKeys.v1'
+const GATEWAY_KEY_LIMIT = 8
 
-function readRememberedAgentKeys() {
+function readRememberedGatewayKeys() {
   try {
     if (typeof localStorage === 'undefined') return {}
-    const parsed = JSON.parse(localStorage.getItem(AGENT_KEY_STORAGE) || '{}')
+    const parsed = JSON.parse(localStorage.getItem(GATEWAY_KEY_STORAGE) || '{}')
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
   } catch {
     return {}
   }
 }
 
-function writeRememberedAgentKeys(keys) {
+function writeRememberedGatewayKeys(keys) {
   try {
     if (typeof localStorage === 'undefined') return
-    localStorage.setItem(AGENT_KEY_STORAGE, JSON.stringify(keys))
+    localStorage.setItem(GATEWAY_KEY_STORAGE, JSON.stringify(keys))
   } catch {
     // Storage can be unavailable (private mode); unlocking still works without memory.
   }
 }
 
-function rememberedAgentKey(salt) {
+function rememberedGatewayKey(salt) {
   if (!/^[0-9a-f]{32}$/i.test(salt || '')) return ''
-  const key = readRememberedAgentKeys()[salt.toLowerCase()]
+  const key = readRememberedGatewayKeys()[salt.toLowerCase()]
   return /^[0-9a-f]{64}$/i.test(key || '') ? key : ''
 }
 
-function rememberAgentKey(salt, key) {
+function rememberGatewayKey(salt, key) {
   if (!/^[0-9a-f]{32}$/i.test(salt || '') || !/^[0-9a-f]{64}$/i.test(key || '')) return
-  const keys = readRememberedAgentKeys()
+  const keys = readRememberedGatewayKeys()
   const id = salt.toLowerCase()
   delete keys[id]
   keys[id] = key.toLowerCase()
-  while (Object.keys(keys).length > AGENT_KEY_LIMIT) delete keys[Object.keys(keys)[0]]
-  writeRememberedAgentKeys(keys)
+  while (Object.keys(keys).length > GATEWAY_KEY_LIMIT) delete keys[Object.keys(keys)[0]]
+  writeRememberedGatewayKeys(keys)
 }
 
-function forgetAgentKey(salt) {
+function forgetGatewayKey(salt) {
   if (!salt) return
-  const keys = readRememberedAgentKeys()
+  const keys = readRememberedGatewayKeys()
   const id = salt.toLowerCase()
   if (id in keys) {
     delete keys[id]
-    writeRememberedAgentKeys(keys)
+    writeRememberedGatewayKeys(keys)
   }
 }
 
-// Store a derived key only after the agent accepts it, never a rejected one.
-function rememberAcceptedAgentKey() {
-  const attempt = lastAgentAttempt
-  lastAgentAttempt = null
-  if (attempt && !attempt.remembered && attempt.key) rememberAgentKey(attempt.salt, attempt.key)
+// Store a derived key only after the gateway accepts it, never a rejected one.
+function rememberAcceptedGatewayKey() {
+  const attempt = lastGatewayAttempt
+  lastGatewayAttempt = null
+  if (attempt && !attempt.remembered && attempt.key) rememberGatewayKey(attempt.salt, attempt.key)
 }
 
-async function deriveAgentKey(password, salt) {
+async function deriveGatewayKey(password, salt) {
   if (!/^[0-9a-f]{32}$/i.test(salt)) throw new Error('Invalid password challenge')
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits'])
   const bits = await crypto.subtle.deriveBits({
@@ -793,8 +793,8 @@ async function deriveAgentKey(password, salt) {
   return Array.from(new Uint8Array(bits), (b) => b.toString(16).padStart(2, '0')).join('')
 }
 
-async function agentProofFromKey(keyHex, nonce) {
-  return computeHMAC(Uint8Array.from(keyHex.match(/../g), pair => parseInt(pair, 16)), 'ShareBridge:agent:v1:' + nonce)
+async function gatewayProofFromKey(keyHex, nonce) {
+  return computeHMAC(Uint8Array.from(keyHex.match(/../g), pair => parseInt(pair, 16)), 'ShareBridge:gateway:v1:' + nonce)
 }
 
 function disconnectForAccount() {
@@ -872,10 +872,10 @@ async function handleAccessMessage(msg) {
     if (!msg) return
   }
   if (msg.type === 'auth_failed' || msg.type === 'auth_fail') {
-    const attempt = lastAgentAttempt
-    lastAgentAttempt = null
+    const attempt = lastGatewayAttempt
+    lastGatewayAttempt = null
     // Blame a remembered key only when it was the sole credential tried.
-    if (attempt?.remembered && !attempt.needShare) forgetAgentKey(attempt.salt)
+    if (attempt?.remembered && !attempt.needShare) forgetGatewayKey(attempt.salt)
     sessionPassword = ''
     $('password-error').textContent = `Could not open this share. ${msg.attempts_remaining} attempts remaining.`
     ws.send(JSON.stringify({ type: 'knock' }))
@@ -899,34 +899,34 @@ async function handleAccessMessage(msg) {
   }
 
   const needShare = immichPasswordRequired || (msg.has_password && !sessionPassword)
-  const salt = msg.agent_salt || ''
-  const savedKey = salt ? rememberedAgentKey(salt) : ''
+  const salt = msg.gateway_salt || ''
+  const savedKey = salt ? rememberedGatewayKey(salt) : ''
   challenge = { nonce: msg.value, salt, needShare, savedKey }
   if (!needShare && (!salt || savedKey)) return submitPassword()
 
   hideSection('join-section')
   showSection('password-section')
-  const needAgent = Boolean(salt) && !savedKey
-  const both = needShare && needAgent
+  const needGateway = Boolean(salt) && !savedKey
+  const both = needShare && needGateway
   const source = immichPasswordRequired ? 'Immich' : 'file share'
   $('access-title').textContent = both ? 'Two passwords required' : 'Password required'
   $('access-help').textContent = both
     ? `Enter the ShareBridge password and the separate ${source} password.`
-    : `Enter the ${needAgent ? 'ShareBridge' : source} password the sender gave you.`
+    : `Enter the ${needGateway ? 'ShareBridge' : source} password the sender gave you.`
   updateStatus('')
-  $('agent-password-label').hidden = !needAgent
-  $('agent-password').required = needAgent
+  $('gateway-password-label').hidden = !needGateway
+  $('gateway-password').required = needGateway
   $('share-password-label').hidden = !needShare
   $('password-input').required = needShare
   $('share-password-title').textContent = immichPasswordRequired ? 'Immich password' : 'Share password'
   $('unlock').disabled = false
-  $(needAgent ? 'agent-password' : 'password-input').focus()
+  $(needGateway ? 'gateway-password' : 'password-input').focus()
 }
 
 async function handleControlMessage(event, { isCurrentSession = () => true } = {}) {
   if (isBinaryTransferData(event?.data)) throw new Error('control lane received binary data')
   const msg = JSON.parse(event.data)
-  // Older agents reject this optional message. Keep the share open for retry.
+  // Older gateways reject this optional message. Keep the share open for retry.
   if (currentTransferMode === 'relay' && msg.type === 'error' && msg.scope === 'connection' &&
       msg.message === 'unknown message type: bulk_cancel' && !msg.request_id) return
   if (directStripeManager?.handleControlMessage(msg)) return
@@ -1931,21 +1931,21 @@ async function submitPassword() {
   button.disabled = true
   $('password-error').textContent = ''
   try {
-    let agentKey = pending.savedKey || ''
-    if (pending.salt && !agentKey) agentKey = await deriveAgentKey($('agent-password').value, pending.salt)
+    let gatewayKey = pending.savedKey || ''
+    if (pending.salt && !gatewayKey) gatewayKey = await deriveGatewayKey($('gateway-password').value, pending.salt)
     const message = immichPasswordRequired
       ? { type: 'password_submit', code: sessionCode, password }
       : { type: 'join', hmac: password ? await computeHMAC(password, pending.nonce) : '' }
-    if (pending.salt) message.agent_proof = await agentProofFromKey(agentKey, pending.nonce)
+    if (pending.salt) message.gateway_proof = await gatewayProofFromKey(gatewayKey, pending.nonce)
     if (socket !== ws || challenge !== pending) return
-    lastAgentAttempt = pending.salt
-      ? { salt: pending.salt, key: agentKey, remembered: Boolean(pending.savedKey), needShare: pending.needShare }
+    lastGatewayAttempt = pending.salt
+      ? { salt: pending.salt, key: gatewayKey, remembered: Boolean(pending.savedKey), needShare: pending.needShare }
       : null
     socket.send(JSON.stringify(message))
     challenge = null
     sessionPassword = ''
     $('password-input').value = ''
-    $('agent-password').value = ''
+    $('gateway-password').value = ''
     for (const button of document.querySelectorAll('.access-field button')) {
       $(button.getAttribute('aria-controls')).type = 'password'
       button.setAttribute('aria-pressed', 'false')
@@ -2153,8 +2153,8 @@ function resetUI() {
   resetDownloadCounters()
   challenge = null
   immichPasswordRequired = false
-  lastAgentAttempt = null
-  $('agent-password').value = ''
+  lastGatewayAttempt = null
+  $('gateway-password').value = ''
   currentPath = []
   sessionPassword = ''
   galleryController?.destroy()
@@ -2321,7 +2321,7 @@ function startVideoPreview(header) {
   const vp = currentVideoPreview
   if (!vp) return
 
-  // Even a superseded seek header advances the agent's operation lifecycle; adopt it as
+  // Even a superseded seek header advances the gateway's operation lifecycle; adopt it as
   // parent for any queued seek without rebasing the Service Worker.
   const superseded = header.generation !== undefined && header.generation !== vp.generation
   vp.operationId = header.operation_id
@@ -2626,7 +2626,7 @@ export const __test = {
     accountVerified = false
     challengeAwaitingAccount = null
     challenge = null
-    lastAgentAttempt = null
+    lastGatewayAttempt = null
     galleryMode = nextGalleryMode
     sessionCode = nextSessionCode
     ws = socket

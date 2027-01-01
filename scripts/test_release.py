@@ -50,16 +50,16 @@ def local():
         if name and subprocess.check_output(["gofmt", "-l", ROOT / name]):
             raise ValueError(f"run gofmt on {name}")
 
-    for module, binary in (("agent", "agent"), ("signaling-server", "server")):
+    for module, binary in (("gateway", "gateway"), ("signaling-server", "server")):
         cwd = ROOT / module
         run("go", "test", "./...", "-count=1", cwd=cwd)
-        if module == "agent":
+        if module == "gateway":
             run("go", "test", "-race", "./internal/transfer", "./internal/peer",
                 "./internal/relaychannel", "./internal/multilane", "-count=1", cwd=cwd)
         run("go", "vet", "./...", cwd=cwd)
         run("go", "build", "-o", os.devnull, f"./cmd/{binary}", cwd=cwd)
     run("npm", "test", cwd=ROOT / "signaling-server/web")
-    chrome_tests(ROOT / "agent")
+    chrome_tests(ROOT / "gateway")
     run("git", "diff", "--check", "HEAD")
     run("git", "status", "--short")
 

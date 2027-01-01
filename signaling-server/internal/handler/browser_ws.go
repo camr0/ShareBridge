@@ -17,14 +17,14 @@ import (
 )
 
 type browserMsg struct {
-	Type       string          `json:"type"`
-	Code       string          `json:"code,omitempty"`
-	Password   string          `json:"password,omitempty"`
-	SDP        string          `json:"sdp,omitempty"`
-	Candidate  json.RawMessage `json:"candidate,omitempty"`
-	AgentProof string          `json:"agent_proof,omitempty"`
-	HMAC       string          `json:"hmac,omitempty"`
-	Token      string          `json:"token,omitempty"`
+	Type         string          `json:"type"`
+	Code         string          `json:"code,omitempty"`
+	Password     string          `json:"password,omitempty"`
+	SDP          string          `json:"sdp,omitempty"`
+	Candidate    json.RawMessage `json:"candidate,omitempty"`
+	GatewayProof string          `json:"gateway_proof,omitempty"`
+	HMAC         string          `json:"hmac,omitempty"`
+	Token        string          `json:"token,omitempty"`
 }
 
 func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.HandlerFunc {
@@ -56,7 +56,7 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 		apiKeyID := sessionRecord.GetString("api_key_id")
 		connID := generateConnID()
 		if err := sessionHub.PairSession(sessionCode, connID, apiKeyID, browserConn); err != nil {
-			closeWSError(ctx, sessionHub, browserConn, websocket.StatusNormalClosure, "agent not connected", "agent not connected")
+			closeWSError(ctx, sessionHub, browserConn, websocket.StatusNormalClosure, "gateway not connected", "gateway not connected")
 			return
 		}
 		defer sessionHub.UnpairSession(sessionCode, browserConn)
@@ -104,7 +104,7 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 			if !allowAuth() {
 				return
 			}
-			if err := sessionHub.SendToAgent(ctx, apiKeyID, map[string]any{"type": "knock", "conn_id": connID, "code": sessionCode}); err != nil {
+			if err := sessionHub.SendToGateway(ctx, apiKeyID, map[string]any{"type": "knock", "conn_id": connID, "code": sessionCode}); err != nil {
 				log.Printf("browser_ws: initial relay-only knock send failed for session %s conn %s: %v", sessionCode, connID, err)
 			}
 		}
@@ -141,7 +141,7 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 			}
 			switch msg.Type {
 			case "knock":
-				sessionHub.SendToAgent(ctx, apiKeyID, map[string]any{"type": "knock", "conn_id": connID, "code": sessionCode})
+				sessionHub.SendToGateway(ctx, apiKeyID, map[string]any{"type": "knock", "conn_id": connID, "code": sessionCode})
 			case "password_submit":
 				if !immichPasswordRequired {
 					sessionHub.SendDirect(ctx, browserConn, map[string]string{"type": "auth_fail", "message": "password auth not required"})
@@ -151,13 +151,13 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 					sessionHub.SendDirect(ctx, browserConn, map[string]string{"type": "auth_fail", "message": "session code mismatch"})
 					continue
 				}
-				sessionHub.SendToAgent(ctx, apiKeyID, map[string]any{"type": "password_submit", "conn_id": connID, "code": sessionCode, "password": msg.Password, "agent_proof": msg.AgentProof, "account_verified": accountEmail != "", "account_email": accountEmail})
+				sessionHub.SendToGateway(ctx, apiKeyID, map[string]any{"type": "password_submit", "conn_id": connID, "code": sessionCode, "password": msg.Password, "gateway_proof": msg.GatewayProof, "account_verified": accountEmail != "", "account_email": accountEmail})
 			case "join":
-				sessionHub.SendToAgent(ctx, apiKeyID, map[string]any{"type": "join", "conn_id": connID, "code": sessionCode, "hmac": msg.HMAC, "agent_proof": msg.AgentProof, "account_verified": accountEmail != "", "account_email": accountEmail})
+				sessionHub.SendToGateway(ctx, apiKeyID, map[string]any{"type": "join", "conn_id": connID, "code": sessionCode, "hmac": msg.HMAC, "gateway_proof": msg.GatewayProof, "account_verified": accountEmail != "", "account_email": accountEmail})
 			case "answer":
-				sessionHub.SendToAgent(ctx, apiKeyID, map[string]any{"type": "answer", "session_id": sessionCode, "peer_id": connID, "sdp": msg.SDP})
+				sessionHub.SendToGateway(ctx, apiKeyID, map[string]any{"type": "answer", "session_id": sessionCode, "peer_id": connID, "sdp": msg.SDP})
 			case "ice_candidate":
-				sessionHub.SendToAgent(ctx, apiKeyID, map[string]any{"type": "ice_candidate", "session_id": sessionCode, "peer_id": connID, "candidate": msg.Candidate})
+				sessionHub.SendToGateway(ctx, apiKeyID, map[string]any{"type": "ice_candidate", "session_id": sessionCode, "peer_id": connID, "candidate": msg.Candidate})
 			}
 		}
 	}

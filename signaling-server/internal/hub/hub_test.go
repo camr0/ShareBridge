@@ -46,12 +46,12 @@ func newTestWebSocketPair(t *testing.T) (*websocket.Conn, *websocket.Conn) {
 func TestNewHub(t *testing.T) {
 	h := New()
 	assert.NotNil(t, h)
-	assert.NotNil(t, h.agents)
+	assert.NotNil(t, h.gateways)
 	assert.NotNil(t, h.codes)
 	assert.NotNil(t, h.pairs)
 }
 
-func TestRegisterAndUnregisterAgent(t *testing.T) {
+func TestRegisterAndUnregisterGateway(t *testing.T) {
 	server, connChan := setupTestServer(t)
 	defer server.Close()
 
@@ -59,25 +59,25 @@ func TestRegisterAndUnregisterAgent(t *testing.T) {
 	apiKey := "test-api-key-123"
 
 	// Initially not connected
-	assert.False(t, h.AgentConnected(apiKey))
+	assert.False(t, h.GatewayConnected(apiKey))
 
 	// Dial and get server-side conn
 	_ = dialTestClient(t, server)
-	agentConn := <-connChan
+	gatewayConn := <-connChan
 
-	// Register agent
-	h.RegisterAgent(apiKey, agentConn)
-	assert.True(t, h.AgentConnected(apiKey))
+	// Register gateway
+	h.RegisterGateway(apiKey, gatewayConn)
+	assert.True(t, h.GatewayConnected(apiKey))
 
-	// Unregister agent
-	h.UnregisterAgent(apiKey, agentConn)
-	assert.False(t, h.AgentConnected(apiKey))
+	// Unregister gateway
+	h.UnregisterGateway(apiKey, gatewayConn)
+	assert.False(t, h.GatewayConnected(apiKey))
 
 	// Cleanup
-	_ = agentConn.Close(websocket.StatusNormalClosure, "test complete")
+	_ = gatewayConn.Close(websocket.StatusNormalClosure, "test complete")
 }
 
-func TestRegisterCodeAndGetAgentConn(t *testing.T) {
+func TestRegisterCodeAndGetGatewayConn(t *testing.T) {
 	server, connChan := setupTestServer(t)
 	defer server.Close()
 
@@ -85,38 +85,38 @@ func TestRegisterCodeAndGetAgentConn(t *testing.T) {
 	apiKey := "test-api-key-456"
 	code := "ABC123"
 
-	// Register code before agent is connected - should return nil
+	// Register code before gateway is connected - should return nil
 	h.RegisterCode(code, apiKey)
 
-	// GetAgentConn should fail because agent not connected
-	conn, ok := h.GetAgentConn(code)
+	// GetGatewayConn should fail because gateway not connected
+	conn, ok := h.GetGatewayConn(code)
 	assert.False(t, ok)
 	assert.Nil(t, conn)
 
-	// Now connect the agent
+	// Now connect the gateway
 	_ = dialTestClient(t, server)
-	agentConn := <-connChan
-	h.RegisterAgent(apiKey, agentConn)
+	gatewayConn := <-connChan
+	h.RegisterGateway(apiKey, gatewayConn)
 
-	// GetAgentConn should now succeed
-	conn, ok = h.GetAgentConn(code)
+	// GetGatewayConn should now succeed
+	conn, ok = h.GetGatewayConn(code)
 	assert.True(t, ok)
-	assert.Equal(t, agentConn, conn)
+	assert.Equal(t, gatewayConn, conn)
 
 	// Cleanup
-	_ = agentConn.Close(websocket.StatusNormalClosure, "test complete")
+	_ = gatewayConn.Close(websocket.StatusNormalClosure, "test complete")
 }
 
-func TestGetAgentConn_UnknownCode(t *testing.T) {
+func TestGetGatewayConn_UnknownCode(t *testing.T) {
 	h := New()
 
 	// Unknown code should return nil, false
-	conn, ok := h.GetAgentConn("UNKNOWN-CODE")
+	conn, ok := h.GetGatewayConn("UNKNOWN-CODE")
 	assert.False(t, ok)
 	assert.Nil(t, conn)
 }
 
-func TestGetAgentConn_AgentDisconnected(t *testing.T) {
+func TestGetGatewayConn_GatewayDisconnected(t *testing.T) {
 	server, connChan := setupTestServer(t)
 	defer server.Close()
 
@@ -124,27 +124,27 @@ func TestGetAgentConn_AgentDisconnected(t *testing.T) {
 	apiKey := "test-api-key-789"
 	code := "DEF456"
 
-	// Connect and register agent
+	// Connect and register gateway
 	_ = dialTestClient(t, server)
-	agentConn := <-connChan
-	h.RegisterAgent(apiKey, agentConn)
+	gatewayConn := <-connChan
+	h.RegisterGateway(apiKey, gatewayConn)
 	h.RegisterCode(code, apiKey)
 
 	// Verify connection works
-	conn, ok := h.GetAgentConn(code)
+	conn, ok := h.GetGatewayConn(code)
 	assert.True(t, ok)
 	assert.NotNil(t, conn)
 
-	// Unregister agent (simulates disconnect)
-	h.UnregisterAgent(apiKey, agentConn)
+	// Unregister gateway (simulates disconnect)
+	h.UnregisterGateway(apiKey, gatewayConn)
 
-	// GetAgentConn should now fail even though code is still registered
-	conn, ok = h.GetAgentConn(code)
+	// GetGatewayConn should now fail even though code is still registered
+	conn, ok = h.GetGatewayConn(code)
 	assert.False(t, ok)
 	assert.Nil(t, conn)
 
 	// Cleanup
-	_ = agentConn.Close(websocket.StatusNormalClosure, "test complete")
+	_ = gatewayConn.Close(websocket.StatusNormalClosure, "test complete")
 }
 
 func TestPairSession(t *testing.T) {
@@ -155,10 +155,10 @@ func TestPairSession(t *testing.T) {
 	apiKey := "test-api-key-pair"
 	code := "PAIR123"
 
-	// Connect agent
+	// Connect gateway
 	_ = dialTestClient(t, server)
-	agentConn := <-connChan
-	h.RegisterAgent(apiKey, agentConn)
+	gatewayConn := <-connChan
+	h.RegisterGateway(apiKey, gatewayConn)
 	h.RegisterCode(code, apiKey)
 
 	// Connect browser
@@ -173,7 +173,7 @@ func TestPairSession(t *testing.T) {
 	h.UnpairSession(code, browserServerConn)
 
 	// Cleanup
-	_ = agentConn.Close(websocket.StatusNormalClosure, "test complete")
+	_ = gatewayConn.Close(websocket.StatusNormalClosure, "test complete")
 	_ = browserClient.Close(websocket.StatusNormalClosure, "test complete")
 	_ = browserServerConn.Close(websocket.StatusNormalClosure, "test complete")
 }
@@ -187,18 +187,18 @@ func TestPairSession_UnknownCode(t *testing.T) {
 	assert.Contains(t, err.Error(), "code not registered")
 }
 
-func TestPairSession_AgentNotConnected(t *testing.T) {
+func TestPairSession_GatewayNotConnected(t *testing.T) {
 	h := New()
-	apiKey := "test-api-key-no-agent"
-	code := "NOAGENT123"
+	apiKey := "test-api-key-no-gateway"
+	code := "NOGATEWAY123"
 
-	// Register code but don't connect agent
+	// Register code but don't connect gateway
 	h.RegisterCode(code, apiKey)
 
 	// Try to pair
 	err := h.PairSession(code, "browser-id", apiKey, nil)
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "agent not connected")
+	assert.Contains(t, err.Error(), "gateway not connected")
 }
 
 func TestMultipleCodesPerApiKey(t *testing.T) {
@@ -211,32 +211,32 @@ func TestMultipleCodesPerApiKey(t *testing.T) {
 	code2 := "CODE2"
 	code3 := "CODE3"
 
-	// Connect agent
+	// Connect gateway
 	_ = dialTestClient(t, server)
-	agentConn := <-connChan
-	h.RegisterAgent(apiKey, agentConn)
+	gatewayConn := <-connChan
+	h.RegisterGateway(apiKey, gatewayConn)
 
 	// Register multiple codes for same API key
 	h.RegisterCode(code1, apiKey)
 	h.RegisterCode(code2, apiKey)
 	h.RegisterCode(code3, apiKey)
 
-	// All codes should resolve to the same agent connection
-	conn1, ok1 := h.GetAgentConn(code1)
-	conn2, ok2 := h.GetAgentConn(code2)
-	conn3, ok3 := h.GetAgentConn(code3)
+	// All codes should resolve to the same gateway connection
+	conn1, ok1 := h.GetGatewayConn(code1)
+	conn2, ok2 := h.GetGatewayConn(code2)
+	conn3, ok3 := h.GetGatewayConn(code3)
 
 	assert.True(t, ok1)
 	assert.True(t, ok2)
 	assert.True(t, ok3)
-	assert.Equal(t, agentConn, conn1)
-	assert.Equal(t, agentConn, conn2)
-	assert.Equal(t, agentConn, conn3)
+	assert.Equal(t, gatewayConn, conn1)
+	assert.Equal(t, gatewayConn, conn2)
+	assert.Equal(t, gatewayConn, conn3)
 	assert.Equal(t, conn1, conn2)
 	assert.Equal(t, conn2, conn3)
 
 	// Cleanup
-	_ = agentConn.Close(websocket.StatusNormalClosure, "test complete")
+	_ = gatewayConn.Close(websocket.StatusNormalClosure, "test complete")
 }
 
 func TestUnpairSession(t *testing.T) {
@@ -247,10 +247,10 @@ func TestUnpairSession(t *testing.T) {
 	apiKey := "test-api-key-unpair"
 	code := "UNPAIR123"
 
-	// Setup: connect agent and pair
+	// Setup: connect gateway and pair
 	_ = dialTestClient(t, server)
-	agentConn := <-connChan
-	h.RegisterAgent(apiKey, agentConn)
+	gatewayConn := <-connChan
+	h.RegisterGateway(apiKey, gatewayConn)
 	h.RegisterCode(code, apiKey)
 
 	browserClient := dialTestClient(t, server)
@@ -264,7 +264,7 @@ func TestUnpairSession(t *testing.T) {
 	assert.Empty(t, h.pairs)
 
 	// Cleanup
-	_ = agentConn.Close(websocket.StatusNormalClosure, "test complete")
+	_ = gatewayConn.Close(websocket.StatusNormalClosure, "test complete")
 	_ = browserClient.Close(websocket.StatusNormalClosure, "test complete")
 	_ = browserServerConn.Close(websocket.StatusNormalClosure, "test complete")
 }
@@ -274,11 +274,11 @@ func TestUnpairSession_ReplacementPairSurvivesOldCleanup(t *testing.T) {
 	apiKey := "test-api-key-replacement"
 	code := "REPLACE123"
 
-	agentConn := new(websocket.Conn)
+	gatewayConn := new(websocket.Conn)
 	originalBrowserConn := new(websocket.Conn)
 	replacementBrowserConn := new(websocket.Conn)
 
-	h.RegisterAgent(apiKey, agentConn)
+	h.RegisterGateway(apiKey, gatewayConn)
 	h.RegisterCode(code, apiKey)
 
 	require.NoError(t, h.PairSession(code, "original-id", apiKey, originalBrowserConn))
@@ -297,14 +297,14 @@ func TestUnpairSession_ReplacementPairSurvivesOldCleanup(t *testing.T) {
 func TestHubUnregisterCodeClosesPairedBrowser(t *testing.T) {
 	h := New()
 	ctx := context.Background()
-	agentConn, agentServer := newTestWebSocketPair(t)
+	gatewayConn, gatewayServer := newTestWebSocketPair(t)
 	browserConn, browserServer := newTestWebSocketPair(t)
-	defer agentConn.CloseNow()
-	defer agentServer.CloseNow()
+	defer gatewayConn.CloseNow()
+	defer gatewayServer.CloseNow()
 	defer browserConn.CloseNow()
 	defer browserServer.CloseNow()
 
-	h.RegisterAgent("api-key-1", agentConn)
+	h.RegisterGateway("api-key-1", gatewayConn)
 	h.RegisterCode("IMMICHKEY1", "api-key-1")
 	require.NoError(t, h.PairSession("IMMICHKEY1", "browser-id", "api-key-1", browserConn))
 
@@ -312,7 +312,7 @@ func TestHubUnregisterCodeClosesPairedBrowser(t *testing.T) {
 	h.UnregisterCode(ctx, "IMMICHKEY1", "api-key-1", "share has been removed")
 	require.Less(t, time.Since(start), 500*time.Millisecond)
 
-	_, ok := h.GetAgentConn("IMMICHKEY1")
+	_, ok := h.GetGatewayConn("IMMICHKEY1")
 	require.False(t, ok)
 
 	_, raw, err := browserServer.Read(ctx)
@@ -323,56 +323,56 @@ func TestHubUnregisterCodeClosesPairedBrowser(t *testing.T) {
 func TestAuthFailureCountersAreSeparate(t *testing.T) {
 	h := New()
 	connID := "conn-mixed-auth"
-	agentConn := new(websocket.Conn)
-	h.RegisterAgent("owner", agentConn)
+	gatewayConn := new(websocket.Conn)
+	h.RegisterGateway("owner", gatewayConn)
 	h.RegisterCode("share", "owner")
 	require.NoError(t, h.PairSession("share", connID, "owner", new(websocket.Conn)))
 
-	require.Equal(t, 1, h.IncrementImmichAuthFailure("owner", agentConn, connID))
-	require.Equal(t, 2, h.IncrementImmichAuthFailure("owner", agentConn, connID))
-	require.Equal(t, 1, h.IncrementAuthFailure("owner", agentConn, connID))
-	require.Equal(t, 3, h.IncrementImmichAuthFailure("owner", agentConn, connID))
-	require.Equal(t, 2, h.IncrementAuthFailure("owner", agentConn, connID))
+	require.Equal(t, 1, h.IncrementImmichAuthFailure("owner", gatewayConn, connID))
+	require.Equal(t, 2, h.IncrementImmichAuthFailure("owner", gatewayConn, connID))
+	require.Equal(t, 1, h.IncrementAuthFailure("owner", gatewayConn, connID))
+	require.Equal(t, 3, h.IncrementImmichAuthFailure("owner", gatewayConn, connID))
+	require.Equal(t, 2, h.IncrementAuthFailure("owner", gatewayConn, connID))
 }
 
-func TestSendToAgent(t *testing.T) {
+func TestSendToGateway(t *testing.T) {
 	server, connChan := setupTestServer(t)
 	defer server.Close()
 
 	h := New()
 	apiKey := "test-api-key-send"
 
-	// Connect agent
+	// Connect gateway
 	_ = dialTestClient(t, server)
-	agentConn := <-connChan
-	h.RegisterAgent(apiKey, agentConn)
+	gatewayConn := <-connChan
+	h.RegisterGateway(apiKey, gatewayConn)
 
-	// Send message to agent
+	// Send message to gateway
 	ctx := context.Background()
 	msg := map[string]string{"type": "test", "data": "hello"}
-	err := h.SendToAgent(ctx, apiKey, msg)
+	err := h.SendToGateway(ctx, apiKey, msg)
 	require.NoError(t, err)
 
 	// Cleanup
-	_ = agentConn.Close(websocket.StatusNormalClosure, "test complete")
+	_ = gatewayConn.Close(websocket.StatusNormalClosure, "test complete")
 }
 
-func TestSendToAgent_NotConnected(t *testing.T) {
+func TestSendToGateway_NotConnected(t *testing.T) {
 	h := New()
 	apiKey := "test-api-key-not-connected"
 
-	// Try to send to unregistered agent
+	// Try to send to unregistered gateway
 	ctx := context.Background()
 	msg := map[string]string{"type": "test"}
-	err := h.SendToAgent(ctx, apiKey, msg)
+	err := h.SendToGateway(ctx, apiKey, msg)
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "agent not connected")
+	assert.Contains(t, err.Error(), "gateway not connected")
 }
 
-func TestAgentAuthBudget(t *testing.T) {
+func TestGatewayAuthBudget(t *testing.T) {
 	h := New()
-	h.RegisterAgent("first", &websocket.Conn{})
-	h.RegisterAgent("second", &websocket.Conn{})
+	h.RegisterGateway("first", &websocket.Conn{})
+	h.RegisterGateway("second", &websocket.Conn{})
 	now := time.Now()
 	for range 60 {
 		require.True(t, h.AllowAuthMessage("first", now))

@@ -8,7 +8,7 @@ import (
 	"sharebridge/server/internal/relay"
 )
 
-func TestRegistry_BrowserWaitsForAgentWithinPendingWindow(t *testing.T) {
+func TestRegistry_BrowserWaitsForGatewayWithinPendingWindow(t *testing.T) {
 	reg := relay.NewRegistry(2 * time.Second)
 	now := time.Unix(1_800_000_000, 0)
 
@@ -37,29 +37,29 @@ func TestRegistry_BrowserWaitsForAgentWithinPendingWindow(t *testing.T) {
 	// Wait goroutine
 	waitDone := make(chan *websocket.Conn, 1)
 	go func() {
-		peer, waitErr := reg.WaitForAgent("sid-1", now)
+		peer, waitErr := reg.WaitForGateway("sid-1", now)
 		if waitErr != nil {
 			t.Error(waitErr)
 		}
 		waitDone <- peer
 	}()
 
-	agentStatePeer, agentState, err := reg.BindAgentSocket("sid-1", "agent-1", nil, now.Add(500*time.Millisecond))
+	gatewayStatePeer, gatewayState, err := reg.BindGatewaySocket("sid-1", "gateway-1", nil, now.Add(500*time.Millisecond))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if agentStatePeer != nil {
-		t.Error("expected nil peer for agent")
+	if gatewayStatePeer != nil {
+		t.Error("expected nil peer for gateway")
 	}
-	if agentState != relay.StateActive {
-		t.Errorf("expected StateActive, got %v", agentState)
+	if gatewayState != relay.StateActive {
+		t.Errorf("expected StateActive, got %v", gatewayState)
 	}
 	if peer := <-waitDone; peer != nil {
 		t.Error("expected nil peer from wait")
 	}
 }
 
-func TestRegistry_AgentWaitsForBrowserWithinPendingWindow(t *testing.T) {
+func TestRegistry_GatewayWaitsForBrowserWithinPendingWindow(t *testing.T) {
 	reg := relay.NewRegistry(2 * time.Second)
 	now := time.Unix(1_800_000_000, 0)
 
@@ -67,7 +67,7 @@ func TestRegistry_AgentWaitsForBrowserWithinPendingWindow(t *testing.T) {
 		SID:          "sid-2",
 		AccountID:    "acct-1",
 		SessionCode:  "SHARE456",
-		AgentID:      "agent-1",
+		GatewayID:    "gateway-1",
 		RelayAllowed: true,
 		JTI:          "jti-2",
 		ExpiresAt:    now.Add(2 * time.Minute),
@@ -75,15 +75,15 @@ func TestRegistry_AgentWaitsForBrowserWithinPendingWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	agentStatePeer, agentState, err := reg.BindAgentSocket("sid-2", "agent-1", nil, now)
+	gatewayStatePeer, gatewayState, err := reg.BindGatewaySocket("sid-2", "gateway-1", nil, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if agentStatePeer != nil {
-		t.Error("expected nil peer for agent")
+	if gatewayStatePeer != nil {
+		t.Error("expected nil peer for gateway")
 	}
-	if agentState != relay.StatePendingAgent {
-		t.Errorf("expected StatePendingAgent, got %v", agentState)
+	if gatewayState != relay.StatePendingGateway {
+		t.Errorf("expected StatePendingGateway, got %v", gatewayState)
 	}
 
 	// Wait goroutine
@@ -264,7 +264,7 @@ func TestRegistry_WaitForPeerDoesNotTearDownActiveSessionOnTimeoutRace(t *testin
 
 	if err := reg.CreatePendingSession(relay.PendingSession{
 		SID:          "sid-race",
-		AgentID:      "agent-1",
+		GatewayID:    "gateway-1",
 		JTI:          "jti-race",
 		RelayAllowed: true,
 		ExpiresAt:    now.Add(time.Minute),
@@ -275,18 +275,18 @@ func TestRegistry_WaitForPeerDoesNotTearDownActiveSessionOnTimeoutRace(t *testin
 	if _, state, err := reg.BindBrowserSocket("sid-race", "jti-race", nil, now); err != nil || state != relay.StatePendingBrowser {
 		t.Fatalf("browser bind = state %q, err %v; want pending_browser", state, err)
 	}
-	if _, state, err := reg.BindAgentSocket("sid-race", "agent-1", nil, now); err != nil || state != relay.StateActive {
-		t.Fatalf("agent bind = state %q, err %v; want active", state, err)
+	if _, state, err := reg.BindGatewaySocket("sid-race", "gateway-1", nil, now); err != nil || state != relay.StateActive {
+		t.Fatalf("gateway bind = state %q, err %v; want active", state, err)
 	}
 
 	// Even with a 0-length pending window so the timer is immediately expired,
 	// waitForPeer must see the session is active/ready and leave it intact.
 	for range 50 {
-		if _, err := reg.WaitForAgent("sid-race", now); err != nil {
-			t.Fatalf("WaitForAgent returned error for active session: %v", err)
+		if _, err := reg.WaitForGateway("sid-race", now); err != nil {
+			t.Fatalf("WaitForGateway returned error for active session: %v", err)
 		}
 		if _, err := reg.Get("sid-race"); err != nil {
-			t.Fatalf("active session was torn down by WaitForAgent: %v", err)
+			t.Fatalf("active session was torn down by WaitForGateway: %v", err)
 		}
 	}
 }
@@ -380,15 +380,15 @@ func TestRegistry_CleanupExpiredKeepsActiveRelaySession(t *testing.T) {
 	if err := reg.CreatePendingSession(relay.PendingSession{
 		SID:          "sid-active",
 		JTI:          "jti-active",
-		AgentID:      "agent-1",
+		GatewayID:    "gateway-1",
 		RelayAllowed: true,
 		ExpiresAt:    now.Add(100 * time.Millisecond),
 	}, now); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, state, err := reg.BindAgentSocket("sid-active", "agent-1", nil, now); err != nil || state != relay.StatePendingAgent {
-		t.Fatalf("agent bind = state %q, err %v; want pending agent", state, err)
+	if _, state, err := reg.BindGatewaySocket("sid-active", "gateway-1", nil, now); err != nil || state != relay.StatePendingGateway {
+		t.Fatalf("gateway bind = state %q, err %v; want pending gateway", state, err)
 	}
 	if _, state, err := reg.BindBrowserSocket("sid-active", "jti-active", nil, now); err != nil || state != relay.StateActive {
 		t.Fatalf("browser bind = state %q, err %v; want active", state, err)

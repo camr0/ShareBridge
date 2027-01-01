@@ -70,7 +70,7 @@ func createServerTestSession(t *testing.T, app core.App, apiKeyID, code string, 
 	record := core.NewRecord(sessionsCol)
 	record.Set("code", code)
 	record.Set("api_key_id", apiKeyID)
-	record.Set("agent_id", "test-agent")
+	record.Set("gateway_id", "test-gateway")
 	if expiresAt != nil {
 		dt, err := types.ParseDateTime(*expiresAt)
 		require.NoError(t, err)

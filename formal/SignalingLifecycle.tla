@@ -3,19 +3,19 @@
  * TLA+ specification of ShareBridge's signaling WebSocket reconnect,
  * sendAndWait request/response matching, daemon code validation, same-code
  * stale mode acknowledgements, pendingRemoval retries, and single-slot hub
- * agent ownership.
+ * gateway ownership.
  *
  * Models:
- *   - agent/internal/signaling/client.go (sendAndWait, Listen, RegisterShareWithOptions, UnregisterShare)
- *   - agent/internal/daemon/daemon.go (RevokeSession, applyMode, reregisterSessions, register, finalizeRemovedSession)
- *   - agent/internal/daemon/integrations.go (retryRemovals)
- *   - signaling-server/internal/hub/hub.go (RegisterAgent, UnregisterAgent, RegisterCode, UnregisterCode)
- *   - signaling-server/internal/handler/agent_ws.go (IsCurrentAgent, handleRegisterShare, handleUnregisterShare)
+ *   - gateway/internal/signaling/client.go (sendAndWait, Listen, RegisterShareWithOptions, UnregisterShare)
+ *   - gateway/internal/daemon/daemon.go (RevokeSession, applyMode, reregisterSessions, register, finalizeRemovedSession)
+ *   - gateway/internal/daemon/integrations.go (retryRemovals)
+ *   - signaling-server/internal/hub/hub.go (RegisterGateway, UnregisterGateway, RegisterCode, UnregisterCode)
+ *   - signaling-server/internal/handler/gateway_ws.go (IsCurrentGateway, handleRegisterShare, handleUnregisterShare)
  *)
 EXTENDS Integers, Sequences, FiniteSets
 
 CONSTANTS
-    Agents,             \* {"a1"} or {"a1", "a2"} (same api_key)
+    Gateways,             \* {"a1"} or {"a1", "a2"} (same api_key)
     Codes,              \* Share codes, e.g. {"c1", "c2"}
     Modes,              \* Mode payloads, e.g. {"direct", "relay"}
     MaxEpochs,          \* Bounded WebSocket connection epochs
@@ -29,28 +29,28 @@ NoneOp == [kind |-> "none", opClass |-> "none", code |-> "none", mode |-> "none"
 VARIABLES
     nextEpoch,          \* Next monotonic socket epoch
     nextReqId,          \* Next monotonic request identifier (model-only ghost ID)
-    agentEpoch,         \* [a \in Agents -> 0..MaxEpochs] (0 = locally disconnected)
-    agentAuth,          \* [a \in Agents -> "off" | "dialed" | "welcomed"]
-    agentTentative,     \* [a \in Agents -> SUBSET Codes] (attempted but not yet acked)
-    agentAcked,         \* [a \in Agents -> SUBSET Codes] (acknowledged live shares)
-    agentDesiredMode,   \* [a \in Agents -> [Codes -> Modes]]
-    pendingRemoval,     \* [a \in Agents -> SUBSET Codes]
-    pendingOp,          \* [a \in Agents -> op record]
-    hubAgent,           \* Socket epoch currently stored in hub.agents[apiKey] (0 = none)
-    hubAgentOwner,      \* Agent owning hubAgent ("none" if hubAgent = 0)
-    hubCodes,           \* [Codes -> "none" | Agents] (persistent/hub code ownership)
+    gatewayEpoch,         \* [a \in Gateways -> 0..MaxEpochs] (0 = locally disconnected)
+    gatewayAuth,          \* [a \in Gateways -> "off" | "dialed" | "welcomed"]
+    gatewayTentative,     \* [a \in Gateways -> SUBSET Codes] (attempted but not yet acked)
+    gatewayAcked,         \* [a \in Gateways -> SUBSET Codes] (acknowledged live shares)
+    gatewayDesiredMode,   \* [a \in Gateways -> [Codes -> Modes]]
+    pendingRemoval,     \* [a \in Gateways -> SUBSET Codes]
+    pendingOp,          \* [a \in Gateways -> op record]
+    hubGateway,           \* Socket epoch currently stored in hub.gateways[apiKey] (0 = none)
+    hubGatewayOwner,      \* Gateway owning hubGateway ("none" if hubGateway = 0)
+    hubCodes,           \* [Codes -> "none" | Gateways] (persistent/hub code ownership)
     hubModes,           \* [Codes -> Modes]
     serverReqQ,         \* [e \in 1..MaxEpochs -> Seq([kind, code, mode, reqId])]
     serverRespQ,        \* [e \in 1..MaxEpochs -> Seq([kind, code, mode, reqId])]
     wrongCodeAckClient, \* TRUE if client.go returned a mismatched code to its caller
     wrongCodeAckDaemon, \* TRUE if daemon.go accepted a mismatched code
     sameCodeStaleAck,   \* TRUE if a reply with matching code but DIFFERENT reqId/mode was accepted
-    silentDisplacement, \* TRUE if a welcomed agent with an ACKED share lost hubAgentOwner
+    silentDisplacement, \* TRUE if a welcomed gateway with an ACKED share lost hubGatewayOwner
     unregMismatchSeen   \* TRUE if UnregisterShare caught a mismatched share_unregistered reply
 
 vars == <<
-    nextEpoch, nextReqId, agentEpoch, agentAuth, agentTentative, agentAcked,
-    agentDesiredMode, pendingRemoval, pendingOp, hubAgent, hubAgentOwner,
+    nextEpoch, nextReqId, gatewayEpoch, gatewayAuth, gatewayTentative, gatewayAcked,
+    gatewayDesiredMode, pendingRemoval, pendingOp, hubGateway, hubGatewayOwner,
     hubCodes, hubModes, serverReqQ, serverRespQ,
     wrongCodeAckClient, wrongCodeAckDaemon, sameCodeStaleAck,
     silentDisplacement, unregMismatchSeen
@@ -59,15 +59,15 @@ vars == <<
 Init ==
     /\ nextEpoch = 1
     /\ nextReqId = 1
-    /\ agentEpoch = [a \in Agents |-> 0]
-    /\ agentAuth = [a \in Agents |-> "off"]
-    /\ agentTentative = [a \in Agents |-> {}]
-    /\ agentAcked = [a \in Agents |-> {}]
-    /\ agentDesiredMode = [a \in Agents |-> [c \in Codes |-> "direct"]]
-    /\ pendingRemoval = [a \in Agents |-> {}]
-    /\ pendingOp = [a \in Agents |-> NoneOp]
-    /\ hubAgent = 0
-    /\ hubAgentOwner = "none"
+    /\ gatewayEpoch = [a \in Gateways |-> 0]
+    /\ gatewayAuth = [a \in Gateways |-> "off"]
+    /\ gatewayTentative = [a \in Gateways |-> {}]
+    /\ gatewayAcked = [a \in Gateways |-> {}]
+    /\ gatewayDesiredMode = [a \in Gateways |-> [c \in Codes |-> "direct"]]
+    /\ pendingRemoval = [a \in Gateways |-> {}]
+    /\ pendingOp = [a \in Gateways |-> NoneOp]
+    /\ hubGateway = 0
+    /\ hubGatewayOwner = "none"
     /\ hubCodes = [c \in Codes |-> "none"]
     /\ hubModes = [c \in Codes |-> "direct"]
     /\ serverReqQ = [e \in 1..MaxEpochs |-> <<>>]
@@ -78,51 +78,51 @@ Init ==
     /\ silentDisplacement = FALSE
     /\ unregMismatchSeen = FALSE
 
-(* Helper: agent loses hub ownership AFTER already having an acknowledged share. *)
+(* Helper: gateway loses hub ownership AFTER already having an acknowledged share. *)
 DisplacementAfter(newOwner) ==
-    \E other \in Agents :
+    \E other \in Gateways :
         /\ other /= newOwner
-        /\ agentAuth[other] = "welcomed"
-        /\ agentAcked[other] /= {}
+        /\ gatewayAuth[other] = "welcomed"
+        /\ gatewayAcked[other] /= {}
 
-(* Agent dials /ws/agent and sends hello -> hub.RegisterAgent(apiKey, conn). *)
+(* Gateway dials /ws/gateway and sends hello -> hub.RegisterGateway(apiKey, conn). *)
 Connect(a) ==
-    /\ agentEpoch[a] = 0
+    /\ gatewayEpoch[a] = 0
     /\ nextEpoch <= MaxEpochs
     /\ LET e == nextEpoch IN
         /\ nextEpoch' = nextEpoch + 1
-        /\ agentEpoch' = [agentEpoch EXCEPT ![a] = e]
-        /\ agentAuth' = [agentAuth EXCEPT ![a] = "dialed"]
-        /\ hubAgent' = e
-        /\ hubAgentOwner' = a
+        /\ gatewayEpoch' = [gatewayEpoch EXCEPT ![a] = e]
+        /\ gatewayAuth' = [gatewayAuth EXCEPT ![a] = "dialed"]
+        /\ hubGateway' = e
+        /\ hubGatewayOwner' = a
         /\ silentDisplacement' = (silentDisplacement \/ DisplacementAfter(a))
-    /\ UNCHANGED <<nextReqId, agentTentative, agentAcked, agentDesiredMode,
+    /\ UNCHANGED <<nextReqId, gatewayTentative, gatewayAcked, gatewayDesiredMode,
                    pendingRemoval, pendingOp, hubCodes, hubModes,
                    serverReqQ, serverRespQ, wrongCodeAckClient,
                    wrongCodeAckDaemon, sameCodeStaleAck, unregMismatchSeen>>
 
-(* Server sends welcome on the current agent socket. *)
+(* Server sends welcome on the current gateway socket. *)
 ReceiveWelcome(a) ==
-    /\ agentAuth[a] = "dialed"
-    /\ hubAgent = agentEpoch[a]
-    /\ agentAuth' = [agentAuth EXCEPT ![a] = "welcomed"]
-    /\ UNCHANGED <<nextEpoch, nextReqId, agentEpoch, agentTentative, agentAcked,
-                   agentDesiredMode, pendingRemoval, pendingOp, hubAgent,
-                   hubAgentOwner, hubCodes, hubModes, serverReqQ, serverRespQ,
+    /\ gatewayAuth[a] = "dialed"
+    /\ hubGateway = gatewayEpoch[a]
+    /\ gatewayAuth' = [gatewayAuth EXCEPT ![a] = "welcomed"]
+    /\ UNCHANGED <<nextEpoch, nextReqId, gatewayEpoch, gatewayTentative, gatewayAcked,
+                   gatewayDesiredMode, pendingRemoval, pendingOp, hubGateway,
+                   hubGatewayOwner, hubCodes, hubModes, serverReqQ, serverRespQ,
                    wrongCodeAckClient, wrongCodeAckDaemon, sameCodeStaleAck,
                    silentDisplacement, unregMismatchSeen>>
 
 (*
- * Agent sends register_share (either opClass="applyMode" or opClass="reregister").
+ * Gateway sends register_share (either opClass="applyMode" or opClass="reregister").
  * Note: production can register/restore a code even if it is still in pendingRemoval
  * (integrations.go:62-72 later clears pendingRemoval when GetSession(code) != nil).
  *)
 StartRegister(a, c, m, opClass) ==
-    /\ agentAuth[a] = "welcomed"
+    /\ gatewayAuth[a] = "welcomed"
     /\ pendingOp[a].kind = "none"
     /\ nextReqId <= MaxReqID
-    /\ (opClass /= "reregister" \/ c \in agentAcked[a])
-    /\ LET e == agentEpoch[a]
+    /\ (opClass /= "reregister" \/ c \in gatewayAcked[a])
+    /\ LET e == gatewayEpoch[a]
            rid == nextReqId IN
         /\ nextReqId' = nextReqId + 1
         /\ pendingOp' = [pendingOp EXCEPT ![a] = [
@@ -132,24 +132,24 @@ StartRegister(a, c, m, opClass) ==
         /\ serverReqQ' = [serverReqQ EXCEPT ![e] = Append(@, [
                kind |-> "reg", code |-> c, mode |-> m, reqId |-> rid, owner |-> a
            ])]
-        /\ agentDesiredMode' = [agentDesiredMode EXCEPT ![a][c] = m]
-        /\ IF c \notin agentAcked[a]
-              THEN agentTentative' = [agentTentative EXCEPT ![a] = @ \union {c}]
-              ELSE UNCHANGED agentTentative
-    /\ UNCHANGED <<nextEpoch, agentEpoch, agentAuth, agentAcked, pendingRemoval,
-                   hubAgent, hubAgentOwner, hubCodes, hubModes, serverRespQ,
+        /\ gatewayDesiredMode' = [gatewayDesiredMode EXCEPT ![a][c] = m]
+        /\ IF c \notin gatewayAcked[a]
+              THEN gatewayTentative' = [gatewayTentative EXCEPT ![a] = @ \union {c}]
+              ELSE UNCHANGED gatewayTentative
+    /\ UNCHANGED <<nextEpoch, gatewayEpoch, gatewayAuth, gatewayAcked, pendingRemoval,
+                   hubGateway, hubGatewayOwner, hubCodes, hubModes, serverRespQ,
                    wrongCodeAckClient, wrongCodeAckDaemon, sameCodeStaleAck,
                    silentDisplacement, unregMismatchSeen>>
 
 (*
- * Agent revokes a live share (RevokeSession -> finalizeRemovedSession).
+ * Gateway revokes a live share (RevokeSession -> finalizeRemovedSession).
  *)
 StartRevoke(a, c) ==
-    /\ (c \in agentAcked[a] \/ c \in agentTentative[a])
-    /\ agentAcked' = [agentAcked EXCEPT ![a] = @ \ {c}]
-    /\ agentTentative' = [agentTentative EXCEPT ![a] = @ \ {c}]
-    /\ IF agentAuth[a] = "welcomed" /\ pendingOp[a].kind = "none" /\ nextReqId <= MaxReqID
-          THEN LET e == agentEpoch[a]
+    /\ (c \in gatewayAcked[a] \/ c \in gatewayTentative[a])
+    /\ gatewayAcked' = [gatewayAcked EXCEPT ![a] = @ \ {c}]
+    /\ gatewayTentative' = [gatewayTentative EXCEPT ![a] = @ \ {c}]
+    /\ IF gatewayAuth[a] = "welcomed" /\ pendingOp[a].kind = "none" /\ nextReqId <= MaxReqID
+          THEN LET e == gatewayEpoch[a]
                    rid == nextReqId IN
                 /\ nextReqId' = nextReqId + 1
                 /\ pendingOp' = [pendingOp EXCEPT ![a] = [
@@ -162,8 +162,8 @@ StartRevoke(a, c) ==
                 /\ UNCHANGED pendingRemoval
           ELSE /\ pendingRemoval' = [pendingRemoval EXCEPT ![a] = @ \union {c}]
                /\ UNCHANGED <<nextReqId, pendingOp, serverReqQ>>
-    /\ UNCHANGED <<nextEpoch, agentEpoch, agentAuth, agentDesiredMode,
-                   hubAgent, hubAgentOwner, hubCodes, hubModes, serverRespQ,
+    /\ UNCHANGED <<nextEpoch, gatewayEpoch, gatewayAuth, gatewayDesiredMode,
+                   hubGateway, hubGatewayOwner, hubCodes, hubModes, serverRespQ,
                    wrongCodeAckClient, wrongCodeAckDaemon, sameCodeStaleAck,
                    silentDisplacement, unregMismatchSeen>>
 
@@ -173,13 +173,13 @@ StartRevoke(a, c) ==
  *)
 RetryRemoval(a, c) ==
     /\ c \in pendingRemoval[a]
-    /\ agentAuth[a] = "welcomed"
+    /\ gatewayAuth[a] = "welcomed"
     /\ pendingOp[a].kind = "none"
-    /\ IF c \in agentAcked[a] \/ c \in agentTentative[a]
+    /\ IF c \in gatewayAcked[a] \/ c \in gatewayTentative[a]
           THEN /\ pendingRemoval' = [pendingRemoval EXCEPT ![a] = @ \ {c}]
                /\ UNCHANGED <<nextReqId, pendingOp, serverReqQ>>
           ELSE /\ nextReqId <= MaxReqID
-               /\ LET e == agentEpoch[a]
+               /\ LET e == gatewayEpoch[a]
                       rid == nextReqId IN
                     /\ nextReqId' = nextReqId + 1
                     /\ pendingOp' = [pendingOp EXCEPT ![a] = [
@@ -190,21 +190,21 @@ RetryRemoval(a, c) ==
                            kind |-> "unreg", code |-> c, mode |-> "none", reqId |-> rid, owner |-> a
                        ])]
                     /\ UNCHANGED pendingRemoval
-    /\ UNCHANGED <<nextEpoch, agentEpoch, agentAuth, agentTentative, agentAcked,
-                   agentDesiredMode, hubAgent, hubAgentOwner, hubCodes, hubModes,
+    /\ UNCHANGED <<nextEpoch, gatewayEpoch, gatewayAuth, gatewayTentative, gatewayAcked,
+                   gatewayDesiredMode, hubGateway, hubGatewayOwner, hubCodes, hubModes,
                    serverRespQ, wrongCodeAckClient, wrongCodeAckDaemon,
                    sameCodeStaleAck, silentDisplacement, unregMismatchSeen>>
 
 (*
  * Server processes head request on socket e.
- * Mirrors agent_ws.go:93 (IsCurrentAgent) and agent_ws.go:410-415 (ownership check).
+ * Mirrors gateway_ws.go:93 (IsCurrentGateway) and gateway_ws.go:410-415 (ownership check).
  *)
 ServerProcess(e) ==
     /\ e \in 1..MaxEpochs
     /\ Len(serverReqQ[e]) > 0
     /\ LET req == Head(serverReqQ[e]) IN
         /\ serverReqQ' = [serverReqQ EXCEPT ![e] = Tail(@)]
-        /\ IF hubAgent /= e
+        /\ IF hubGateway /= e
               THEN UNCHANGED <<serverRespQ, hubCodes, hubModes>>
               ELSE IF req.kind = "reg"
                       THEN IF hubCodes[req.code] \in {"none", req.owner}
@@ -214,7 +214,7 @@ ServerProcess(e) ==
                                           kind |-> "reg", code |-> req.code,
                                           mode |-> req.mode, reqId |-> req.reqId
                                       ])]
-                              ELSE \* Owned by another agent: server returns error (not share_registered)
+                              ELSE \* Owned by another gateway: server returns error (not share_registered)
                                    UNCHANGED <<serverRespQ, hubCodes, hubModes>>
                       ELSE \* unreg
                            /\ IF hubCodes[req.code] = req.owner
@@ -225,19 +225,19 @@ ServerProcess(e) ==
                                   mode |-> "none", reqId |-> req.reqId
                               ])]
                            /\ UNCHANGED hubModes
-    /\ UNCHANGED <<nextEpoch, nextReqId, agentEpoch, agentAuth, agentTentative,
-                   agentAcked, agentDesiredMode, pendingRemoval, pendingOp,
-                   hubAgent, hubAgentOwner, wrongCodeAckClient,
+    /\ UNCHANGED <<nextEpoch, nextReqId, gatewayEpoch, gatewayAuth, gatewayTentative,
+                   gatewayAcked, gatewayDesiredMode, pendingRemoval, pendingOp,
+                   hubGateway, hubGatewayOwner, wrongCodeAckClient,
                    wrongCodeAckDaemon, sameCodeStaleAck, silentDisplacement,
                    unregMismatchSeen>>
 
 (*
- * Agent sendAndWait hits ctx.Done().
+ * Gateway sendAndWait hits ctx.Done().
  * Socket closes locally based on TimeoutPolicy:
  *   - "none":            never closes
  *   - "reregister_only": closes ONLY for opClass="reregister" (origin/main after PR #92)
  *   - "all_ops":         closes on every timeout
- * Note: closing locally does NOT atomically clear hubAgent — ServerDisconnect happens async!
+ * Note: closing locally does NOT atomically clear hubGateway — ServerDisconnect happens async!
  *)
 TimeoutOp(a) ==
     /\ pendingOp[a].kind /= "none"
@@ -249,22 +249,22 @@ TimeoutOp(a) ==
               THEN pendingRemoval' = [pendingRemoval EXCEPT ![a] = @ \union {op.code}]
               ELSE UNCHANGED pendingRemoval
         /\ IF closeSock
-              THEN /\ agentEpoch' = [agentEpoch EXCEPT ![a] = 0]
-                   /\ agentAuth' = [agentAuth EXCEPT ![a] = "off"]
-              ELSE UNCHANGED <<agentEpoch, agentAuth>>
-    /\ UNCHANGED <<nextEpoch, nextReqId, agentTentative, agentAcked,
-                   agentDesiredMode, hubAgent, hubAgentOwner, hubCodes, hubModes,
+              THEN /\ gatewayEpoch' = [gatewayEpoch EXCEPT ![a] = 0]
+                   /\ gatewayAuth' = [gatewayAuth EXCEPT ![a] = "off"]
+              ELSE UNCHANGED <<gatewayEpoch, gatewayAuth>>
+    /\ UNCHANGED <<nextEpoch, nextReqId, gatewayTentative, gatewayAcked,
+                   gatewayDesiredMode, hubGateway, hubGatewayOwner, hubCodes, hubModes,
                    serverReqQ, serverRespQ, wrongCodeAckClient,
                    wrongCodeAckDaemon, sameCodeStaleAck, silentDisplacement,
                    unregMismatchSeen>>
 
 (*
- * Agent Listen consumes head reply from serverRespQ[e].
+ * Gateway Listen consumes head reply from serverRespQ[e].
  * Models BOTH client.go (CheckClientCode) and daemon.go:1483-1489 (CheckDaemonCode).
  *)
 ReceiveReply(a) ==
-    /\ agentEpoch[a] /= 0
-    /\ LET e == agentEpoch[a] IN
+    /\ gatewayEpoch[a] /= 0
+    /\ LET e == gatewayEpoch[a] IN
         /\ Len(serverRespQ[e]) > 0
         /\ LET resp == Head(serverRespQ[e])
                op == pendingOp[a] IN
@@ -279,10 +279,10 @@ ReceiveReply(a) ==
                                           /\ IF ~CheckClientCode /\ ~CheckDaemonCode
                                                 THEN wrongCodeAckDaemon' = TRUE
                                                 ELSE UNCHANGED wrongCodeAckDaemon
-                                          /\ UNCHANGED <<agentTentative, agentAcked, sameCodeStaleAck, pendingRemoval, unregMismatchSeen>>
+                                          /\ UNCHANGED <<gatewayTentative, gatewayAcked, sameCodeStaleAck, pendingRemoval, unregMismatchSeen>>
                                      ELSE \* resp.code = op.code: daemon accepts it even if reqId/mode are stale!
-                                          /\ agentAcked' = [agentAcked EXCEPT ![a] = @ \union {op.code}]
-                                          /\ agentTentative' = [agentTentative EXCEPT ![a] = @ \ {op.code}]
+                                          /\ gatewayAcked' = [gatewayAcked EXCEPT ![a] = @ \union {op.code}]
+                                          /\ gatewayTentative' = [gatewayTentative EXCEPT ![a] = @ \ {op.code}]
                                           /\ IF resp.reqId /= op.reqId \/ resp.mode /= op.mode
                                                 THEN sameCodeStaleAck' = TRUE
                                                 ELSE UNCHANGED sameCodeStaleAck
@@ -293,53 +293,53 @@ ReceiveReply(a) ==
                                              /\ pendingRemoval' = [pendingRemoval EXCEPT ![a] = @ \union {op.code}]
                                         ELSE /\ pendingRemoval' = [pendingRemoval EXCEPT ![a] = @ \ {op.code}]
                                              /\ UNCHANGED unregMismatchSeen
-                                  /\ UNCHANGED <<agentTentative, agentAcked, wrongCodeAckClient, wrongCodeAckDaemon, sameCodeStaleAck>>
-                  ELSE UNCHANGED <<pendingOp, agentTentative, agentAcked, pendingRemoval,
+                                  /\ UNCHANGED <<gatewayTentative, gatewayAcked, wrongCodeAckClient, wrongCodeAckDaemon, sameCodeStaleAck>>
+                  ELSE UNCHANGED <<pendingOp, gatewayTentative, gatewayAcked, pendingRemoval,
                                    wrongCodeAckClient, wrongCodeAckDaemon, sameCodeStaleAck,
                                    unregMismatchSeen>>
-    /\ UNCHANGED <<nextEpoch, nextReqId, agentEpoch, agentAuth, agentDesiredMode,
-                   hubAgent, hubAgentOwner, hubCodes, hubModes, serverReqQ,
+    /\ UNCHANGED <<nextEpoch, nextReqId, gatewayEpoch, gatewayAuth, gatewayDesiredMode,
+                   hubGateway, hubGatewayOwner, hubCodes, hubModes, serverReqQ,
                    silentDisplacement>>
 
 (* Local socket drop (EOF / ping failure). Server observes it asynchronously in ServerDisconnect. *)
 ClientDisconnect(a) ==
-    /\ agentEpoch[a] /= 0
+    /\ gatewayEpoch[a] /= 0
     /\ LET op == pendingOp[a] IN
-        /\ agentEpoch' = [agentEpoch EXCEPT ![a] = 0]
-        /\ agentAuth' = [agentAuth EXCEPT ![a] = "off"]
+        /\ gatewayEpoch' = [gatewayEpoch EXCEPT ![a] = 0]
+        /\ gatewayAuth' = [gatewayAuth EXCEPT ![a] = "off"]
         /\ pendingOp' = [pendingOp EXCEPT ![a] = NoneOp]
         /\ IF op.kind = "unreg"
               THEN pendingRemoval' = [pendingRemoval EXCEPT ![a] = @ \union {op.code}]
               ELSE UNCHANGED pendingRemoval
-    /\ UNCHANGED <<nextEpoch, nextReqId, agentTentative, agentAcked,
-                   agentDesiredMode, hubAgent, hubAgentOwner, hubCodes, hubModes,
+    /\ UNCHANGED <<nextEpoch, nextReqId, gatewayTentative, gatewayAcked,
+                   gatewayDesiredMode, hubGateway, hubGatewayOwner, hubCodes, hubModes,
                    serverReqQ, serverRespQ, wrongCodeAckClient,
                    wrongCodeAckDaemon, sameCodeStaleAck, silentDisplacement,
                    unregMismatchSeen>>
 
-(* Server observes socket closure and runs hub.UnregisterAgent(apiKey, expected). *)
+(* Server observes socket closure and runs hub.UnregisterGateway(apiKey, expected). *)
 ServerDisconnect ==
-    /\ hubAgent /= 0
-    /\ \A a \in Agents : agentEpoch[a] /= hubAgent
-    /\ hubAgent' = 0
-    /\ hubAgentOwner' = "none"
-    /\ UNCHANGED <<nextEpoch, nextReqId, agentEpoch, agentAuth, agentTentative,
-                   agentAcked, agentDesiredMode, pendingRemoval, pendingOp,
+    /\ hubGateway /= 0
+    /\ \A a \in Gateways : gatewayEpoch[a] /= hubGateway
+    /\ hubGateway' = 0
+    /\ hubGatewayOwner' = "none"
+    /\ UNCHANGED <<nextEpoch, nextReqId, gatewayEpoch, gatewayAuth, gatewayTentative,
+                   gatewayAcked, gatewayDesiredMode, pendingRemoval, pendingOp,
                    hubCodes, hubModes, serverReqQ, serverRespQ,
                    wrongCodeAckClient, wrongCodeAckDaemon, sameCodeStaleAck,
                    silentDisplacement, unregMismatchSeen>>
 
 Next ==
-    \/ \E a \in Agents : Connect(a)
-    \/ \E a \in Agents : ReceiveWelcome(a)
-    \/ \E a \in Agents, c \in Codes, m \in Modes, oc \in {"applyMode", "reregister"} :
+    \/ \E a \in Gateways : Connect(a)
+    \/ \E a \in Gateways : ReceiveWelcome(a)
+    \/ \E a \in Gateways, c \in Codes, m \in Modes, oc \in {"applyMode", "reregister"} :
            StartRegister(a, c, m, oc)
-    \/ \E a \in Agents, c \in Codes : StartRevoke(a, c)
-    \/ \E a \in Agents, c \in Codes : RetryRemoval(a, c)
+    \/ \E a \in Gateways, c \in Codes : StartRevoke(a, c)
+    \/ \E a \in Gateways, c \in Codes : RetryRemoval(a, c)
     \/ \E e \in 1..MaxEpochs : ServerProcess(e)
-    \/ \E a \in Agents : TimeoutOp(a)
-    \/ \E a \in Agents : ReceiveReply(a)
-    \/ \E a \in Agents : ClientDisconnect(a)
+    \/ \E a \in Gateways : TimeoutOp(a)
+    \/ \E a \in Gateways : ReceiveReply(a)
+    \/ \E a \in Gateways : ClientDisconnect(a)
     \/ ServerDisconnect
 
 Spec == Init /\ [][Next]_vars
@@ -348,9 +348,9 @@ Spec == Init /\ [][Next]_vars
 
 TypeOK ==
     /\ nextEpoch \in 1..(MaxEpochs + 1)
-    /\ agentEpoch \in [Agents -> 0..MaxEpochs]
-    /\ agentAuth \in [Agents -> {"off", "dialed", "welcomed"}]
-    /\ hubAgent \in 0..MaxEpochs
+    /\ gatewayEpoch \in [Gateways -> 0..MaxEpochs]
+    /\ gatewayAuth \in [Gateways -> {"off", "dialed", "welcomed"}]
+    /\ hubGateway \in 0..MaxEpochs
 
 \* Client layer check: client.go:299 returns mismatched share code without checking.
 NoWrongCodeReturnedByClient ==
@@ -365,20 +365,20 @@ NoWrongCodeAcceptedByDaemon ==
 NoSameCodeStaleAck ==
     ~sameCodeStaleAck
 
-\* Bug 2: a second agent displaces an agent with an ACKNOWLEDGED share.
+\* Bug 2: a second gateway displaces a gateway with an ACKNOWLEDGED share.
 NoSilentDisplacement ==
     ~silentDisplacement
 
-\* Single-agent check: a revoked share owned by a is not dropped without either
+\* Single-gateway check: a revoked share owned by a is not dropped without either
 \* pendingRemoval or an in-flight current-epoch unregister_share request.
 NoLostPendingRemoval ==
-    \A a \in Agents, c \in Codes :
-        (hubCodes[c] = a /\ c \notin agentAcked[a] /\ c \notin agentTentative[a]
+    \A a \in Gateways, c \in Codes :
+        (hubCodes[c] = a /\ c \notin gatewayAcked[a] /\ c \notin gatewayTentative[a]
          /\ ~(pendingOp[a].kind = "unreg" /\ pendingOp[a].code = c))
         => (c \in pendingRemoval[a]
-            \/ (agentEpoch[a] /= 0
-                /\ \E i \in 1..Len(serverReqQ[agentEpoch[a]]) :
-                    /\ serverReqQ[agentEpoch[a]][i].kind = "unreg"
-                    /\ serverReqQ[agentEpoch[a]][i].code = c))
+            \/ (gatewayEpoch[a] /= 0
+                /\ \E i \in 1..Len(serverReqQ[gatewayEpoch[a]]) :
+                    /\ serverReqQ[gatewayEpoch[a]][i].kind = "unreg"
+                    /\ serverReqQ[gatewayEpoch[a]][i].code = c))
 
 =============================================================================

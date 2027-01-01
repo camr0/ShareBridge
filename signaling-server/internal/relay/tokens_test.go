@@ -52,11 +52,11 @@ func TestVerifyBrowserPolicyJWT_RejectsExpiredToken(t *testing.T) {
 }
 
 func TestVerifyBrowserPolicyJWT_RejectsWrongPurpose(t *testing.T) {
-	// Create an agent_relay token and try to verify it as browser_policy
-	claims := relay.AgentRelayClaims{SID: "sid-123", AgentID: "agent-1"}
-	token, err := relay.SignAgentRelayJWT("test-secret", claims, time.Unix(1_800_000_000, 0))
+	// Create a gateway_relay token and try to verify it as browser_policy
+	claims := relay.GatewayRelayClaims{SID: "sid-123", GatewayID: "gateway-1"}
+	token, err := relay.SignGatewayRelayJWT("test-secret", claims, time.Unix(1_800_000_000, 0))
 	if err != nil {
-		t.Fatalf("SignAgentRelayJWT failed: %v", err)
+		t.Fatalf("SignGatewayRelayJWT failed: %v", err)
 	}
 
 	_, err = relay.VerifyBrowserPolicyJWT("test-secret", token, time.Unix(1_800_000_010, 0))
@@ -65,22 +65,22 @@ func TestVerifyBrowserPolicyJWT_RejectsWrongPurpose(t *testing.T) {
 	}
 }
 
-func TestSignAndVerifyAgentRelayJWT(t *testing.T) {
-	claims := relay.AgentRelayClaims{SID: "sid-123", AgentID: "agent-1"}
-	token, err := relay.SignAgentRelayJWT("test-secret", claims, time.Unix(1_800_000_000, 0))
+func TestSignAndVerifyGatewayRelayJWT(t *testing.T) {
+	claims := relay.GatewayRelayClaims{SID: "sid-123", GatewayID: "gateway-1"}
+	token, err := relay.SignGatewayRelayJWT("test-secret", claims, time.Unix(1_800_000_000, 0))
 	if err != nil {
-		t.Fatalf("SignAgentRelayJWT failed: %v", err)
+		t.Fatalf("SignGatewayRelayJWT failed: %v", err)
 	}
 
-	parsed, err := relay.VerifyAgentRelayJWT("test-secret", token, time.Unix(1_800_000_010, 0))
+	parsed, err := relay.VerifyGatewayRelayJWT("test-secret", token, time.Unix(1_800_000_010, 0))
 	if err != nil {
-		t.Fatalf("VerifyAgentRelayJWT failed: %v", err)
+		t.Fatalf("VerifyGatewayRelayJWT failed: %v", err)
 	}
-	if parsed.Purpose != "agent_relay" {
-		t.Errorf("Purpose mismatch: got %q, want %q", parsed.Purpose, "agent_relay")
+	if parsed.Purpose != "gateway_relay" {
+		t.Errorf("Purpose mismatch: got %q, want %q", parsed.Purpose, "gateway_relay")
 	}
-	if parsed.AgentID != "agent-1" {
-		t.Errorf("AgentID mismatch: got %q, want %q", parsed.AgentID, "agent-1")
+	if parsed.GatewayID != "gateway-1" {
+		t.Errorf("GatewayID mismatch: got %q, want %q", parsed.GatewayID, "gateway-1")
 	}
 }
 
@@ -106,22 +106,22 @@ func TestJTIRoundTrip_BrowserPolicy(t *testing.T) {
 	}
 }
 
-func TestJTIRoundTrip_AgentRelay(t *testing.T) {
-	jti := "jti_agent_xyz789"
-	claims := relay.AgentRelayClaims{
+func TestJTIRoundTrip_GatewayRelay(t *testing.T) {
+	jti := "jti_gateway_xyz789"
+	claims := relay.GatewayRelayClaims{
 		SID:              "sid-456",
-		AgentID:          "agent-2",
+		GatewayID:          "gateway-2",
 		RegisteredClaims: jwt.RegisteredClaims{ID: jti},
 	}
 
-	token, err := relay.SignAgentRelayJWT("test-secret", claims, time.Unix(1_800_000_000, 0))
+	token, err := relay.SignGatewayRelayJWT("test-secret", claims, time.Unix(1_800_000_000, 0))
 	if err != nil {
-		t.Fatalf("SignAgentRelayJWT failed: %v", err)
+		t.Fatalf("SignGatewayRelayJWT failed: %v", err)
 	}
 
-	parsed, err := relay.VerifyAgentRelayJWT("test-secret", token, time.Unix(1_800_000_010, 0))
+	parsed, err := relay.VerifyGatewayRelayJWT("test-secret", token, time.Unix(1_800_000_010, 0))
 	if err != nil {
-		t.Fatalf("VerifyAgentRelayJWT failed: %v", err)
+		t.Fatalf("VerifyGatewayRelayJWT failed: %v", err)
 	}
 
 	if parsed.ID != jti {
@@ -129,15 +129,15 @@ func TestJTIRoundTrip_AgentRelay(t *testing.T) {
 	}
 }
 
-func TestVerifyAgentRelayJWT_RejectsWrongPurpose(t *testing.T) {
-	// Create a browser_policy token and try to verify it as agent_relay
+func TestVerifyGatewayRelayJWT_RejectsWrongPurpose(t *testing.T) {
+	// Create a browser_policy token and try to verify it as gateway_relay
 	claims := relay.BrowserPolicyClaims{SID: "sid-123", SessionCode: "SHARE123"}
 	token, err := relay.SignBrowserPolicyJWT("test-secret", claims, time.Unix(1_800_000_000, 0))
 	if err != nil {
 		t.Fatalf("SignBrowserPolicyJWT failed: %v", err)
 	}
 
-	_, err = relay.VerifyAgentRelayJWT("test-secret", token, time.Unix(1_800_000_010, 0))
+	_, err = relay.VerifyGatewayRelayJWT("test-secret", token, time.Unix(1_800_000_010, 0))
 	if err == nil {
 		t.Error("expected error for wrong purpose token")
 	}

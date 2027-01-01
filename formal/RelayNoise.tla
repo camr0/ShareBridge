@@ -6,7 +6,7 @@
  *
  * Note: does NOT model record fragmentation (moreFragments) or the separate
  * beginDelivery/endDelivery refcount introduced in PR #99. Models the pre-#99
- * defect against `agent/internal/relaychannel/channel.go`:
+ * defect against `gateway/internal/relaychannel/channel.go`:
  *   - writeScheduled: serialized by scheduler.pump(), increments sendNonce per Encrypt
  *   - readLoop: single goroutine, increments recvNonce per Decrypt, closes on error
  *   - Close / notifyClose: marks closed = TRUE and fires close callbacks

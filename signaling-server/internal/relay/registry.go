@@ -17,7 +17,7 @@ type SessionState string
 
 const (
 	StatePendingBrowser SessionState = "pending_browser"
-	StatePendingAgent   SessionState = "pending_agent"
+	StatePendingGateway SessionState = "pending_gateway"
 	StateActive         SessionState = "active"
 )
 
@@ -25,7 +25,7 @@ type PendingSession struct {
 	SID               string
 	AccountID         string
 	SessionCode       string
-	AgentID           string
+	GatewayID         string
 	RelayAllowed      bool
 	RelayOnly         bool
 	ExpectedStaticPub string
@@ -42,11 +42,11 @@ type Registry struct {
 
 type sessionEntry struct {
 	session        PendingSession
-	agentSocket    *websocket.Conn
+	gatewaySocket  *websocket.Conn
 	browserSocket  *websocket.Conn
 	active         bool
 	forwardedBytes int64
-	agentReady     chan struct{}
+	gatewayReady   chan struct{}
 	browserReady   chan struct{}
 	done           chan struct{}
 }
@@ -64,7 +64,7 @@ func (r *Registry) CreatePendingSession(session PendingSession, now time.Time) e
 	defer r.mu.Unlock()
 	r.sessions[session.SID] = &sessionEntry{
 		session:      session,
-		agentReady:   make(chan struct{}),
+		gatewayReady: make(chan struct{}),
 		browserReady: make(chan struct{}),
 		done:         make(chan struct{}),
 	}
@@ -93,33 +93,33 @@ func (r *Registry) BindBrowserSocket(sid, jti string, conn *websocket.Conn, now 
 	r.spentJTI[jti] = entry.session.ExpiresAt
 	entry.browserSocket = conn
 	closeOnce(entry.browserReady)
-	if isClosed(entry.agentReady) {
+	if isClosed(entry.gatewayReady) {
 		entry.active = true
-		return entry.agentSocket, StateActive, nil
+		return entry.gatewaySocket, StateActive, nil
 	}
 	return nil, StatePendingBrowser, nil
 }
 
-func (r *Registry) BindAgentSocket(sid, agentID string, conn *websocket.Conn, now time.Time) (*websocket.Conn, SessionState, error) {
+func (r *Registry) BindGatewaySocket(sid, gatewayID string, conn *websocket.Conn, now time.Time) (*websocket.Conn, SessionState, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	entry, ok := r.sessions[sid]
 	if !ok || now.After(entry.session.ExpiresAt) {
 		return nil, "", ErrUnknownSID
 	}
-	if entry.session.AgentID != "" && entry.session.AgentID != agentID {
+	if entry.session.GatewayID != "" && entry.session.GatewayID != gatewayID {
 		return nil, "", ErrUnknownSID
 	}
-	entry.agentSocket = conn
-	closeOnce(entry.agentReady)
+	entry.gatewaySocket = conn
+	closeOnce(entry.gatewayReady)
 	if isClosed(entry.browserReady) {
 		entry.active = true
 		return entry.browserSocket, StateActive, nil
 	}
-	return nil, StatePendingAgent, nil
+	return nil, StatePendingGateway, nil
 }
 
-func (r *Registry) WaitForAgent(sid string, now time.Time) (*websocket.Conn, error) {
+func (r *Registry) WaitForGateway(sid string, now time.Time) (*websocket.Conn, error) {
 	return r.waitForPeer(sid, now, true)
 }
 
@@ -127,7 +127,7 @@ func (r *Registry) WaitForBrowser(sid string, now time.Time) (*websocket.Conn, e
 	return r.waitForPeer(sid, now, false)
 }
 
-func (r *Registry) waitForPeer(sid string, now time.Time, waitForAgent bool) (*websocket.Conn, error) {
+func (r *Registry) waitForPeer(sid string, now time.Time, waitForGateway bool) (*websocket.Conn, error) {
 	r.mu.Lock()
 	entry, ok := r.sessions[sid]
 	if !ok {
@@ -139,8 +139,8 @@ func (r *Registry) waitForPeer(sid string, now time.Time, waitForAgent bool) (*w
 		deadline = entry.session.ExpiresAt
 	}
 	ready := entry.browserReady
-	if waitForAgent {
-		ready = entry.agentReady
+	if waitForGateway {
+		ready = entry.gatewayReady
 	}
 	r.mu.Unlock()
 
@@ -160,8 +160,8 @@ func (r *Registry) waitForPeer(sid string, now time.Time, waitForAgent bool) (*w
 			r.cleanupSessionLocked(sid)
 			return nil, errors.New("relay: pending wait window exceeded")
 		}
-		if waitForAgent {
-			return current.agentSocket, nil
+		if waitForGateway {
+			return current.gatewaySocket, nil
 		}
 		return current.browserSocket, nil
 	}
@@ -172,8 +172,8 @@ func (r *Registry) waitForPeer(sid string, now time.Time, waitForAgent bool) (*w
 	if !ok || current != entry {
 		return nil, ErrUnknownSID
 	}
-	if waitForAgent {
-		return current.agentSocket, nil
+	if waitForGateway {
+		return current.gatewaySocket, nil
 	}
 	return current.browserSocket, nil
 }
@@ -238,7 +238,7 @@ func (r *Registry) cleanupSessionLocked(sid string) {
 	if !ok {
 		return
 	}
-	closeOnce(entry.agentReady)
+	closeOnce(entry.gatewayReady)
 	closeOnce(entry.browserReady)
 	closeOnce(entry.done)
 	delete(r.sessions, sid)

@@ -15,15 +15,15 @@ type pair struct {
 }
 
 type browserOwner struct {
-	apiKeyID  string
-	sessionID string
-	agentConn *websocket.Conn
+	apiKeyID    string
+	sessionID   string
+	gatewayConn *websocket.Conn
 }
 
 type Hub struct {
 	mu              sync.RWMutex
 	authBudget      map[string]time.Time
-	agents          map[string]*websocket.Conn // apiKey → conn
+	gateways        map[string]*websocket.Conn // apiKey → conn
 	codes           map[string]string          // code → apiKey
 	pairs           map[string]*pair           // sessionID → pair
 	connBrowsers    map[string]*websocket.Conn // connID → browser conn
@@ -36,7 +36,7 @@ type Hub struct {
 func New() *Hub {
 	return &Hub{
 		authBudget:      make(map[string]time.Time),
-		agents:          make(map[string]*websocket.Conn),
+		gateways:        make(map[string]*websocket.Conn),
 		codes:           make(map[string]string),
 		pairs:           make(map[string]*pair),
 		connBrowsers:    make(map[string]*websocket.Conn),
@@ -47,37 +47,37 @@ func New() *Hub {
 	}
 }
 
-func (h *Hub) RegisterAgent(apiKey string, conn *websocket.Conn) {
+func (h *Hub) RegisterGateway(apiKey string, conn *websocket.Conn) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.agents[apiKey] = conn
+	h.gateways[apiKey] = conn
 	// Rebind still-owned browsers.
 	for connID, owner := range h.browserOwners {
 		if owner.apiKeyID == apiKey && h.codes[owner.sessionID] == apiKey {
-			owner.agentConn = conn
+			owner.gatewayConn = conn
 			h.browserOwners[connID] = owner
 		}
 	}
 	h.ensureWriteMuLocked(conn)
 }
 
-func (h *Hub) UnregisterAgent(apiKey string, expected *websocket.Conn) {
+func (h *Hub) UnregisterGateway(apiKey string, expected *websocket.Conn) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if expected == nil {
 		return
 	}
 	delete(h.connWrites, expected)
-	if h.agents[apiKey] == expected {
-		delete(h.agents, apiKey)
+	if h.gateways[apiKey] == expected {
+		delete(h.gateways, apiKey)
 		delete(h.authBudget, apiKey)
 	}
 }
 
-func (h *Hub) AgentConnected(apiKey string) bool {
+func (h *Hub) GatewayConnected(apiKey string) bool {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	_, ok := h.agents[apiKey]
+	_, ok := h.gateways[apiKey]
 	return ok
 }
 
@@ -104,14 +104,14 @@ func (h *Hub) UnregisterCode(ctx context.Context, code, apiKey, reason string) {
 	}
 }
 
-func (h *Hub) GetAgentConn(code string) (*websocket.Conn, bool) {
+func (h *Hub) GetGatewayConn(code string) (*websocket.Conn, bool) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	apiKey, ok := h.codes[code]
 	if !ok {
 		return nil, false
 	}
-	conn, ok := h.agents[apiKey]
+	conn, ok := h.gateways[apiKey]
 	return conn, ok
 }
 
@@ -123,16 +123,16 @@ func (h *Hub) PairSession(sessionID, connID, apiKeyID string, browserConn *webso
 	if !ok || apiKey != apiKeyID {
 		return fmt.Errorf("code not registered")
 	}
-	agentConn, ok := h.agents[apiKey]
+	gatewayConn, ok := h.gateways[apiKey]
 	if !ok {
-		return fmt.Errorf("agent not connected")
+		return fmt.Errorf("gateway not connected")
 	}
 	if connID == "" || browserConn == nil {
 		return fmt.Errorf("browser identity required")
 	}
 	h.pairs[sessionID] = &pair{browserConn: browserConn}
 	h.connBrowsers[connID] = browserConn
-	h.browserOwners[connID] = browserOwner{apiKeyID: apiKey, sessionID: sessionID, agentConn: agentConn}
+	h.browserOwners[connID] = browserOwner{apiKeyID: apiKey, sessionID: sessionID, gatewayConn: gatewayConn}
 	h.ensureWriteMuLocked(browserConn)
 	return nil
 }
@@ -147,12 +147,12 @@ func (h *Hub) UnpairSession(sessionID string, browserConn *websocket.Conn) {
 	}
 }
 
-func (h *Hub) SendToAgent(ctx context.Context, apiKey string, msg any) error {
+func (h *Hub) SendToGateway(ctx context.Context, apiKey string, msg any) error {
 	h.mu.RLock()
-	conn, ok := h.agents[apiKey]
+	conn, ok := h.gateways[apiKey]
 	h.mu.RUnlock()
 	if !ok {
-		return fmt.Errorf("agent not connected: %s", apiKey)
+		return fmt.Errorf("gateway not connected: %s", apiKey)
 	}
 	return h.send(ctx, conn, msg)
 }
@@ -188,11 +188,11 @@ func (h *Hub) writeMu(conn *websocket.Conn) *sync.Mutex {
 	return h.connWrites[conn]
 }
 
-// CloseAgent disconnects the agent for apiKeyID and purges its codes and pairs.
-func (h *Hub) CloseAgent(apiKeyID string) {
+// CloseGateway disconnects the gateway for apiKeyID and purges its codes and pairs.
+func (h *Hub) CloseGateway(apiKeyID string) {
 	h.mu.Lock()
-	conn := h.agents[apiKeyID]
-	delete(h.agents, apiKeyID)
+	conn := h.gateways[apiKeyID]
+	delete(h.gateways, apiKeyID)
 	delete(h.authBudget, apiKeyID)
 	delete(h.connWrites, conn)
 
@@ -216,7 +216,7 @@ func (h *Hub) CloseAgent(apiKeyID string) {
 		conn.Close(websocket.StatusPolicyViolation, "API key revoked")
 	}
 	for _, browserConn := range browserConns {
-		browserConn.Close(websocket.StatusNormalClosure, "agent disconnected")
+		browserConn.Close(websocket.StatusNormalClosure, "gateway disconnected")
 	}
 }
 
@@ -232,9 +232,9 @@ func (h *Hub) UnregisterBrowserConn(connID string) {
 	delete(h.connImmichFails, connID)
 }
 
-func (h *Hub) ForwardToBrowserByConnID(ctx context.Context, apiKeyID string, agentConn *websocket.Conn, connID string, msg any) error {
+func (h *Hub) ForwardToBrowserByConnID(ctx context.Context, apiKeyID string, gatewayConn *websocket.Conn, connID string, msg any) error {
 	h.mu.RLock()
-	conn, _, ok := h.browserForAgentLocked(apiKeyID, agentConn, connID)
+	conn, _, ok := h.browserForGatewayLocked(apiKeyID, gatewayConn, connID)
 	h.mu.RUnlock()
 	if !ok {
 		return nil
@@ -242,27 +242,27 @@ func (h *Hub) ForwardToBrowserByConnID(ctx context.Context, apiKeyID string, age
 	return h.send(ctx, conn, msg)
 }
 
-func (h *Hub) IncrementAuthFailure(apiKeyID string, agentConn *websocket.Conn, connID string) int {
-	return h.incrementFail(h.connFails, apiKeyID, agentConn, connID)
+func (h *Hub) IncrementAuthFailure(apiKeyID string, gatewayConn *websocket.Conn, connID string) int {
+	return h.incrementFail(h.connFails, apiKeyID, gatewayConn, connID)
 }
 
-func (h *Hub) IncrementImmichAuthFailure(apiKeyID string, agentConn *websocket.Conn, connID string) int {
-	return h.incrementFail(h.connImmichFails, apiKeyID, agentConn, connID)
+func (h *Hub) IncrementImmichAuthFailure(apiKeyID string, gatewayConn *websocket.Conn, connID string) int {
+	return h.incrementFail(h.connImmichFails, apiKeyID, gatewayConn, connID)
 }
 
-func (h *Hub) incrementFail(counts map[string]int, apiKeyID string, agentConn *websocket.Conn, connID string) int {
+func (h *Hub) incrementFail(counts map[string]int, apiKeyID string, gatewayConn *websocket.Conn, connID string) int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if _, _, ok := h.browserForAgentLocked(apiKeyID, agentConn, connID); !ok {
+	if _, _, ok := h.browserForGatewayLocked(apiKeyID, gatewayConn, connID); !ok {
 		return 0
 	}
 	counts[connID]++
 	return counts[connID]
 }
 
-func (h *Hub) CloseBrowserConnWithError(ctx context.Context, apiKeyID string, agentConn *websocket.Conn, connID, message string) {
+func (h *Hub) CloseBrowserConnWithError(ctx context.Context, apiKeyID string, gatewayConn *websocket.Conn, connID, message string) {
 	h.mu.RLock()
-	conn, _, ok := h.browserForAgentLocked(apiKeyID, agentConn, connID)
+	conn, _, ok := h.browserForGatewayLocked(apiKeyID, gatewayConn, connID)
 	h.mu.RUnlock()
 	if !ok {
 		return
@@ -271,12 +271,12 @@ func (h *Hub) CloseBrowserConnWithError(ctx context.Context, apiKeyID string, ag
 	conn.Close(websocket.StatusNormalClosure, message)
 }
 
-// AllowAuthMessage limits challenges and submissions across all connections to an agent.
+// AllowAuthMessage limits challenges and submissions across all connections to a gateway.
 // Each message reserves half a second, with room for 60 messages at once.
 func (h *Hub) AllowAuthMessage(apiKey string, now time.Time) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.agents[apiKey] == nil {
+	if h.gateways[apiKey] == nil {
 		return false
 	}
 	next := h.authBudget[apiKey]

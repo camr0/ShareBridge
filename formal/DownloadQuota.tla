@@ -3,8 +3,8 @@
  * TLA+ specification of ShareBridge's share-wide max_downloads enforcement.
  *
  * Models:
- *   - agent/internal/daemon/daemon.go (per-connection Manager setup & OnDownloadComplete)
- *   - agent/internal/transfer/manager.go
+ *   - gateway/internal/daemon/daemon.go (per-connection Manager setup & OnDownloadComplete)
+ *   - gateway/internal/transfer/manager.go
  *
  * Compares two modes:
  *   - AtomicReserve = FALSE (pre-#98 baseline): each connection copies session.Downloads

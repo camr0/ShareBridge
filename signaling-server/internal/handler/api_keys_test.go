@@ -17,7 +17,7 @@ import (
 )
 
 func TestListAPIKeys_ReturnsOnlyAuthenticatedUsersKeys(t *testing.T) {
-	app, cleanup := setupAgentTestApp(t)
+	app, cleanup := setupGatewayTestApp(t)
 	defer cleanup()
 
 	alice, err := createTestUser(app, "alice-list@example.com")
@@ -54,7 +54,7 @@ func TestListAPIKeys_ReturnsOnlyAuthenticatedUsersKeys(t *testing.T) {
 }
 
 func TestRotateAPIKey_TransfersSessionsAndRevokesOldKey(t *testing.T) {
-	app, cleanup := setupAgentTestApp(t)
+	app, cleanup := setupGatewayTestApp(t)
 	defer cleanup()
 
 	alice, err := createTestUser(app, "alice-rotate@example.com")
@@ -62,7 +62,7 @@ func TestRotateAPIKey_TransfersSessionsAndRevokesOldKey(t *testing.T) {
 
 	oldKey, err := createTestAPIKey(app, alice.Id, "old-secret")
 	require.NoError(t, err)
-	session, err := createTestSession(app, oldKey.Id, "agent-1", "ROTATE01")
+	session, err := createTestSession(app, oldKey.Id, "gateway-1", "ROTATE01")
 	require.NoError(t, err)
 
 	request := httptest.NewRequest(http.MethodPost, "/api/keys/"+oldKey.Id+"/rotate", bytes.NewBufferString(`{"label":"replacement key"}`))
@@ -102,7 +102,7 @@ func TestRotateAPIKey_TransfersSessionsAndRevokesOldKey(t *testing.T) {
 }
 
 func TestCreateAPIKey_EnforcesActiveKeyCapPerAccount(t *testing.T) {
-	app, cleanup := setupAgentTestApp(t)
+	app, cleanup := setupGatewayTestApp(t)
 	defer cleanup()
 
 	alice, err := createTestUser(app, "alice-cap@example.com")
@@ -168,7 +168,7 @@ func TestCreateAPIKey_EnforcesActiveKeyCapPerAccount(t *testing.T) {
 }
 
 func TestRotateAPIKey_SucceedsWhenAccountAtActiveKeyCap(t *testing.T) {
-	app, cleanup := setupAgentTestApp(t)
+	app, cleanup := setupGatewayTestApp(t)
 	defer cleanup()
 
 	alice, err := createTestUser(app, "alice-rotate-cap@example.com")
@@ -205,7 +205,7 @@ func TestRotateAPIKey_SucceedsWhenAccountAtActiveKeyCap(t *testing.T) {
 }
 
 func TestRotateAPIKey_ConcurrentRotationsDoNotExceedCap(t *testing.T) {
-	app, cleanup := setupAgentTestApp(t)
+	app, cleanup := setupGatewayTestApp(t)
 	defer cleanup()
 
 	alice, err := createTestUser(app, "alice-concurrent-rotate@example.com")

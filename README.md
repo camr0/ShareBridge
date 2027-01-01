@@ -13,27 +13,27 @@ ShareBridge creates browser links for privately hosted OpenCloud files and Immic
 - Progressive 120-item gallery loading for large albums
 - Accounts, API keys, session expiry, download limits, and relay quotas
 
-## Agent integrations
+## Gateway integrations
 
-In **Settings > Integrations**, save the Immich server URL and API key. Use **Test connection** to check that the agent can read shared links. Saving the last required field starts sharing automatically unless you previously turned the integration off.
+In **Settings > Integrations**, save the Immich server URL and API key. Use **Test connection** to check that the gateway can read shared links. Saving the last required field starts sharing automatically unless you previously turned the integration off.
 
 Turning an integration off closes open connections and pauses its links. When you turn it back on, links that are still valid keep their codes, counts and connection modes. History stays available while sharing is paused.
 
-The deprecated Nextcloud and OpenCloud extensions, agent settings, and `/api/v1` endpoints have been removed. Existing `config.json` files with old keys continue to load cleanly.
+The deprecated Nextcloud and OpenCloud extensions, gateway settings, and `/api/v1` endpoints have been removed. Existing `config.json` files with old keys continue to load cleanly.
 
 ## Architecture
 
 ```text
-Recipient browser ↔ signaling/secure-relay server ↔ private ShareBridge agent ↔ OpenCloud or Immich
+Recipient browser ↔ signaling/secure-relay server ↔ private ShareBridge gateway ↔ OpenCloud or Immich
 ```
 
 ShareBridge has three running components:
 
 - The browser opens a share link, renders files or galleries, previews media, and receives downloads.
 - The signaling server coordinates sessions and accounts and provides an encrypted relay when a direct connection is unavailable.
-- The private agent discovers shares and reads data from OpenCloud or Immich on the owner's network.
+- The private gateway discovers shares and reads data from OpenCloud or Immich on the owner's network.
 
-Direct mode sends data peer-to-peer over WebRTC. Relay mode sends payloads through the signaling server, but they are encrypted end to end between the browser and agent with `Noise_NK_25519_AESGCM_SHA256`, so the server cannot read them. The browser checks the agent's public key during the handshake. That key must come from a trusted place; today the signaling server delivers it, so a compromised server could impersonate the agent ([#29](https://github.com/camr0/ShareBridge/issues/29)).
+Direct mode sends data peer-to-peer over WebRTC. Relay mode sends payloads through the signaling server, but they are encrypted end to end between the browser and gateway with `Noise_NK_25519_AESGCM_SHA256`, so the server cannot read them. The browser checks the gateway's public key during the handshake. That key must come from a trusted place; today the signaling server delivers it, so a compromised server could impersonate the gateway ([#29](https://github.com/camr0/ShareBridge/issues/29)).
 
 ## Supported browsers
 
@@ -53,7 +53,7 @@ A browser without X25519 shows an error asking you to update it. On Android, Chr
 
 ## Repository layout
 
-- `agent/` — private-network agent and backend integrations
+- `gateway/` — private-network gateway and backend integrations
 - `signaling-server/` — signaling, accounts, secure relay, and browser application
 - `signaling-server/web/` — browser client
 - `docs/` — architecture, design, operations, and release documentation
@@ -65,7 +65,7 @@ The signaling server has additional setup and configuration guidance in [signali
 Run the Go and browser test suites from the repository root:
 
 ```bash
-cd agent
+cd gateway
 go test ./...
 go vet ./...
 

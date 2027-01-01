@@ -91,7 +91,7 @@ test('fails closed when direct fails and relay is disallowed', async () => {
 
 test('decodeRelayPolicyToken extracts the expected static key from the JWT payload', () => {
   const payload = Buffer.from(JSON.stringify({
-    expected_agent_static_pub: '04abcd',
+    expected_gateway_static_pub: '04abcd',
     relay_allowed: true,
     relay_only: false,
   })).toString('base64url')

@@ -173,7 +173,7 @@ test('seek init probe returns the cached init segment for the new generation', a
   assert.deepEqual([...body], [...initSegment])
 })
 
-test('seek stream slices from Chrome range relative to the agent-reported stream start', async () => {
+test('seek stream slices from Chrome range relative to the gateway-reported stream start', async () => {
   const sw = await loadServiceWorker()
   sw.dispatchMessage({ mediaId: 'video', size: 1000 })
 

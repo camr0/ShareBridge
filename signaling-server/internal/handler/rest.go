@@ -149,7 +149,7 @@ func GetSessionInfo(app core.App, sessionHub *hub.Hub) func(*core.RequestEvent) 
 		}
 
 		var expiresAtPtr *time.Time
-		isActive := sessionHub.AgentConnected(rec.GetString("api_key_id"))
+		isActive := sessionHub.GatewayConnected(rec.GetString("api_key_id"))
 		if dt := rec.GetDateTime("expires_at"); !dt.IsZero() {
 			t := dt.Time()
 			expiresAtPtr = &t

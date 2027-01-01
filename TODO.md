@@ -8,19 +8,19 @@ The [December OVH tests](docs/superpowers/spikes/2026-12-13-ovh-direct-relay.md)
 
 ### Explore where Direct WebTransport works
 
-The [agent](agent/internal/directwt/server.go) currently advertises IPv4 interface addresses. The [browser](signaling-server/web/src/directWebTransport.js) tries those URLs after WebRTC connects. Keep WebRTC usable while probing and retain encrypted Relay when the share allows it.
+The [gateway](gateway/internal/directwt/server.go) currently advertises IPv4 interface addresses. The [browser](signaling-server/web/src/directWebTransport.js) tries those URLs after WebRTC connects. Keep WebRTC usable while probing and retain encrypted Relay when the share allows it.
 
 - [ ] Test the existing path on a real LAN and a publicly reachable IPv4 host. Confirm which transport carried the file, measure time to first byte and verified throughput, and compare CPU use with WebRTC.
 - [ ] Test Chrome's local network permission prompt, including denial, and check Safari and Firefox interoperability. Verify that blocked UDP, unreachable URLs and unsupported browsers leave WebRTC downloads working.
 - [ ] Explore public IPv6 end to end, including listener binding, address selection, certificate generation, URL formatting and firewall behavior.
-- [ ] Test whether agent-side STUN on the QUIC listener's UDP socket can yield a usable public endpoint. Compare the discovered mapping with an actual browser connection from a different network. Record failures under restrictive NAT, CGNAT and mapping expiry.
+- [ ] Test whether gateway-side STUN on the QUIC listener's UDP socket can yield a usable public endpoint. Compare the discovered mapping with an actual browser connection from a different network. Record failures under restrictive NAT, CGNAT and mapping expiry.
 - [ ] Evaluate explicit port forwarding and optional PCP, NAT-PMP or UPnP mappings. Include lease renewal, cleanup and user control. Keep automatic router configuration optional.
 - [ ] Compare connection success rates and added startup time across these cases before changing defaults. Preserve certificate pinning and per-session authentication.
 
 ### Improve WebRTC and validate the full download path
 
 - [ ] Estimate the sustainable pacing ceiling automatically on long paths. Compare against uncapped operation and a manually tuned ceiling across fast, slow, lossy and shallow-queue links. Check startup time, stalls, RTT under load and verified completion time.
-- [ ] Repeat the OVH comparison with independent verification of files saved via StreamSaver. Include concurrent users and constrained clients. Measure agent CPU and memory with and without the container GC settings, and evaluate `GOMAXPROCS` separately.
+- [ ] Repeat the OVH comparison with independent verification of files saved via StreamSaver. Include concurrent users and constrained clients. Measure gateway CPU and memory with and without the container GC settings, and evaluate `GOMAXPROCS` separately.
 - [ ] Profile browser main-thread work on a four-vCPU client. If it still limits throughput, test moving `RTCDataChannel` to a Worker.
 
 ### Current implementation and tuning
@@ -31,7 +31,7 @@ The [agent](agent/internal/directwt/server.go) currently advertises IPv4 interfa
 
 ## Correctness and verification
 
-- [ ] Resolve [silent replacement of an agent using the same API key](docs/superpowers/spikes/2026-09-15-v1-transport-bugs.md). Define expected reconnect behavior and test how both agents and active shares are notified.
+- [ ] Resolve [silent replacement of a gateway using the same API key](docs/superpowers/spikes/2026-09-15-v1-transport-bugs.md). Define expected reconnect behavior and test how both gateways and active shares are notified.
 - [ ] Start with a TLA+ model of relay preparation, timeout, direct success, fallback and cleanup. Use TLC to check event orderings, then turn counterexamples into Go regression tests.
 - [ ] Extend formal checks to reconnect and ownership, lane backpressure, stripe failure and reordering, download quotas and revocation drain. Evaluate Lean where proofs would add value.
 
@@ -45,36 +45,36 @@ The [agent](agent/internal/directwt/server.go) currently advertises IPv4 interfa
 ## Share discovery
 
 - [ ] Discover individual Immich links. Only album links are found today.
-- [ ] Discover OpenCloud and Nextcloud shares from the agent, as with Immich. This replaces the browser extensions. The dashboard no longer creates shares.
+- [ ] Discover OpenCloud and Nextcloud shares from the gateway, as with Immich. This replaces the browser extensions. The dashboard no longer creates shares.
 
 ## Recipient access policies
 
-See [Recipient access rules](docs/recipient-access.md) for the proposed setup flow, examples, and acceptance tests. These policies govern people opening links. Agent dashboard login is separate.
+See [Recipient access rules](docs/recipient-access.md) for the proposed setup flow, examples, and acceptance tests. These policies govern people opening links. Gateway dashboard login is separate.
 
-- [x] Add an optional **Global access password** in agent settings for new connections to all shares, including Immich quick shares. Keep **Anyone with the link** as the default when the source has no password.
+- [x] Add an optional **Global access password** in gateway settings for new connections to all shares, including Immich quick shares. Keep **Anyone with the link** as the default when the source has no password.
 - [ ] Offer the policy choice during initial setup. Show the effective policy on each link and explain when two passwords are required.
-- [x] Add **Verified accounts** in agent settings. Anyone with the link can open it after signing in with a verified Google, GitHub, or ShareBridge account.
-- [ ] Build **Owner approval** on Verified accounts. Require a verified email address on a per-share invite list set by the agent.
+- [x] Add **Verified accounts** in gateway settings. Anyone with the link can open it after signing in with a verified Google, GitHub, or ShareBridge account.
+- [ ] Build **Owner approval** on Verified accounts. Require a verified email address on a per-share invite list set by the gateway.
 - [ ] Investigate whether Immich, OpenCloud, and Nextcloud expose explicit recipients and revocations that ShareBridge can keep in sync.
 
-## Agent container and authentication
+## Gateway container and authentication
 
 - [ ] Explore configurable OpenID Connect (OIDC) so self-hosters can sign in through their own identity provider, such as Authentik. Check how account linking and provider discovery would work without contacting the provider before a user chooses it.
-- [ ] Add a stable unauthenticated agent health endpoint and container health check.
+- [ ] Add a stable unauthenticated gateway health endpoint and container health check.
 - [ ] Handle `SIGTERM` for graceful daemon shutdown.
 - [ ] Pin the runtime image currently using `alpine:latest`.
-- [ ] Run the agent as a non-root user and safely migrate persistent data ownership.
+- [ ] Run the gateway as a non-root user and safely migrate persistent data ownership.
 - [ ] Replace the API-key/manual dashboard flow with authenticated ShareBridge server login. Keep passwordless local UI available until then.
 
 ## Delivery and website
 
-- [ ] Add a private GHCR build workflow for the signaling server following the agent image pattern.
+- [ ] Add a private GHCR build workflow for the signaling server following the gateway image pattern.
 - [ ] Later: add a **Retro** option next to the light, dark and system themes, styled like a hardware control panel. See the [screenshot](docs/design/retro-theme.png) and [interactive mock-up](docs/design/retro-theme.html). It needs its own version of every page.
 - [ ] Reuse the [three-lane transport diagram](docs/diagrams/multilane-transport.html) when documenting media and download concurrency on the website.
 
 ## Refactor and cleanup
 
-- [ ] Review responsibilities in [daemon.go](agent/internal/daemon/daemon.go), [manager.go](agent/internal/transfer/manager.go) and [app.js](signaling-server/web/src/app.js). Split them along tested boundaries and assess how much duplication can be removed before setting a line-count target.
-- [ ] Once transport investigations finish, archive reproducible results and retire unused `benchdirect` code, `agent/run_*.sh` scripts and `*_results.jsonl` files.
-- [x] Remove the deprecated Nextcloud and OpenCloud agent settings and the `/api/v1` endpoints only they use (`extensions/opencloud` and `extensions/nextcloud` are already removed).
+- [ ] Review responsibilities in [daemon.go](gateway/internal/daemon/daemon.go), [manager.go](gateway/internal/transfer/manager.go) and [app.js](signaling-server/web/src/app.js). Split them along tested boundaries and assess how much duplication can be removed before setting a line-count target.
+- [ ] Once transport investigations finish, archive reproducible results and retire unused `benchdirect` code, `gateway/run_*.sh` scripts and `*_results.jsonl` files.
+- [x] Remove the deprecated Nextcloud and OpenCloud gateway settings and the `/api/v1` endpoints only they use (`extensions/opencloud` and `extensions/nextcloud` are already removed).
 - [ ] Review smaller alternatives to vendored `hash-wasm` and compare hashing speed and integrity checks.

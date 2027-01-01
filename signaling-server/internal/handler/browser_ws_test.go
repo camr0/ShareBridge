@@ -52,15 +52,15 @@ func setupBrowserTestApp(t *testing.T) (core.App, func()) {
 func setupBrowserWSTest(t *testing.T) (core.App, string, func()) {
 	t.Helper()
 
-	testApp, appCleanup := setupAgentTestApp(t)
+	testApp, appCleanup := setupGatewayTestApp(t)
 	h := hub.New()
 	cfg := config.Load()
 	reg := relay.NewRegistry(2 * time.Second)
 
 	authMiddleware := middleware.APIKeyAuth(testApp)
-	agentHandler := AgentWS(testApp, h, reg, cfg)
+	gatewayHandler := GatewayWS(testApp, h, reg, cfg)
 	mux := http.NewServeMux()
-	mux.Handle("/ws/agent", authMiddleware(http.HandlerFunc(agentHandler)))
+	mux.Handle("/ws/gateway", authMiddleware(http.HandlerFunc(gatewayHandler)))
 	mux.Handle("/ws/client", http.HandlerFunc(BrowserWS(testApp, h, cfg)))
 
 	server := httptest.NewServer(mux)
@@ -129,7 +129,7 @@ func createTestAPIKeyForUser(app core.App, userID string, secret string) (*core.
 	return record, nil
 }
 
-func createTestSessionWithAPIKey(app core.App, apiKeyID, agentID, code string) (*core.Record, error) {
+func createTestSessionWithAPIKey(app core.App, apiKeyID, gatewayID, code string) (*core.Record, error) {
 	sessionsCol, err := app.FindCollectionByNameOrId("sessions")
 	if err != nil {
 		return nil, err
@@ -138,7 +138,7 @@ func createTestSessionWithAPIKey(app core.App, apiKeyID, agentID, code string) (
 	record := core.NewRecord(sessionsCol)
 	record.Set("code", code)
 	record.Set("api_key_id", apiKeyID)
-	record.Set("agent_id", agentID)
+	record.Set("gateway_id", gatewayID)
 
 	if err := app.Save(record); err != nil {
 		return nil, err
@@ -157,7 +157,7 @@ func TestCheckRelayQuota_Exceeded(t *testing.T) {
 	apiKey, err := createTestAPIKeyForUser(app, user.Id, "testsecret")
 	require.NoError(t, err)
 
-	_, err = createTestSessionWithAPIKey(app, apiKey.Id, "test-agent", "EXCEEDED01")
+	_, err = createTestSessionWithAPIKey(app, apiKey.Id, "test-gateway", "EXCEEDED01")
 	require.NoError(t, err)
 
 	// Get the user record and check quota
@@ -180,7 +180,7 @@ func TestCheckRelayQuota_NotExceeded(t *testing.T) {
 	apiKey, err := createTestAPIKeyForUser(app, user.Id, "testsecret2")
 	require.NoError(t, err)
 
-	_, err = createTestSessionWithAPIKey(app, apiKey.Id, "test-agent-2", "NOTEXCEED01")
+	_, err = createTestSessionWithAPIKey(app, apiKey.Id, "test-gateway-2", "NOTEXCEED01")
 	require.NoError(t, err)
 
 	// Get the user record and check quota
@@ -192,7 +192,7 @@ func TestCheckRelayQuota_NotExceeded(t *testing.T) {
 	assert.True(t, periodEnd.After(time.Now()), "Period end should be in the future")
 }
 
-func setupQuotaBrowserSession(t *testing.T, email string, quotaGB, usageGB float64, agentID, code string, configure func(*core.Record)) (*websocket.Conn, *websocket.Conn) {
+func setupQuotaBrowserSession(t *testing.T, email string, quotaGB, usageGB float64, gatewayID, code string, configure func(*core.Record)) (*websocket.Conn, *websocket.Conn) {
 	t.Helper()
 	app, serverURL, cleanup := setupBrowserWSTest(t)
 	t.Cleanup(cleanup)
@@ -201,7 +201,7 @@ func setupQuotaBrowserSession(t *testing.T, email string, quotaGB, usageGB float
 	require.NoError(t, err)
 	apiKey, err := createTestAPIKeyForUser(app, user.Id, "secret")
 	require.NoError(t, err)
-	session, err := createTestSessionWithAPIKey(app, apiKey.Id, agentID, code)
+	session, err := createTestSessionWithAPIKey(app, apiKey.Id, gatewayID, code)
 	require.NoError(t, err)
 	if configure != nil {
 		configure(session)
@@ -209,20 +209,20 @@ func setupQuotaBrowserSession(t *testing.T, email string, quotaGB, usageGB float
 	}
 
 	ctx := context.Background()
-	agentConn := dialAgentAndHello(t, serverURL, apiKey.Id+".secret", agentID)
-	t.Cleanup(func() { agentConn.CloseNow() })
-	require.NoError(t, agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"register_share","share_url":"ocs://test.com","code":"`+code+`"}`)))
-	_, data, err := agentConn.Read(ctx)
+	gatewayConn := dialGatewayAndHello(t, serverURL, apiKey.Id+".secret", gatewayID)
+	t.Cleanup(func() { gatewayConn.CloseNow() })
+	require.NoError(t, gatewayConn.Write(ctx, websocket.MessageText, []byte(`{"type":"register_share","share_url":"ocs://test.com","code":"`+code+`"}`)))
+	_, data, err := gatewayConn.Read(ctx)
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `"type":"share_registered"`)
 
 	browserConn := dialBrowser(t, serverURL, code)
 	t.Cleanup(func() { browserConn.CloseNow() })
-	return agentConn, browserConn
+	return gatewayConn, browserConn
 }
 
 func TestBrowserWS_QuotaExceeded_SendsSTUNOnly(t *testing.T) {
-	_, conn := setupQuotaBrowserSession(t, "quotauser@example.com", 5.0, 6.0, "quota-agent", "QUOTA001", nil)
+	_, conn := setupQuotaBrowserSession(t, "quotauser@example.com", 5.0, 6.0, "quota-gateway", "QUOTA001", nil)
 	_, data, err := conn.Read(context.Background())
 	require.NoError(t, err)
 
@@ -232,7 +232,7 @@ func TestBrowserWS_QuotaExceeded_SendsSTUNOnly(t *testing.T) {
 }
 
 func TestBrowserWS_QuotaNotExceeded_SendsSTUNOnlyICE(t *testing.T) {
-	_, conn := setupQuotaBrowserSession(t, "normaluser@example.com", 100.0, 5.0, "normal-agent", "NORMAL001", nil)
+	_, conn := setupQuotaBrowserSession(t, "normaluser@example.com", 100.0, 5.0, "normal-gateway", "NORMAL001", nil)
 	_, data, err := conn.Read(context.Background())
 	require.NoError(t, err)
 
@@ -244,14 +244,14 @@ func TestBrowserWS_QuotaNotExceeded_SendsSTUNOnlyICE(t *testing.T) {
 }
 
 func TestBrowserWS_DirectFlowStillSendsICEConfigFirst(t *testing.T) {
-	_, browserConn := setupQuotaBrowserSession(t, "direct@example.com", 50.0, 0.0, "agent-direct", "DIRECT001", nil)
+	_, browserConn := setupQuotaBrowserSession(t, "direct@example.com", 50.0, 0.0, "gateway-direct", "DIRECT001", nil)
 	_, firstMsg, err := browserConn.Read(context.Background())
 	require.NoError(t, err)
 	assert.Contains(t, string(firstMsg), `"type":"ice_config"`)
 }
 
 func TestBrowserWS_RelayOnlyAnnotatesIceConfig(t *testing.T) {
-	agentConn, browserConn := setupQuotaBrowserSession(t, "relayonly@example.com", 50.0, 0.0, "agent-relayonly", "RELAYONLY1", func(s *core.Record) {
+	gatewayConn, browserConn := setupQuotaBrowserSession(t, "relayonly@example.com", 50.0, 0.0, "gateway-relayonly", "RELAYONLY1", func(s *core.Record) {
 		s.Set("relay_only", true)
 	})
 	ctx := context.Background()
@@ -261,12 +261,12 @@ func TestBrowserWS_RelayOnlyAnnotatesIceConfig(t *testing.T) {
 	assert.Contains(t, string(firstMsg), `"type":"ice_config"`)
 	assert.Contains(t, string(firstMsg), `"relay_only":true`)
 
-	_, knockMsg, err := agentConn.Read(ctx)
+	_, knockMsg, err := gatewayConn.Read(ctx)
 	require.NoError(t, err)
 	assert.Contains(t, string(knockMsg), `"type":"knock"`)
 	assert.Contains(t, string(knockMsg), `"code":"RELAYONLY1"`)
 
-	require.NoError(t, agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"nonce","conn_id":"`+extractJSONField(t, knockMsg, "conn_id")+`","value":"relaynonce","has_password":false}`)))
+	require.NoError(t, gatewayConn.Write(ctx, websocket.MessageText, []byte(`{"type":"nonce","conn_id":"`+extractJSONField(t, knockMsg, "conn_id")+`","value":"relaynonce","has_password":false}`)))
 
 	_, nonceMsg, err := browserConn.Read(ctx)
 	require.NoError(t, err)
@@ -275,7 +275,7 @@ func TestBrowserWS_RelayOnlyAnnotatesIceConfig(t *testing.T) {
 }
 
 func TestBrowserWS_IceConfigIsStunOnly(t *testing.T) {
-	_, browserConn := setupQuotaBrowserSession(t, "stunonly@example.com", 50.0, 0.0, "agent-stunonly", "STUNONLY1", nil)
+	_, browserConn := setupQuotaBrowserSession(t, "stunonly@example.com", 50.0, 0.0, "gateway-stunonly", "STUNONLY1", nil)
 	_, firstMsg, err := browserConn.Read(context.Background())
 	require.NoError(t, err)
 
@@ -293,7 +293,7 @@ func TestBrowserWS_KnockSurvivesRequestContextCancellation(t *testing.T) {
 	require.NoError(t, err)
 	apiKey, err := createTestAPIKeyForUser(app, user.Id, "ctxcancelsecret")
 	require.NoError(t, err)
-	_, err = createTestSessionWithAPIKey(app, apiKey.Id, "agent-ctxcancel", "CTXCANCEL1")
+	_, err = createTestSessionWithAPIKey(app, apiKey.Id, "gateway-ctxcancel", "CTXCANCEL1")
 	require.NoError(t, err)
 
 	h := hub.New()
@@ -301,7 +301,7 @@ func TestBrowserWS_KnockSurvivesRequestContextCancellation(t *testing.T) {
 	reg := relay.NewRegistry(2 * time.Second)
 	browserHandler := BrowserWS(app, h, cfg)
 	mux := http.NewServeMux()
-	mux.Handle("/ws/agent", middleware.APIKeyAuth(app)(http.HandlerFunc(AgentWS(app, h, reg, cfg))))
+	mux.Handle("/ws/gateway", middleware.APIKeyAuth(app)(http.HandlerFunc(GatewayWS(app, h, reg, cfg))))
 	mux.Handle("/ws/client", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithCancel(r.Context())
 		r = r.WithContext(ctx)
@@ -315,10 +315,10 @@ func TestBrowserWS_KnockSurvivesRequestContextCancellation(t *testing.T) {
 	defer server.Close()
 
 	ctx := context.Background()
-	agentConn := dialAgentAndHello(t, server.URL, apiKey.Id+".ctxcancelsecret", "agent-ctxcancel")
-	defer agentConn.CloseNow()
-	require.NoError(t, agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"register_share","code":"CTXCANCEL1"}`)))
-	_, _, err = agentConn.Read(ctx)
+	gatewayConn := dialGatewayAndHello(t, server.URL, apiKey.Id+".ctxcancelsecret", "gateway-ctxcancel")
+	defer gatewayConn.CloseNow()
+	require.NoError(t, gatewayConn.Write(ctx, websocket.MessageText, []byte(`{"type":"register_share","code":"CTXCANCEL1"}`)))
+	_, _, err = gatewayConn.Read(ctx)
 	require.NoError(t, err)
 
 	browserConn := dialBrowser(t, server.URL, "CTXCANCEL1")
@@ -331,14 +331,14 @@ func TestBrowserWS_KnockSurvivesRequestContextCancellation(t *testing.T) {
 
 	readCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	_, knockMsg, err := agentConn.Read(readCtx)
+	_, knockMsg, err := gatewayConn.Read(readCtx)
 	require.NoError(t, err)
 	assert.Contains(t, string(knockMsg), `"type":"knock"`)
 	assert.Contains(t, string(knockMsg), `"code":"CTXCANCEL1"`)
 }
 
 func TestBrowserWS_RelayOnlyStillEmitsIceConfigAndInitiatesNonceChallenge(t *testing.T) {
-	agentConn, browserConn := setupQuotaBrowserSession(t, "relayonlychallenge@example.com", 50.0, 0.0, "agent-relayonly-challenge", "RELAYONLYCHAL", func(s *core.Record) {
+	gatewayConn, browserConn := setupQuotaBrowserSession(t, "relayonlychallenge@example.com", 50.0, 0.0, "gateway-relayonly-challenge", "RELAYONLYCHAL", func(s *core.Record) {
 		s.Set("relay_only", true)
 		s.Set("password", "testpass123")
 	})
@@ -349,12 +349,12 @@ func TestBrowserWS_RelayOnlyStillEmitsIceConfigAndInitiatesNonceChallenge(t *tes
 	assert.Contains(t, string(firstMsg), `"type":"ice_config"`)
 	assert.Contains(t, string(firstMsg), `"relay_only":true`)
 
-	_, knockMsg, err := agentConn.Read(ctx)
+	_, knockMsg, err := gatewayConn.Read(ctx)
 	require.NoError(t, err)
 	assert.Contains(t, string(knockMsg), `"type":"knock"`)
 
 	connID := extractJSONField(t, knockMsg, "conn_id")
-	require.NoError(t, agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"nonce","conn_id":"`+connID+`","value":"testnonce123","has_password":true}`)))
+	require.NoError(t, gatewayConn.Write(ctx, websocket.MessageText, []byte(`{"type":"nonce","conn_id":"`+connID+`","value":"testnonce123","has_password":true}`)))
 
 	_, nonceMsg, err := browserConn.Read(ctx)
 	require.NoError(t, err)
@@ -365,12 +365,12 @@ func TestBrowserWS_RelayOnlyStillEmitsIceConfigAndInitiatesNonceChallenge(t *tes
 func TestBrowserWS_ImmichPasswordSubmitReturnsRelayPolicyAfterAuthOK(t *testing.T) {
 	testApp, serverURL, cleanup := setupBrowserWSTest(t)
 	defer cleanup()
-	apiKey := createTestAgentAPIKey(t, testApp)
-	agentConn := dialAgentAndHello(t, serverURL, apiKey, "agent-immich-auth-ok")
-	defer agentConn.CloseNow()
+	apiKey := createTestGatewayAPIKey(t, testApp)
+	gatewayConn := dialGatewayAndHello(t, serverURL, apiKey, "gateway-immich-auth-ok")
+	defer gatewayConn.CloseNow()
 
-	require.NoError(t, agentConn.Write(context.Background(), websocket.MessageText, []byte(`{"type":"register_share","code":"IMMICHAUTH2","share_type":"immich","is_password_protected":true,"relay_only":false,"relay_static_pub":"04abcd"}`)))
-	_, _, err := agentConn.Read(context.Background())
+	require.NoError(t, gatewayConn.Write(context.Background(), websocket.MessageText, []byte(`{"type":"register_share","code":"IMMICHAUTH2","share_type":"immich","is_password_protected":true,"relay_only":false,"relay_static_pub":"04abcd"}`)))
+	_, _, err := gatewayConn.Read(context.Background())
 	require.NoError(t, err)
 
 	browserConn := dialBrowser(t, serverURL, "IMMICHAUTH2")
@@ -382,27 +382,27 @@ func TestBrowserWS_ImmichPasswordSubmitReturnsRelayPolicyAfterAuthOK(t *testing.
 	require.Equal(t, true, iceConfig["immich_password"])
 	require.Equal(t, false, iceConfig["relay_only"])
 	writeOwnershipMessage(t, ctx, browserConn, map[string]any{"type": "knock"})
-	knock := readOwnershipMessage(t, ctx, agentConn)
+	knock := readOwnershipMessage(t, ctx, gatewayConn)
 	require.Equal(t, "knock", knock["type"])
-	writeOwnershipMessage(t, ctx, agentConn, map[string]any{"type": "nonce", "conn_id": knock["conn_id"], "value": "test", "agent_salt": "salt"})
+	writeOwnershipMessage(t, ctx, gatewayConn, map[string]any{"type": "nonce", "conn_id": knock["conn_id"], "value": "test", "gateway_salt": "salt"})
 	challenge := readOwnershipMessage(t, ctx, browserConn)
-	require.Equal(t, "salt", challenge["agent_salt"])
+	require.Equal(t, "salt", challenge["gateway_salt"])
 	token := createRecipientToken(t, testApp, "recipient@example.com", true)
 	writeOwnershipMessage(t, ctx, browserConn, map[string]any{"type": "account", "token": token})
 	require.Equal(t, "account_ok", readOwnershipMessage(t, ctx, browserConn)["type"])
-	require.NoError(t, browserConn.Write(ctx, websocket.MessageText, []byte(`{"type":"password_submit","code":"IMMICHAUTH2","password":"secret","agent_proof":"proof","account_email":"forged@example.com"}`)))
-	_, rawSubmit, err := agentConn.Read(context.Background())
+	require.NoError(t, browserConn.Write(ctx, websocket.MessageText, []byte(`{"type":"password_submit","code":"IMMICHAUTH2","password":"secret","gateway_proof":"proof","account_email":"forged@example.com"}`)))
+	_, rawSubmit, err := gatewayConn.Read(context.Background())
 	require.NoError(t, err)
 	require.Contains(t, string(rawSubmit), `"type":"password_submit"`)
 	require.Contains(t, string(rawSubmit), `"code":"IMMICHAUTH2"`)
 	require.Contains(t, string(rawSubmit), `"password":"secret"`)
-	require.Equal(t, "proof", extractJSONField(t, rawSubmit, "agent_proof"))
+	require.Equal(t, "proof", extractJSONField(t, rawSubmit, "gateway_proof"))
 	require.Contains(t, string(rawSubmit), `"account_verified":true`)
 	require.Equal(t, "recipient@example.com", extractJSONField(t, rawSubmit, "account_email"))
 
 	connID := extractJSONField(t, rawSubmit, "conn_id")
 	require.NotEmpty(t, connID)
-	require.NoError(t, agentConn.Write(context.Background(), websocket.MessageText, []byte(`{"type":"auth_ok","code":"IMMICHAUTH2","conn_id":"`+connID+`"}`)))
+	require.NoError(t, gatewayConn.Write(context.Background(), websocket.MessageText, []byte(`{"type":"auth_ok","code":"IMMICHAUTH2","conn_id":"`+connID+`"}`)))
 
 	_, rawPolicy, err := browserConn.Read(context.Background())
 	require.NoError(t, err)
@@ -413,12 +413,12 @@ func TestBrowserWS_ImmichPasswordSubmitReturnsRelayPolicyAfterAuthOK(t *testing.
 func TestBrowserWS_ImmichAuthFailClosesAfterFiveAttempts(t *testing.T) {
 	testApp, serverURL, cleanup := setupBrowserWSTest(t)
 	defer cleanup()
-	apiKey := createTestAgentAPIKey(t, testApp)
-	agentConn := dialAgentAndHello(t, serverURL, apiKey, "agent-immich-fail")
-	defer agentConn.CloseNow()
+	apiKey := createTestGatewayAPIKey(t, testApp)
+	gatewayConn := dialGatewayAndHello(t, serverURL, apiKey, "gateway-immich-fail")
+	defer gatewayConn.CloseNow()
 
-	require.NoError(t, agentConn.Write(context.Background(), websocket.MessageText, []byte(`{"type":"register_share","code":"IMMICHFAIL1","share_type":"immich","is_password_protected":true,"relay_only":false,"relay_static_pub":"04abcd"}`)))
-	_, _, err := agentConn.Read(context.Background())
+	require.NoError(t, gatewayConn.Write(context.Background(), websocket.MessageText, []byte(`{"type":"register_share","code":"IMMICHFAIL1","share_type":"immich","is_password_protected":true,"relay_only":false,"relay_static_pub":"04abcd"}`)))
+	_, _, err := gatewayConn.Read(context.Background())
 	require.NoError(t, err)
 
 	browserConn := dialBrowser(t, serverURL, "IMMICHFAIL1")
@@ -428,10 +428,10 @@ func TestBrowserWS_ImmichAuthFailClosesAfterFiveAttempts(t *testing.T) {
 
 	for i := 0; i < 5; i++ {
 		require.NoError(t, browserConn.Write(context.Background(), websocket.MessageText, []byte(`{"type":"password_submit","code":"IMMICHFAIL1","password":"bad"}`)))
-		_, rawSubmit, err := agentConn.Read(context.Background())
+		_, rawSubmit, err := gatewayConn.Read(context.Background())
 		require.NoError(t, err)
 		connID := extractJSONField(t, rawSubmit, "conn_id")
-		require.NoError(t, agentConn.Write(context.Background(), websocket.MessageText, []byte(`{"type":"auth_fail","conn_id":"`+connID+`","code":"IMMICHFAIL1"}`)))
+		require.NoError(t, gatewayConn.Write(context.Background(), websocket.MessageText, []byte(`{"type":"auth_fail","conn_id":"`+connID+`","code":"IMMICHFAIL1"}`)))
 		_, rawBrowser, err := browserConn.Read(context.Background())
 		require.NoError(t, err)
 		if i < 4 {

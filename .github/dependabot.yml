@@ -4,7 +4,7 @@ version: 2
 # within days); security updates ignore it.
 updates:
   - package-ecosystem: gomod
-    directory: /agent
+    directory: /gateway
     schedule: { interval: weekly }
     cooldown: { default-days: 3 }
     groups:
@@ -25,7 +25,7 @@ updates:
       npm-minor-patch: { update-types: [minor, patch] }
 
   - package-ecosystem: docker
-    directory: /agent
+    directory: /gateway
     schedule: { interval: weekly }
 
   - package-ecosystem: docker

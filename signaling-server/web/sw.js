@@ -8,7 +8,7 @@
 // backpressure naturally: it drains available chunks and waits when
 // none are ready.
 //
-// Seeking: when totalSize is known (forwarded from the agent via
+// Seeking: when totalSize is known (forwarded from the gateway via
 // postMessage), we set Content-Length + Accept-Ranges so Chrome's
 // <video> element can scrub. Range requests are served as 206 with
 // Content-Range. Backward seeks are instant (data already buffered in
@@ -172,7 +172,7 @@ function computeStreamPosition(entry, startOffset) {
   let effectiveStart = startOffset - streamStartOffset
   if (effectiveStart < 0) {
     // Seek is before the start of our buffered data for this generation.
-    // Chrome will try a few offsets; the page will trigger a new agent seek
+    // Chrome will try a few offsets; the page will trigger a new gateway seek
     // if needed. Clamp and let what data we have be served.
     effectiveStart = 0
   }
@@ -489,7 +489,7 @@ self.addEventListener('message', event => {
     return
   }
 
-  // Store the actual byte offset where the agent's current seek stream starts.
+  // Store the actual byte offset where the gateway's current seek stream starts.
   // This is the reference point we use when slicing Chrome's Range requests.
   if (startOffset !== undefined && startOffset !== null) {
     if (generation !== undefined && generation !== entry.generation) return
@@ -515,7 +515,7 @@ self.addEventListener('message', event => {
     // pull() loop can see it at their own cursor position.
     entry.isDone = true
     entry.chunks.push(null)
-    // Compute total size from the accumulated chunks if the agent
+    // Compute total size from the accumulated chunks if the gateway
     // didn't send one (e.g. HEAD /video/playback didn't report size).
     // This lets rewind seeks work after the video finishes playing.
     if (!entry.totalSize) {

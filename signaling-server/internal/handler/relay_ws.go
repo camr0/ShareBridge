@@ -53,18 +53,18 @@ func RelayWS(app core.App, reg *relay.Registry, cfg *config.Config) http.Handler
 		}
 
 		now := time.Now()
-		if claims, err := relay.VerifyAgentRelayJWT(cfg.RelayJWTSecret, hello.Token, now); err == nil {
-			serveRelayPeer(sessionCtx, app, reg, conn, claims.SID, now, "agent", "browser", relay.StatePendingAgent,
+		if claims, err := relay.VerifyGatewayRelayJWT(cfg.RelayJWTSecret, hello.Token, now); err == nil {
+			serveRelayPeer(sessionCtx, app, reg, conn, claims.SID, now, "gateway", "browser", relay.StatePendingGateway,
 				func() (*websocket.Conn, relay.SessionState, error) {
-					return reg.BindAgentSocket(claims.SID, claims.AgentID, conn, now)
+					return reg.BindGatewaySocket(claims.SID, claims.GatewayID, conn, now)
 				}, reg.WaitForBrowser)
 			return
 		}
 		if claims, err := relay.VerifyBrowserPolicyJWT(cfg.RelayJWTSecret, hello.Token, now); err == nil {
-			serveRelayPeer(sessionCtx, app, reg, conn, claims.SID, now, "browser", "agent", relay.StatePendingBrowser,
+			serveRelayPeer(sessionCtx, app, reg, conn, claims.SID, now, "browser", "gateway", relay.StatePendingBrowser,
 				func() (*websocket.Conn, relay.SessionState, error) {
 					return reg.BindBrowserSocket(claims.SID, claims.RegisteredClaims.ID, conn, now)
-				}, reg.WaitForAgent)
+				}, reg.WaitForGateway)
 			return
 		}
 

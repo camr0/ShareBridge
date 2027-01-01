@@ -56,7 +56,7 @@ func main() {
 		apiKeyAuth := middleware.APIKeyAuth(app)
 
 		// WebSocket endpoints
-		router.GET("/ws/agent", wrapHTTP(apiKeyAuth(handler.AgentWS(app, h, reg, cfg))))
+		router.GET("/ws/gateway", wrapHTTP(apiKeyAuth(handler.GatewayWS(app, h, reg, cfg))))
 		router.GET("/ws/client", wrapHTTP(handler.BrowserWS(app, h, cfg)))
 		router.GET("/ws/relay", wrapHTTP(handler.RelayWS(app, reg, cfg)))
 

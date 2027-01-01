@@ -48,7 +48,7 @@ func TestCreateCollections(t *testing.T) {
 	// Check sessions has expected fields
 	require.NotNil(t, sessionsCol.Fields.GetByName("code"))
 	require.NotNil(t, sessionsCol.Fields.GetByName("api_key_id"))
-	require.NotNil(t, sessionsCol.Fields.GetByName("agent_id"))
+	require.NotNil(t, sessionsCol.Fields.GetByName("gateway_id"))
 	require.NotNil(t, sessionsCol.Fields.GetByName("expires_at"))
 
 	// Verify unique index on sessions.code
@@ -251,4 +251,31 @@ func TestMigration8_LockAPIKeysWrites(t *testing.T) {
 
 	// Idempotent: running again should succeed without changing rules.
 	require.NoError(t, migrations.LockAPIKeysWrites(testApp))
+}
+
+func TestMigration9_RenameGatewayIDKeepsValues(t *testing.T) {
+	testApp, err := tests.NewTestApp(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { testApp.Cleanup() })
+
+	require.NoError(t, testApp.Bootstrap())
+	require.NoError(t, testApp.RunSystemMigrations())
+	require.NoError(t, migrations.CreateCollections(testApp))
+
+	sessionsCol, err := testApp.FindCollectionByNameOrId("sessions")
+	require.NoError(t, err)
+	// Simulate an existing DB created before migration 9.
+	sessionsCol.Fields.GetByName("gateway_id").SetName("agent_id")
+	require.NoError(t, testApp.Save(sessionsCol))
+	session := core.NewRecord(sessionsCol)
+	session.Set("code", "EXISTING")
+	session.Set("agent_id", "saved-id")
+	require.NoError(t, testApp.SaveNoValidate(session))
+
+	require.NoError(t, migrations.RenameGatewayID(testApp))
+	require.NoError(t, migrations.RenameGatewayID(testApp))
+
+	reloaded, err := testApp.FindRecordById("sessions", session.Id)
+	require.NoError(t, err)
+	require.Equal(t, "saved-id", reloaded.GetString("gateway_id"))
 }
