@@ -50,7 +50,7 @@ func TestApplyRelayBytes_IncrementsCurrentPeriodUsage(t *testing.T) {
 	require.NoError(t, err)
 
 	now := time.Now().UTC()
-	if err := relay.ApplyRelayBytes(app, user.Id, 5_000_000, now); err != nil {
+	if _, _, err := relay.ApplyRelayBytes(app, user.Id, 5_000_000, now); err != nil {
 		t.Fatal(err)
 	}
 
@@ -75,7 +75,7 @@ func TestApplyRelayBytes_RollsExpiredPeriodAndArchivesOldUsage(t *testing.T) {
 	require.NoError(t, app.Save(user))
 
 	// Apply bytes - should trigger rollover
-	if err := relay.ApplyRelayBytes(app, user.Id, 1_000_000_000, time.Now().UTC()); err != nil {
+	if _, _, err := relay.ApplyRelayBytes(app, user.Id, 1_000_000_000, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -109,7 +109,7 @@ func TestApplyRelayBytes_NoRolloverWhenPeriodActive(t *testing.T) {
 	require.NoError(t, err)
 
 	now := time.Now().UTC()
-	if err := relay.ApplyRelayBytes(app, user.Id, 500_000_000, now); err != nil {
+	if _, _, err := relay.ApplyRelayBytes(app, user.Id, 500_000_000, now); err != nil {
 		t.Fatal(err)
 	}
 
@@ -138,13 +138,13 @@ func TestApplyRelayBytes_AccumulatesMultipleCalls(t *testing.T) {
 
 	now := time.Now().UTC()
 	// Apply bytes multiple times
-	if err := relay.ApplyRelayBytes(app, user.Id, 100_000_000, now); err != nil {
+	if _, _, err := relay.ApplyRelayBytes(app, user.Id, 100_000_000, now); err != nil {
 		t.Fatal(err)
 	}
-	if err := relay.ApplyRelayBytes(app, user.Id, 200_000_000, now); err != nil {
+	if _, _, err := relay.ApplyRelayBytes(app, user.Id, 200_000_000, now); err != nil {
 		t.Fatal(err)
 	}
-	if err := relay.ApplyRelayBytes(app, user.Id, 300_000_000, now); err != nil {
+	if _, _, err := relay.ApplyRelayBytes(app, user.Id, 300_000_000, now); err != nil {
 		t.Fatal(err)
 	}
 
@@ -189,7 +189,8 @@ func TestApplyRelayBytes_StaleRolloverDoesNotOverwriteConcurrentPasswordChange(t
 		return e.Next()
 	})
 
-	require.NoError(t, relay.ApplyRelayBytes(app, user.Id, 1_000_000_000, time.Now().UTC()))
+	_, _, err = relay.ApplyRelayBytes(app, user.Id, 1_000_000_000, time.Now().UTC())
+	require.NoError(t, err)
 	require.True(t, changed)
 	require.NotEmpty(t, tokenKeyAfterChange)
 
@@ -219,7 +220,7 @@ func TestApplyRelayBytes_ConcurrentIncrements(t *testing.T) {
 	for i := 0; i < numGoroutines; i++ {
 		go func() {
 			defer wg.Done()
-			if err := relay.ApplyRelayBytes(app, user.Id, bytesPerCall, now); err != nil {
+			if _, _, err := relay.ApplyRelayBytes(app, user.Id, bytesPerCall, now); err != nil {
 				t.Errorf("ApplyRelayBytes failed: %v", err)
 			}
 		}()

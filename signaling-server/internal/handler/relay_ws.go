@@ -121,15 +121,21 @@ func proxyRelayPair(ctx context.Context, app core.App, reg *relay.Registry, sid 
 			right.Close(websocket.StatusNormalClosure, "")
 			accountID, bytes, err := reg.CloseSessionForFlush(sid)
 			if err == nil && bytes > 0 {
-				applied := false
+				var (
+					applied        bool
+					persistedBytes int64
+					periodEnd      time.Time
+				)
 				if app != nil {
-					if applyErr := relay.ApplyRelayBytes(app, accountID, bytes, time.Now().UTC()); applyErr != nil {
+					var applyErr error
+					persistedBytes, periodEnd, applyErr = relay.ApplyRelayBytes(app, accountID, bytes, time.Now().UTC())
+					if applyErr != nil {
 						log.Printf("relay_ws: failed to apply relay bytes sid=%s account=%s bytes=%d: %v", sid, accountID, bytes, applyErr)
 					} else {
 						applied = true
 					}
 				}
-				reg.FinishFlush(accountID, bytes, applied)
+				reg.FinishFlush(accountID, bytes, persistedBytes, periodEnd, applied)
 			}
 			log.Printf("relay_ws: relay session closed sid=%s trigger=%s bytes=%d", sid, trigger, bytes)
 		})

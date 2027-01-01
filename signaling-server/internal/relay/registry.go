@@ -55,13 +55,17 @@ func (a *accountQuota) usedBytes() int64 {
 	return a.persistedBytes + a.inFlightBytes + a.flushingBytes
 }
 
-func (a *accountQuota) sync(limitBytes, persistedBytes int64, periodEnd time.Time) {
-	if !a.hasQuota || !a.periodEnd.Equal(periodEnd) {
+func (a *accountQuota) syncPersisted(persistedBytes int64, periodEnd time.Time) {
+	if !a.hasQuota || periodEnd.After(a.periodEnd) {
 		a.persistedBytes = persistedBytes
 		a.periodEnd = periodEnd
-	} else if persistedBytes > a.persistedBytes {
+	} else if a.periodEnd.Equal(periodEnd) && persistedBytes > a.persistedBytes {
 		a.persistedBytes = persistedBytes
 	}
+}
+
+func (a *accountQuota) sync(limitBytes, persistedBytes int64, periodEnd time.Time) {
+	a.syncPersisted(persistedBytes, periodEnd)
 	a.limitBytes = limitBytes
 	a.hasQuota = true
 }
@@ -300,22 +304,22 @@ func (r *Registry) CloseSessionForFlush(sid string) (string, int64, error) {
 	return r.closeSessionLocked(sid, true)
 }
 
-func (r *Registry) FinishFlush(accountID string, bytes int64, applied bool) {
+func (r *Registry) FinishFlush(accountID string, flushedBytes, persistedBytes int64, periodEnd time.Time, applied bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if accountID == "" || bytes <= 0 {
+	if accountID == "" || flushedBytes <= 0 {
 		return
 	}
 	acct, ok := r.accounts[accountID]
 	if !ok {
 		return
 	}
-	acct.flushingBytes -= bytes
+	acct.flushingBytes -= flushedBytes
 	if acct.flushingBytes < 0 {
 		acct.flushingBytes = 0
 	}
 	if applied && acct.hasQuota {
-		acct.persistedBytes += bytes
+		acct.syncPersisted(persistedBytes, periodEnd)
 	}
 }
 

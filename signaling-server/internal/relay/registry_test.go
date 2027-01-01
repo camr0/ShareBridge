@@ -572,7 +572,7 @@ func TestRegistry_FlushingBytesBlockAdmissionUntilFlushCompletes(t *testing.T) {
 	}
 
 	// Applied flush persists bytes without double-counting them.
-	reg.FinishFlush(acctID, bytes, true)
+	reg.FinishFlush(acctID, bytes, 500, periodEnd, true)
 	if err := reg.TryCreatePendingSession(relay.PendingSession{
 		SID:       "sid-flush-3",
 		AccountID: "acct-flush",
@@ -591,5 +591,209 @@ func TestRegistry_FlushingBytesBlockAdmissionUntilFlushCompletes(t *testing.T) {
 		ExpiresAt: now.Add(2 * time.Minute),
 	}, limit, 0, newPeriodEnd, now); err != nil {
 		t.Fatalf("expected admission after quota period rollover, got %v", err)
+	}
+}
+
+func TestRegistry_FinishFlushAndConcurrentSyncSamePeriodDoNotDoubleCount(t *testing.T) {
+	reg := relay.NewRegistry(2 * time.Second)
+	now := time.Unix(1_800_000_000, 0)
+	periodEnd := now.Add(30 * 24 * time.Hour)
+	const limit = int64(1000)
+
+	if err := reg.TryCreatePendingSession(relay.PendingSession{
+		SID:       "sid-a",
+		AccountID: "acct-dc",
+		JTI:       "jti-a",
+		ExpiresAt: now.Add(2 * time.Minute),
+	}, limit, 0, periodEnd, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.TryAddForwardedBytes("sid-a", 500); err != nil {
+		t.Fatal(err)
+	}
+	acctID, flushed, err := reg.CloseSessionForFlush("sid-a")
+	if err != nil || flushed != 500 {
+		t.Fatalf("CloseSessionForFlush = (%q, %d, %v), want (acct-dc, 500, nil)", acctID, flushed, err)
+	}
+
+	// Concurrent admission reads DB after A's commit (500) before FinishFlush runs.
+	if err := reg.TryCreatePendingSession(relay.PendingSession{
+		SID:       "sid-b",
+		AccountID: "acct-dc",
+		JTI:       "jti-b",
+		ExpiresAt: now.Add(2 * time.Minute),
+	}, limit, 500, periodEnd, now); err != relay.ErrQuotaExceeded {
+		t.Fatalf("expected ErrQuotaExceeded while 500 persisted + 500 flushing, got %v", err)
+	}
+
+	// FinishFlush reports post-commit (500, periodEnd) and must not double-count to 1000.
+	reg.FinishFlush(acctID, flushed, 500, periodEnd, true)
+
+	if err := reg.TryCreatePendingSession(relay.PendingSession{
+		SID:       "sid-c",
+		AccountID: "acct-dc",
+		JTI:       "jti-c",
+		ExpiresAt: now.Add(2 * time.Minute),
+	}, limit, 500, periodEnd, now); err != nil {
+		t.Fatalf("expected admission with 500 remaining quota, got %v", err)
+	}
+	if err := reg.TryAddForwardedBytes("sid-c", 500); err != nil {
+		t.Fatalf("expected to forward remaining 500 bytes, got %v", err)
+	}
+	if err := reg.TryAddForwardedBytes("sid-c", 1); err != relay.ErrQuotaExceeded {
+		t.Fatalf("expected ErrQuotaExceeded at 1000, got %v", err)
+	}
+}
+
+func TestRegistry_FinishFlushAcrossPeriodRolloverDoesNotDoubleCount(t *testing.T) {
+	reg := relay.NewRegistry(2 * time.Second)
+	now := time.Unix(1_800_000_000, 0)
+	period1 := now.Add(time.Minute)
+	period2 := period1.Add(30 * 24 * time.Hour)
+	const limit = int64(1000)
+
+	if err := reg.TryCreatePendingSession(relay.PendingSession{
+		SID:       "sid-roll-a",
+		AccountID: "acct-roll",
+		JTI:       "jti-roll-a",
+		ExpiresAt: now.Add(2 * time.Minute),
+	}, limit, 400, period1, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.TryAddForwardedBytes("sid-roll-a", 500); err != nil {
+		t.Fatal(err)
+	}
+	acctID, flushed, err := reg.CloseSessionForFlush("sid-roll-a")
+	if err != nil || flushed != 500 {
+		t.Fatalf("CloseSessionForFlush = (%q, %d, %v), want (acct-roll, 500, nil)", acctID, flushed, err)
+	}
+
+	// Concurrent admission observes the rolled-over period2 with 500 persisted bytes.
+	if err := reg.TryCreatePendingSession(relay.PendingSession{
+		SID:       "sid-roll-b",
+		AccountID: "acct-roll",
+		JTI:       "jti-roll-b",
+		ExpiresAt: now.Add(2 * time.Minute),
+	}, limit, 500, period2, now); err != relay.ErrQuotaExceeded {
+		t.Fatalf("expected ErrQuotaExceeded while 500 persisted + 500 flushing, got %v", err)
+	}
+
+	// A's flush committed into period2 with 500 bytes; must not double-count to 1000.
+	reg.FinishFlush(acctID, flushed, 500, period2, true)
+
+	if err := reg.TryCreatePendingSession(relay.PendingSession{
+		SID:       "sid-roll-c",
+		AccountID: "acct-roll",
+		JTI:       "jti-roll-c",
+		ExpiresAt: now.Add(2 * time.Minute),
+	}, limit, 500, period2, now); err != nil {
+		t.Fatalf("expected admission with 500 remaining in period2, got %v", err)
+	}
+	if err := reg.TryAddForwardedBytes("sid-roll-c", 500); err != nil {
+		t.Fatalf("expected to forward remaining 500 bytes in period2, got %v", err)
+	}
+	if err := reg.TryAddForwardedBytes("sid-roll-c", 1); err != relay.ErrQuotaExceeded {
+		t.Fatalf("expected ErrQuotaExceeded at 1000 in period2, got %v", err)
+	}
+
+	// A stale flush completing with period1 must not overwrite period2.
+	reg.FinishFlush(acctID, 100, 100, period1, true)
+	if err := reg.TryCreatePendingSession(relay.PendingSession{
+		SID:       "sid-roll-d",
+		AccountID: "acct-roll",
+		JTI:       "jti-roll-d",
+		ExpiresAt: now.Add(2 * time.Minute),
+	}, limit, 0, period2, now); err != relay.ErrQuotaExceeded {
+		t.Fatalf("expected stale period1 flush to be ignored, got %v", err)
+	}
+}
+
+func TestRegistry_FinishFlushOutOfOrderTakesMaxPersistedAndZeroesFlushing(t *testing.T) {
+	reg := relay.NewRegistry(2 * time.Second)
+	now := time.Unix(1_800_000_000, 0)
+	periodEnd := now.Add(30 * 24 * time.Hour)
+	const limit = int64(1000)
+
+	for _, s := range []struct {
+		sid   string
+		bytes int64
+	}{
+		{"sid-ooo-a", 300},
+		{"sid-ooo-b", 200},
+	} {
+		if err := reg.TryCreatePendingSession(relay.PendingSession{
+			SID:       s.sid,
+			AccountID: "acct-ooo",
+			JTI:       "jti-" + s.sid,
+			ExpiresAt: now.Add(2 * time.Minute),
+		}, limit, 0, periodEnd, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := reg.TryAddForwardedBytes(s.sid, s.bytes); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := reg.CloseSessionForFlush(s.sid); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Flush B commits second (persisted=500) but finishes before Flush A (persisted=300).
+	reg.FinishFlush("acct-ooo", 200, 500, periodEnd, true)
+	reg.FinishFlush("acct-ooo", 300, 300, periodEnd, true)
+
+	// persistedBytes must stay 500 and flushingBytes must be 0, leaving exactly 500 bytes.
+	if err := reg.TryCreatePendingSession(relay.PendingSession{
+		SID:       "sid-ooo-c",
+		AccountID: "acct-ooo",
+		JTI:       "jti-ooo-c",
+		ExpiresAt: now.Add(2 * time.Minute),
+	}, limit, 0, periodEnd, now); err != nil {
+		t.Fatalf("expected admission with 500 remaining quota, got %v", err)
+	}
+	if err := reg.TryAddForwardedBytes("sid-ooo-c", 500); err != nil {
+		t.Fatalf("expected to forward remaining 500 bytes, got %v", err)
+	}
+	if err := reg.TryAddForwardedBytes("sid-ooo-c", 1); err != relay.ErrQuotaExceeded {
+		t.Fatalf("expected ErrQuotaExceeded at 1000, got %v", err)
+	}
+}
+
+func TestRegistry_FinishFlushFailedDBWriteDecrementsFlushingOnly(t *testing.T) {
+	reg := relay.NewRegistry(2 * time.Second)
+	now := time.Unix(1_800_000_000, 0)
+	periodEnd := now.Add(30 * 24 * time.Hour)
+	const limit = int64(500)
+
+	if err := reg.TryCreatePendingSession(relay.PendingSession{
+		SID:       "sid-fail-1",
+		AccountID: "acct-fail",
+		JTI:       "jti-fail-1",
+		ExpiresAt: now.Add(2 * time.Minute),
+	}, limit, 200, periodEnd, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.TryAddForwardedBytes("sid-fail-1", 300); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := reg.CloseSessionForFlush("sid-fail-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Failed DB write clears flushingBytes (300 -> 0) and keeps persistedBytes at 200.
+	reg.FinishFlush("acct-fail", 300, 999, periodEnd, false)
+
+	if err := reg.TryCreatePendingSession(relay.PendingSession{
+		SID:       "sid-fail-2",
+		AccountID: "acct-fail",
+		JTI:       "jti-fail-2",
+		ExpiresAt: now.Add(2 * time.Minute),
+	}, limit, 0, periodEnd, now); err != nil {
+		t.Fatalf("expected admission with 300 remaining quota after failed flush, got %v", err)
+	}
+	if err := reg.TryAddForwardedBytes("sid-fail-2", 300); err != nil {
+		t.Fatalf("expected to forward remaining 300 bytes, got %v", err)
+	}
+	if err := reg.TryAddForwardedBytes("sid-fail-2", 1); err != relay.ErrQuotaExceeded {
+		t.Fatalf("expected ErrQuotaExceeded at 500, got %v", err)
 	}
 }
