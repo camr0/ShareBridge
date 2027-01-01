@@ -22,6 +22,7 @@ import {
   handleBrowserSignalingClose,
   __test,
 } from './app.js'
+import { SecureRelayChannel } from './secureRelayChannel.js'
 import { takeSignInDestination } from './shareReturn.js'
 
 function fakeLaneSet() {
@@ -43,6 +44,9 @@ test('detectPathMode returns gallery mode for /i links and file mode for /s link
 
 test('the initial page opens share links before the module loads and keeps manual entry on /', () => {
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8')
+  assert.match(html, /id="link-title">Opening share</)
+  assert.match(html, /id="step-0" data-phase="active".*Contacting sender…/)
+  assert.match(html, /id="deck-0" data-phase="active"/)
   const script = html.match(/<form id="join-section"[\s\S]*?<script>([\s\S]*?)<\/script>/)[1]
   for (const pathname of ['/i/album', '/s/files', '/', '/s/']) {
     const fields = { 'join-section': { dataset: {} }, status: { textContent: '' }, code: { disabled: false } }
@@ -71,12 +75,65 @@ test('link errors stop loading and keep the server message after signaling close
   socket.onclose({ code: 1000 })
   assert.equal(section.dataset.view, 'link-error')
   assert.equal(field('status').textContent, 'Error: Share expired')
+  assert.equal(field('link-title').textContent, 'Couldn’t connect')
+  assert.equal(field('deck-0').dataset.phase, 'miss')
+  assert.equal(field('step-0').lastElementChild.textContent, 'Couldn’t reach sender')
 
   __test.join()
   assert.equal(section.dataset.view, 'link-loading')
+  assert.equal(field('deck-0').dataset.phase, 'active')
+  await socket.onmessage({ data: JSON.stringify({ type: 'nonce', has_password: true }) })
+  assert.equal(field('step-0').lastElementChild.textContent, 'Sender reached')
+  assert.equal(field('step-1').lastElementChild.textContent, 'Negotiating…')
+  assert.equal(field('deck-1').dataset.phase, 'active')
   socket.onclose({ code: 1006 })
   assert.equal(section.dataset.view, 'link-error')
   assert.equal(field('status').textContent, 'Connection closed')
+})
+
+test('an in-flight offer cannot replace relay fallback or its terminal error', async t => {
+  const { field } = installPasswordFieldStub(t)
+  const previous = { WebSocket: globalThis.WebSocket, RTCPeerConnection: globalThis.RTCPeerConnection, location: globalThis.location }
+  t.after(() => Object.assign(globalThis, previous))
+  const offer = deferred()
+  const relay = deferred()
+  const started = deferred()
+  let socket, peer
+  globalThis.location = { protocol: 'https:', host: 'example.test' }
+  globalThis.WebSocket = class {
+    constructor() { socket = this }
+    send() {}
+  }
+  globalThis.RTCPeerConnection = class {
+    constructor() { peer = this }
+    setRemoteDescription() { return offer.promise }
+    close() { this.signalingState = 'closed' }
+  }
+  t.mock.method(SecureRelayChannel.prototype, 'start', () => {
+    started.resolve()
+    return relay.promise
+  })
+  field('join-section').dataset.view = 'link-loading'
+  field('code').value = 'abc123'
+  __test.join()
+  const receive = msg => socket.onmessage({ data: JSON.stringify(msg) })
+  await receive({ type: 'ice_config' })
+  const policy = receive({ type: 'relay_policy', relay_allowed: true })
+  const pendingOffer = receive({ type: 'offer', sdp: 'offer' })
+  peer.connectionState = 'failed'
+  peer.onconnectionstatechange()
+  await started.promise
+  offer.reject(new Error('Peer closed'))
+  await pendingOffer
+  assert.equal(field('join-section').dataset.view, 'link-loading')
+  assert.equal(field('step-2').lastElementChild.textContent, 'Direct connection failed')
+  assert.equal(field('deck-3').dataset.phase, 'active')
+  relay.reject(new Error('Relay unreachable'))
+  await policy
+  assert.equal(field('join-section').dataset.view, 'link-error')
+  assert.equal(field('step-3').lastElementChild.textContent, 'Relay unavailable')
+  assert.equal(field('deck-3').dataset.phase, 'miss')
+  assert.equal(field('status').textContent, 'Relay unreachable')
 })
 
 test('initFromURL disables and blurs the share code input when the URL contains a share code', () => {
@@ -175,6 +232,45 @@ test('direct failure reports relay fallback until the transfer channel opens', a
   assert.ok(statuses.includes('Connected via relay'))
   assert.ok(hidden.has('join-section'))
 })
+
+for (const route of ['direct', 'relay-only', 'fallback']) {
+  test(`the bridge and checklist follow the ${route} connection through handoff`, async t => {
+    const { field } = installPasswordFieldStub(t)
+    field('join-section').dataset.view = 'link-loading'
+    const check = (...states) => {
+      assert.deepEqual(states.map((_, i) => field('deck-' + i).dataset.phase), states)
+      assert.deepEqual(states.map((_, i) => field('step-' + i).dataset.phase), states)
+    }
+    const controller = installSessionMessageHandler({
+      onPhase: __test.showLinkPhase,
+      updateStatus() {},
+      connectTransferChannel: async ({ onStatusChange }) => {
+        if (route !== 'relay-only') {
+          onStatusChange('connecting-direct')
+          check('done', 'done', 'active', 'waiting')
+          assert.equal(field('step-2').lastElementChild.textContent, 'Connecting directly…')
+        }
+        if (route !== 'direct') {
+          const skipped = route === 'relay-only'
+          onStatusChange(skipped ? 'connecting-relay' : 'falling-back-to-relay')
+          check('done', 'done', skipped ? 'skipped' : 'miss', 'active')
+          assert.equal(field('step-2').lastElementChild.textContent, skipped ? 'Direct connection skipped' : 'Direct connection failed')
+          assert.equal(field('step-3').lastElementChild.textContent, 'Connecting via relay…')
+        }
+        const mode = route === 'direct' ? 'direct' : 'relay'
+        onStatusChange('connected-' + mode)
+        assert.equal(field('link-title').textContent, 'Share connected')
+        check('done', 'done', { direct: 'done', 'relay-only': 'skipped', fallback: 'miss' }[route], mode === 'direct' ? 'skipped' : 'done')
+        return { mode, channel: fakeLaneSet() }
+      },
+      requestFileList() {},
+      applyConnectionBadge() {},
+      decodeRelayPolicyToken: () => ({}),
+      hideSection() {},
+    })
+    await controller.handleMessage({ type: 'relay_policy', relay_allowed: true, relay_only: route === 'relay-only' })
+  })
+}
 
 test('relay_policy with relay_allowed false preserves the quota-exceeded user message on direct failure', async () => {
   const statuses = []
@@ -561,7 +657,7 @@ function installFakeLocalStorage(t) {
 function installPasswordFieldStub(t) {
   const originalDocument = globalThis.document
   const fields = {}
-  const field = id => fields[id] ??= { value: '', focus() {}, classList: { add() {}, remove() {} } }
+  const field = id => fields[id] ??= { dataset: {}, firstElementChild: {}, lastElementChild: {}, value: '', focus() {}, classList: { add() {}, remove() {} } }
   globalThis.document = { getElementById: field, querySelectorAll: () => [] }
   t.after(() => {
     globalThis.document = originalDocument

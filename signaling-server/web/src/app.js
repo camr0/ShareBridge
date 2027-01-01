@@ -336,7 +336,7 @@ export function installSessionMessageHandler({
   showSection = () => {},
   isGalleryMode = () => galleryMode,
   onCancelDirect = () => {},
-  onFallback = () => {},
+  onPhase = () => {},
 }) {
   return {
     async handleMessage(msg) {
@@ -361,6 +361,7 @@ export function installSessionMessageHandler({
             return relayChannel
           }
 
+          if (relayPolicy.relayOnly && !relayPolicy.relayAllowed) onPhase('connecting-relay')
           let result
           try {
             result = await connectTransfer({
@@ -371,8 +372,10 @@ export function installSessionMessageHandler({
                 debugLog('connectTransferChannel status', { status: s })
                 if (s === 'falling-back-to-relay') {
                   onCancelDirect('falling back to relay')
-                  onFallback()
                 } else if (s === 'failed') onCancelDirect('direct connection failed')
+                if (linkPhases[s]) {
+                  onPhase(s === 'connected-relay' && !relayPolicy.relayOnly ? 'connected-fallback' : s)
+                }
                 if (CONNECT_STATUS_MESSAGES[s]) updateStatus(CONNECT_STATUS_MESSAGES[s])
               },
             })
@@ -512,17 +515,45 @@ const updateStatus = (msg) => { $('status').textContent = msg }
 const showSection = (id) => $(id).classList.remove('hidden')
 const hideSection = (id) => $(id).classList.add('hidden')
 
-function showLinkView(view) {
+const linkPhases = {
+  contact: ['active', 'waiting', 'waiting', 'waiting'],
+  negotiating: ['done', 'active', 'waiting', 'waiting'],
+  'connecting-direct': ['done', 'done', 'active', 'waiting'],
+  'connecting-relay': ['done', 'done', 'skipped', 'active'],
+  'falling-back-to-relay': ['done', 'done', 'miss', 'active'],
+  'connected-direct': ['done', 'done', 'done', 'skipped'],
+  'connected-relay': ['done', 'done', 'skipped', 'done'],
+  'connected-fallback': ['done', 'done', 'miss', 'done'],
+}
+
+const linkLabels = [
+  { active: 'Contacting sender…', done: 'Sender reached', miss: 'Couldn’t reach sender' },
+  { waiting: 'Negotiate connection', active: 'Negotiating…', done: 'Connection negotiated', miss: 'Negotiation failed' },
+  { waiting: 'Try direct connection', active: 'Connecting directly…', done: 'Connected directly', miss: 'Direct connection failed', skipped: 'Direct connection skipped' },
+  { waiting: 'Connect via relay', active: 'Connecting via relay…', done: 'Connected via relay', miss: 'Relay unavailable', skipped: 'Relay not needed' },
+]
+
+function showLinkPhase(phase, failed = false) {
   const section = $('join-section')
   if (!section.dataset?.view || section.dataset.view === 'manual') return
-  section.dataset.view = view
+  section.dataset.view = failed ? 'link-error' : 'link-loading'
+  section.dataset.phase = phase
+  const states = linkPhases[phase]
+  $('link-title').textContent = failed ? 'Couldn’t connect' : states.includes('active') ? 'Opening share' : 'Share connected'
+  states.forEach((state, index) => {
+    if (failed && state === 'active') state = 'miss'
+    const row = $('step-' + index)
+    $('deck-' + index).dataset.phase = row.dataset.phase = state
+    row.firstElementChild.textContent = { active: '', done: '✓', miss: '!', skipped: '–' }[state] ?? index + 1
+    row.lastElementChild.textContent = linkLabels[index][state]
+  })
   hideSection('password-section')
   showSection('join-section')
 }
 
 function joinError(message) {
   updateStatus(message)
-  showLinkView('link-error')
+  showLinkPhase($('join-section').dataset?.phase || 'contact', true)
 }
 
 function join() {
@@ -533,7 +564,7 @@ function join() {
     if ($('code').disabled) joinError('Invalid share link')
     return
   }
-  showLinkView('link-loading')
+  showLinkPhase('contact')
   sessionCode = code
   debugLog('join invoked', { code })
   updateStatus('Connecting...')
@@ -561,7 +592,7 @@ function join() {
     hideSection,
     showSection,
     isGalleryMode: () => galleryMode,
-    onFallback: () => showLinkView('link-loading'),
+    onPhase: showLinkPhase,
     onCancelDirect: (reason) => cancelDirectTransport(pc, reason),
   })
 
@@ -570,8 +601,14 @@ function join() {
   ws.onopen = () => debugLog('browser signaling WebSocket open')
 
   ws.onmessage = async (event) => {
+    let msg
+    const peer = pc
     try {
-      const msg = JSON.parse(event.data)
+      msg = JSON.parse(event.data)
+      if (msg.type === 'nonce' || msg.type === 'offer') {
+        const link = $('join-section').dataset
+        if (link?.view === 'link-loading' && link.phase === 'contact') showLinkPhase('negotiating')
+      }
       switch (msg.type) {
         case 'ice_config':
           if (msg.relay_quota_exceeded) {
@@ -599,26 +636,27 @@ function join() {
           await handleAccessMessage(msg)
           break
         case 'relay_policy':
-          showLinkView('link-loading')
           await sessionHandler.handleMessage(msg)
           break
 
         case 'offer':
-          if (!pc) return
-          await pc.setRemoteDescription({ type: 'offer', sdp: msg.sdp })
+          if (!peer || peer.signalingState === 'closed') return
+          await peer.setRemoteDescription({ type: 'offer', sdp: msg.sdp })
+          if (peer !== pc || peer.signalingState === 'closed') return
           remoteDescSet = true
-          for (const c of pendingCandidates) await pc.addIceCandidate(c)
+          for (const c of pendingCandidates) await peer.addIceCandidate(c)
           pendingCandidates = []
-          const answer = await pc.createAnswer()
-          await pc.setLocalDescription(answer)
+          const answer = await peer.createAnswer()
+          await peer.setLocalDescription(answer)
+          if (peer !== pc || peer.signalingState === 'closed') return
           ws.send(JSON.stringify({ type: 'answer', sdp: answer.sdp }))
-          updateStatus('Negotiating...')
+          if ($('join-section').dataset?.view === 'manual') updateStatus('Negotiating...')
           break
 
         case 'ice_candidate':
-          if (!pc) return
+          if (!peer || peer.signalingState === 'closed') return
           if (!remoteDescSet) pendingCandidates.push(msg.candidate)
-          else await pc.addIceCandidate(msg.candidate)
+          else await peer.addIceCandidate(msg.candidate)
           break
 
         case 'error':
@@ -627,6 +665,7 @@ function join() {
           break
       }
     } catch (err) {
+      if ((msg?.type === 'offer' || msg?.type === 'ice_candidate') && (peer !== pc || peer?.signalingState === 'closed')) return
       console.error('[secure-relay] signaling message handler error:', err)
       if (!isTransferChannelActive(transferChannels)) {
         joinError(relayQuotaExceeded ? quotaExceededMessage() : err.message || 'Connection failed')
@@ -2494,6 +2533,7 @@ if (typeof window !== 'undefined') {
 
 export const __test = {
   detectPathMode,
+  showLinkPhase,
   initFromURL,
   join,
   setQuotaState({ exceeded, periodEnd }) {
