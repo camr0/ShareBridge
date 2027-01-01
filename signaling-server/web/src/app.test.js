@@ -2,6 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
+import { readFileSync } from 'node:fs'
 import {
   decodeBulkAck,
   encodeChunkEnvelope,
@@ -38,6 +39,44 @@ function deferred() {
 test('detectPathMode returns gallery mode for /i links and file mode for /s links', () => {
   assert.deepEqual(__test.detectPathMode('/i/ffSw63qn'), { mode: 'gallery', code: 'ffSw63qn' })
   assert.deepEqual(__test.detectPathMode('/s/a3f9k2xp'), { mode: 'files', code: 'a3f9k2xp' })
+})
+
+test('the initial page opens share links before the module loads and keeps manual entry on /', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8')
+  const script = html.match(/<form id="join-section"[\s\S]*?<script>([\s\S]*?)<\/script>/)[1]
+  for (const pathname of ['/i/album', '/s/files', '/', '/s/']) {
+    const fields = { 'join-section': { dataset: {} }, status: { textContent: '' }, code: { disabled: false } }
+    vm.runInNewContext(script, { location: { pathname }, document: { getElementById: id => fields[id] } })
+    const linked = pathname === '/i/album' || pathname === '/s/files'
+    assert.equal(fields['join-section'].dataset.view, linked ? 'link-loading' : 'manual')
+    assert.equal(fields.status.textContent, linked ? 'Opening share...' : '')
+    assert.equal(fields.code.disabled, linked)
+  }
+})
+
+test('link errors stop loading and keep the server message after signaling closes', async t => {
+  const { field } = installPasswordFieldStub(t)
+  const previous = { WebSocket: globalThis.WebSocket, location: globalThis.location }
+  t.after(() => Object.assign(globalThis, previous))
+  let socket
+  globalThis.WebSocket = class { constructor() { socket = this } }
+  globalThis.location = { protocol: 'https:', host: 'example.test' }
+  const section = field('join-section')
+  section.dataset = { view: 'link-loading' }
+  field('code').value = 'abc123'
+  __test.join()
+  assert.equal(field('status').textContent, 'Connecting...')
+  await socket.onmessage({ data: JSON.stringify({ type: 'error', message: 'Share expired' }) })
+  assert.equal(section.dataset.view, 'link-error')
+  socket.onclose({ code: 1000 })
+  assert.equal(section.dataset.view, 'link-error')
+  assert.equal(field('status').textContent, 'Error: Share expired')
+
+  __test.join()
+  assert.equal(section.dataset.view, 'link-loading')
+  socket.onclose({ code: 1006 })
+  assert.equal(section.dataset.view, 'link-error')
+  assert.equal(field('status').textContent, 'Connection closed')
 })
 
 test('initFromURL disables and blurs the share code input when the URL contains a share code', () => {
@@ -112,6 +151,29 @@ test('relay_policy immediately initializes an already-open transfer channel with
 
   assert.equal(statuses.at(-1), 'badge:relay')
   assert.equal(sends[0], JSON.stringify({ type: 'list_request', path: '' }))
+})
+
+test('direct failure reports relay fallback until the transfer channel opens', async () => {
+  const statuses = []
+  const hidden = new Set()
+  const controller = installSessionMessageHandler({
+    updateStatus: message => statuses.push(message),
+    connectTransferChannel: async ({ onStatusChange }) => {
+      onStatusChange('connecting-direct')
+      onStatusChange('falling-back-to-relay')
+      assert.equal(hidden.has('join-section'), false)
+      assert.equal(statuses.at(-1), 'Direct failed, using relay...')
+      onStatusChange('connected-relay')
+      return { channel: fakeLaneSet(), mode: 'relay' }
+    },
+    requestFileList() {},
+    applyConnectionBadge() {},
+    decodeRelayPolicyToken: () => ({}),
+    hideSection: id => hidden.add(id),
+  })
+  await controller.handleMessage({ type: 'relay_policy', relay_allowed: true })
+  assert.ok(statuses.includes('Connected via relay'))
+  assert.ok(hidden.has('join-section'))
 })
 
 test('relay_policy with relay_allowed false preserves the quota-exceeded user message on direct failure', async () => {

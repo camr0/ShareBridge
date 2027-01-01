@@ -87,6 +87,23 @@
       display: flex; justify-content: center;
       padding: clamp(44px, 11vh, 96px) 0 40px;
     }
+    #join-section:not([data-view="manual"]) { display: none; }
+    #join-section:not(.hidden, [data-view="manual"]) ~ #status {
+      margin: clamp(44px, 16vh, 150px) auto 0; max-width: 32rem;
+      text-align: center; font-size: clamp(20px, 4vw, 26px); font-weight: 600;
+      line-height: 1.4; color: var(--text); overflow-wrap: anywhere;
+    }
+    #join-section:not(.hidden)[data-view="link-loading"] ~ #status::before {
+      content: ""; display: block; margin: 0 auto 20px;
+      width: 30px; height: 30px; border-radius: 50%;
+      border: 3px solid var(--accent-line-strong); border-top-color: var(--accent);
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      #status::before { animation: opening-share 1s linear infinite; }
+    }
+    @keyframes opening-share { to { transform: rotate(1turn); } }
+    #retry-link { display: none; }
+    #join-section:not(.hidden)[data-view="link-error"] ~ #retry-link { display: block; margin: 16px auto; }
     #password-section {
       position: fixed; inset: 0; z-index: 10; overflow: auto;
       padding: 70px 16px 40px;
@@ -370,9 +387,16 @@
         <button class="access-submit" type="submit">Continue <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button>
       </div>
     </form>
-    <script>if (/^\/[is]\/.+/.test(location.pathname)) document.getElementById('code').disabled = true</script>
-
-    <div id="status"></div>
+    <div id="status" role="status"></div>
+    <button id="retry-link" type="button" class="access-link" onclick="location.reload()">Try again</button>
+    <script>
+      const openingLink = /^\/[is]\/.+/.test(location.pathname)
+      document.getElementById('join-section').dataset.view = openingLink ? 'link-loading' : 'manual'
+      if (openingLink) {
+        document.getElementById('code').disabled = true
+        document.getElementById('status').textContent = 'Opening share...'
+      }
+    </script>
     <div id="download-warning" class="download-warning hidden" role="status" aria-live="polite"></div>
 
     <section id="verify-section" class="hidden">

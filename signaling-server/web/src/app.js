@@ -336,6 +336,7 @@ export function installSessionMessageHandler({
   showSection = () => {},
   isGalleryMode = () => galleryMode,
   onCancelDirect = () => {},
+  onFallback = () => {},
 }) {
   return {
     async handleMessage(msg) {
@@ -368,8 +369,10 @@ export function installSessionMessageHandler({
               relayConnect,
               onStatusChange: (s) => {
                 debugLog('connectTransferChannel status', { status: s })
-                if (s === 'falling-back-to-relay') onCancelDirect('falling back to relay')
-                else if (s === 'failed') onCancelDirect('direct connection failed')
+                if (s === 'falling-back-to-relay') {
+                  onCancelDirect('falling back to relay')
+                  onFallback()
+                } else if (s === 'failed') onCancelDirect('direct connection failed')
                 if (CONNECT_STATUS_MESSAGES[s]) updateStatus(CONNECT_STATUS_MESSAGES[s])
               },
             })
@@ -509,11 +512,28 @@ const updateStatus = (msg) => { $('status').textContent = msg }
 const showSection = (id) => $(id).classList.remove('hidden')
 const hideSection = (id) => $(id).classList.add('hidden')
 
+function showLinkView(view) {
+  const section = $('join-section')
+  if (!section.dataset?.view || section.dataset.view === 'manual') return
+  section.dataset.view = view
+  hideSection('password-section')
+  showSection('join-section')
+}
+
+function joinError(message) {
+  updateStatus(message)
+  showLinkView('link-error')
+}
+
 function join() {
   assertJoinNotActive(ws)
 
   const code = $('code').value.trim()
-  if (!code) return
+  if (!code) {
+    if ($('code').disabled) joinError('Invalid share link')
+    return
+  }
+  showLinkView('link-loading')
   sessionCode = code
   debugLog('join invoked', { code })
   updateStatus('Connecting...')
@@ -541,6 +561,7 @@ function join() {
     hideSection,
     showSection,
     isGalleryMode: () => galleryMode,
+    onFallback: () => showLinkView('link-loading'),
     onCancelDirect: (reason) => cancelDirectTransport(pc, reason),
   })
 
@@ -563,7 +584,7 @@ function join() {
             ws,
             onDirectChannel: (directChannel) => directChannelResolve(directChannel),
             onDirectFailure: () => {
-              updateStatus(relayQuotaExceeded ? quotaExceededMessage() : 'Connection lost')
+              joinError(relayQuotaExceeded ? quotaExceededMessage() : 'Connection lost')
               directChannelReject?.(new Error('PeerConnection failed'))
               void handleTransferClosure()
             },
@@ -578,6 +599,7 @@ function join() {
           await handleAccessMessage(msg)
           break
         case 'relay_policy':
+          showLinkView('link-loading')
           await sessionHandler.handleMessage(msg)
           break
 
@@ -601,18 +623,21 @@ function join() {
 
         case 'error':
           $('password-error').textContent = msg.message
-          updateStatus('Error: ' + msg.message)
+          joinError('Error: ' + msg.message)
           break
       }
     } catch (err) {
       console.error('[secure-relay] signaling message handler error:', err)
+      if (!isTransferChannelActive(transferChannels)) {
+        joinError(relayQuotaExceeded ? quotaExceededMessage() : err.message || 'Connection failed')
+      }
     }
   }
 
   ws.onerror = (event) => {
     if (isTransferChannelActive(transferChannels)) return
     debugLog('browser signaling WebSocket error', event)
-    updateStatus(relayQuotaExceeded ? quotaExceededMessage() : 'WebSocket error')
+    joinError(relayQuotaExceeded ? quotaExceededMessage() : 'WebSocket error')
   }
   ws.onclose = (event) => handleBrowserSignalingClose({ event, transferChannel: transferChannels, pc, resetUI, log: debugLog })
 }
@@ -785,7 +810,7 @@ async function handleAccessMessage(msg) {
       token = localStorage.getItem('pb_token')
     } catch {
       disconnectForAccount()
-      updateStatus('This share needs you to sign in. Allow site storage for this page, then reload.')
+      joinError('This share needs you to sign in. Allow site storage for this page, then reload.')
       return
     }
     if (!token) return requestSignIn()
@@ -1849,7 +1874,9 @@ async function submitPassword() {
   } catch {
     if (socket !== ws || challenge !== pending) return
     button.disabled = false
-    $('password-error').textContent = 'Could not unlock this share. Reload and try again over HTTPS.'
+    const message = 'Could not unlock this share. Reload and try again over HTTPS.'
+    $('password-error').textContent = message
+    if ($('password-section').classList.contains('hidden')) joinError(message)
   }
 }
 
@@ -2025,6 +2052,7 @@ function clearClosedTransferSession() {
   currentTransferMode = null
   $('connection-status').classList.add('hidden')
   $('connection-type').className = 'connection-badge'
+  if ($('join-section').dataset?.view === 'link-loading') joinError('Connection closed')
   showSection('join-section')
 }
 
@@ -2454,14 +2482,20 @@ if (typeof window !== 'undefined') {
       })
     }
     void initAccountMenu()
-    initFromURL()
-    if ($('code').value) join()
+    try {
+      initFromURL()
+      if ($('code').value) join()
+    } catch (err) {
+      joinError(err instanceof URIError ? 'Invalid share link' : 'Could not open this share.')
+      console.error('[secure-relay] share initialization failed:', err)
+    }
   })
 }
 
 export const __test = {
   detectPathMode,
   initFromURL,
+  join,
   setQuotaState({ exceeded, periodEnd }) {
     relayQuotaExceeded = exceeded
     quotaPeriodEnd = periodEnd
