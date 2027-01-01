@@ -47,6 +47,9 @@ test('the initial page opens share links before the module loads and keeps manua
   assert.match(html, /id="link-title">Opening share</)
   assert.match(html, /id="step-0" data-phase="active".*Contacting sender…/)
   assert.match(html, /id="deck-0" data-phase="active"/)
+  assert.match(html, /id="step-2" data-phase="waiting".*Establish connection/)
+  assert.match(html, /id="step-3" data-phase="hidden"/)
+  assert.match(html, /id="deck-3" data-phase="hidden"/)
   const script = html.match(/<form id="join-section"[\s\S]*?<script>([\s\S]*?)<\/script>/)[1]
   for (const pathname of ['/i/album', '/s/files', '/', '/s/']) {
     const fields = { 'join-section': { dataset: {} }, status: { textContent: '' }, code: { disabled: false } }
@@ -93,6 +96,8 @@ test('link errors stop loading and keep the server message after signaling close
   assert.equal(field('step-0').lastElementChild.textContent, 'Sender reached')
   assert.equal(field('step-1').lastElementChild.textContent, 'Negotiating…')
   assert.equal(field('deck-1').dataset.phase, 'active')
+  assert.equal(field('step-2').lastElementChild.textContent, 'Establish connection')
+  assert.equal(field('step-3').dataset.phase, 'hidden')
   socket.onclose({ code: 1006 })
   assert.equal(section.dataset.view, 'link-error')
   assert.equal(field('status').textContent, 'Connection closed')
@@ -254,20 +259,26 @@ for (const route of ['direct', 'relay-only', 'fallback']) {
       connectTransferChannel: async ({ onStatusChange }) => {
         if (route !== 'relay-only') {
           onStatusChange('connecting-direct')
-          check('done', 'done', 'active', 'waiting')
+          check('done', 'done', 'active', 'hidden')
           assert.equal(field('step-2').lastElementChild.textContent, 'Connecting directly…')
         }
-        if (route !== 'direct') {
-          const skipped = route === 'relay-only'
-          onStatusChange(skipped ? 'connecting-relay' : 'falling-back-to-relay')
-          check('done', 'done', skipped ? 'skipped' : 'miss', 'active')
-          assert.equal(field('step-2').lastElementChild.textContent, skipped ? 'Direct connection skipped' : 'Direct connection failed')
+        if (route === 'relay-only') {
+          onStatusChange('connecting-relay')
+          check('done', 'done', 'active', 'hidden')
+          assert.equal(field('step-2').lastElementChild.textContent, 'Connecting via relay…')
+        } else if (route === 'fallback') {
+          onStatusChange('falling-back-to-relay')
+          check('done', 'done', 'miss', 'active')
+          assert.equal(field('step-2').lastElementChild.textContent, 'Direct connection failed')
           assert.equal(field('step-3').lastElementChild.textContent, 'Connecting via relay…')
         }
         const mode = route === 'direct' ? 'direct' : 'relay'
         onStatusChange('connected-' + mode)
         assert.equal(field('link-title').textContent, 'Share connected')
-        check('done', 'done', { direct: 'done', 'relay-only': 'skipped', fallback: 'miss' }[route], mode === 'direct' ? 'skipped' : 'done')
+        if (route === 'fallback') check('done', 'done', 'miss', 'done')
+        else check('done', 'done', 'done', 'hidden')
+        const finalStep = field(route === 'fallback' ? 'step-3' : 'step-2')
+        assert.equal(finalStep.lastElementChild.textContent, mode === 'direct' ? 'Connected directly' : 'Connected via relay')
         return { mode, channel: fakeLaneSet() }
       },
       requestFileList() {},
@@ -278,6 +289,21 @@ for (const route of ['direct', 'relay-only', 'fallback']) {
     await controller.handleMessage({ type: 'relay_policy', relay_allowed: true, relay_only: route === 'relay-only' })
   })
 }
+
+test('a retry clears fallback and relay-only errors stay on the third step', t => {
+  const { field } = installPasswordFieldStub(t)
+  field('join-section').dataset.view = 'link-loading'
+  __test.showLinkPhase('falling-back-to-relay')
+  __test.showLinkPhase('contact')
+  assert.equal(field('step-2').lastElementChild.textContent, 'Establish connection')
+  assert.equal(field('step-3').dataset.phase, 'hidden')
+  assert.equal(field('deck-3').dataset.phase, 'hidden')
+  __test.showLinkPhase('connecting-relay', true)
+  assert.equal(field('step-2').lastElementChild.textContent, 'Relay unavailable')
+  assert.equal(field('deck-2').dataset.phase, 'miss')
+  assert.equal(field('step-3').dataset.phase, 'hidden')
+  assert.equal(field('deck-3').dataset.phase, 'hidden')
+})
 
 test('relay_policy with relay_allowed false preserves the quota-exceeded user message on direct failure', async () => {
   const statuses = []

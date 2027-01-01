@@ -516,22 +516,23 @@ const showSection = (id) => $(id).classList.remove('hidden')
 const hideSection = (id) => $(id).classList.add('hidden')
 
 const linkPhases = {
-  contact: ['active', 'waiting', 'waiting', 'waiting'],
-  negotiating: ['done', 'active', 'waiting', 'waiting'],
-  'connecting-direct': ['done', 'done', 'active', 'waiting'],
-  'connecting-relay': ['done', 'done', 'skipped', 'active'],
-  'falling-back-to-relay': ['done', 'done', 'miss', 'active'],
-  'connected-direct': ['done', 'done', 'done', 'skipped'],
-  'connected-relay': ['done', 'done', 'skipped', 'done'],
-  'connected-fallback': ['done', 'done', 'miss', 'done'],
+  contact: { sender: 'active', negotiation: 'waiting', connection: 'waiting' },
+  negotiating: { sender: 'done', negotiation: 'active', connection: 'waiting' },
+  'connecting-direct': { sender: 'done', negotiation: 'done', direct: 'active' },
+  'connecting-relay': { sender: 'done', negotiation: 'done', relay: 'active' },
+  'falling-back-to-relay': { sender: 'done', negotiation: 'done', direct: 'miss', relay: 'active' },
+  'connected-direct': { sender: 'done', negotiation: 'done', direct: 'done' },
+  'connected-relay': { sender: 'done', negotiation: 'done', relay: 'done' },
+  'connected-fallback': { sender: 'done', negotiation: 'done', direct: 'miss', relay: 'done' },
 }
 
-const linkLabels = [
-  { active: 'Contacting sender…', done: 'Sender reached', miss: 'Couldn’t reach sender' },
-  { waiting: 'Negotiate connection', active: 'Negotiating…', done: 'Connection negotiated', miss: 'Negotiation failed' },
-  { waiting: 'Try direct connection', active: 'Connecting directly…', done: 'Connected directly', miss: 'Direct connection failed', skipped: 'Direct connection skipped' },
-  { waiting: 'Connect via relay', active: 'Connecting via relay…', done: 'Connected via relay', miss: 'Relay unavailable', skipped: 'Relay not needed' },
-]
+const linkLabels = {
+  sender: { active: 'Contacting sender…', done: 'Sender reached', miss: 'Couldn’t reach sender' },
+  negotiation: { waiting: 'Negotiate connection', active: 'Negotiating…', done: 'Connection negotiated', miss: 'Negotiation failed' },
+  connection: { waiting: 'Establish connection' },
+  direct: { active: 'Connecting directly…', done: 'Connected directly', miss: 'Direct connection failed' },
+  relay: { active: 'Connecting via relay…', done: 'Connected via relay', miss: 'Relay unavailable' },
+}
 
 function showLinkPhase(phase, failed = false) {
   const section = $('join-section')
@@ -539,14 +540,17 @@ function showLinkPhase(phase, failed = false) {
   section.dataset.view = failed ? 'link-error' : 'link-loading'
   section.dataset.phase = phase
   const states = linkPhases[phase]
-  $('link-title').textContent = failed ? 'Couldn’t connect' : states.includes('active') ? 'Opening share' : 'Share connected'
-  states.forEach((state, index) => {
+  $('link-title').textContent = failed ? 'Couldn’t connect' : Object.values(states).includes('active') ? 'Opening share' : 'Share connected'
+  const steps = Object.entries(states)
+  for (let index = 0; index < 4; index++) {
+    let [step, state] = steps[index] ?? [null, 'hidden']
     if (failed && state === 'active') state = 'miss'
     const row = $('step-' + index)
     $('deck-' + index).dataset.phase = row.dataset.phase = state
-    row.firstElementChild.textContent = { active: '', done: '✓', miss: '!', skipped: '–' }[state] ?? index + 1
-    row.lastElementChild.textContent = linkLabels[index][state]
-  })
+    if (state === 'hidden') continue
+    row.firstElementChild.textContent = { active: '', done: '✓', miss: '!' }[state] ?? index + 1
+    row.lastElementChild.textContent = linkLabels[step][state]
+  }
   hideSection('password-section')
   showSection('join-section')
 }
