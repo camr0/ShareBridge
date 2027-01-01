@@ -243,3 +243,30 @@ test('a hedged last chunk repeats a lost ACK without repeating delivery', () => 
   assert.equal(deliveries, 1)
   rb.close()
 })
+
+test('future chunks cannot exceed the reorder gap or byte window', async () => {
+  for (const index of [1025, 513]) {
+    const rb = createBulkReorderBuffer({ onChunk: () => assert.fail('gap still open') })
+    const done = rb.waitForTotalChunks(1026)
+    const chunk = new Uint8Array(65536)
+    if (index === 513) {
+      for (let i = 1; i <= 512; i++) rb.push(i, chunk)
+      rb.push(512, chunk)
+    }
+    assert.throws(() => rb.push(index, chunk), RangeError)
+    await assert.rejects(done, RangeError)
+    assert.equal(rb.getStats().bufferedBytes, 0)
+  }
+})
+
+test('large downloads reuse the reorder budget after each gap closes', async () => {
+  let bytes = 0
+  const rb = createBulkReorderBuffer({ onChunk: chunk => { bytes += chunk.length } })
+  const chunk = new Uint8Array(65536)
+  for (let i = 0; i < 2048; i += 2) {
+    rb.push(i + 1, chunk)
+    rb.push(i, chunk)
+  }
+  await rb.waitForTotalChunks(2048)
+  assert.equal(bytes, 128 * 1024 * 1024)
+})

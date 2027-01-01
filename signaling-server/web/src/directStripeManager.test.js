@@ -304,3 +304,34 @@ test('only send operation-specific cancellation after the agent advertises it', 
   assert.deepEqual(JSON.parse(controlChannel.sent.at(-1)), { type: 'bulk_cancel', operation_id: '42' })
   mgr.close()
 })
+
+test('only negotiated auxiliary IDs can allocate peers, with one channel each', () => {
+  const peers = []
+  const mgr = createDirectStripeManager({
+    maxStripes: 2,
+    primaryBulkChannel: createFakeChannel(),
+    createPeerConnection() {
+      const pc = createFakePeerConnection({ deferRemoteDesc: true })
+      peers.push(pc)
+      return pc
+    },
+  })
+  for (const stripe_id of [0, -1, 1.5, '1', 2, 999, 1]) {
+    mgr.handleControlMessage({ type: 'stripe_offer', stripe_id, sdp: 'offer' })
+  }
+  assert.equal(peers.length, 1)
+  peers[0].ondatachannel({ channel: createFakeChannel() })
+  const extra = createFakeChannel()
+  peers[0].ondatachannel({ channel: extra })
+  assert.equal(extra.closed, true)
+  assert.equal(mgr.getOpenStripeCount(), 2)
+  mgr.handleControlMessage({ type: 'stripe_offer', stripe_id: 1, sdp: 'replacement' })
+  assert.equal(peers[0].closed, true)
+  assert.equal(peers.length, 2)
+  for (let i = 0; i < 129; i++) {
+    mgr.handleControlMessage({ type: 'stripe_ice', stripe_id: 1, candidate: { candidate: String(i) } })
+  }
+  assert.equal(peers[1].closed, true)
+  assert.equal(mgr.getOpenStripeCount(), 1)
+  mgr.close()
+})

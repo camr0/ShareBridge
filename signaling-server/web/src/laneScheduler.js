@@ -13,6 +13,8 @@ export const INTERACTIVE_MEDIA_QUEUE_CAP_BYTES = 512 * 1024;
 export const THUMBNAIL_QUEUE_CAP_BYTES = 2 * 1024 * 1024;
 export const BULK_QUEUE_CAP_BYTES = 256 * 1024;
 
+const MAX_PENDING_REQUESTS = 1024;
+const MAX_WAITING_BYTES = 16 * 1024 * 1024;
 const classes = [TRAFFIC_CLASS_CONTROL, TRAFFIC_CLASS_INTERACTIVE_MEDIA, TRAFFIC_CLASS_THUMBNAIL, TRAFFIC_CLASS_BULK];
 const caps = new Map([
   [TRAFFIC_CLASS_CONTROL, CONTROL_QUEUE_CAP_BYTES],
@@ -63,6 +65,9 @@ export class LaneScheduler {
     if (this.terminal) throw this.terminal;
     if (signal?.aborted) throw abortError();
 
+    if (this.queues.get(className).length + this.waiting.get(className).length >= MAX_PENDING_REQUESTS) {
+      throw new RangeError(`${className} queue request limit exceeded`);
+    }
     const completion = deferred();
     // Queue caps bound admitted payload bytes. A blocked payload remains caller-owned until enqueue.
     const request = { className, kind, payload, signal, completion, state: 'new', abortHandler: null };
@@ -86,10 +91,15 @@ export class LaneScheduler {
       this.enqueue(request);
       return Promise.resolve();
     }
+    const waiting = this.waiting.get(className);
+    const retained = waiting.reduce((sum, item) => sum + item.payload.buffer.byteLength, 0);
+    if (retained + request.payload.buffer.byteLength > MAX_WAITING_BYTES) {
+      throw new RangeError(`${className} waiting byte limit exceeded`);
+    }
     const admission = deferred();
     request.state = 'waiting';
     request.admission = admission;
-    this.waiting.get(className).push(request);
+    waiting.push(request);
     this.attachAbort(request);
     return admission.promise;
   }

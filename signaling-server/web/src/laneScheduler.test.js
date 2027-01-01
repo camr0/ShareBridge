@@ -232,3 +232,17 @@ test('abort after writer activation waits for writer completion', async () => {
   await active.promise; controller.abort(); let settled = false; sent.finally(() => { settled = true; }); await tick(); assert.equal(settled, false);
   gate.resolve(); await sent; assert.equal(settled, true); await scheduler.close();
 });
+
+test('backlogged lanes reject excess requests and release capacity after writes', async () => {
+  for (const [size, count] of [[1, 1024], [BULK_QUEUE_CAP_BYTES, 65]]) {
+    const gate = deferred();
+    const scheduler = new LaneScheduler({ write: () => gate.promise });
+    const send = () => scheduler.send({ className: TRAFFIC_CLASS_BULK, kind: FRAME_BINARY, payload: payload(1, size) });
+    const accepted = Array.from({ length: count }, send);
+    await assert.rejects(send(), RangeError);
+    gate.resolve();
+    await Promise.all(accepted);
+    await send();
+    await scheduler.close();
+  }
+});

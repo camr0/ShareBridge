@@ -1,3 +1,7 @@
+// The sender allows 32 MiB in flight, just over 512 full-size chunks.
+const MAX_REORDER_BYTES = 32 * 1024 * 1024
+const MAX_CHUNK_GAP = 1024
+
 export function createBulkReorderBuffer({
   operationId,
   onChunk,
@@ -148,6 +152,13 @@ export function createBulkReorderBuffer({
     }
     if (pending.has(chunkIndex)) {
       return undefined
+    }
+
+    if (chunkIndex > nextIndex && (chunkIndex - nextIndex > MAX_CHUNK_GAP ||
+      bufferedBytes + payload.byteLength > MAX_REORDER_BYTES)) {
+      const error = new RangeError('bulk reorder window exceeded')
+      terminate(error)
+      throw error
     }
 
     ensureAckTimer()

@@ -9,6 +9,9 @@ export async function createDownloadPipeline({
   onStateChange = () => {},
   onTerminalState = () => {},
 }) {
+  if (!Number.isSafeInteger(header.size) || header.size < 0) throw new RangeError('invalid download size')
+  // Album archives are generated on demand. Only the end frame has their exact size.
+  const streamedArchive = header.batch_id && header.size === 0
   const sink = await sinkFactory(header)
   const startedAt = now()
   let lastActivityAt = startedAt
@@ -53,7 +56,10 @@ export async function createDownloadPipeline({
         return
       }
 
-      receivedBytes += bytes.length
+      if (!streamedArchive && bytes.byteLength > header.size - receivedBytes) {
+        return fail('size-mismatch', 'Download exceeded advertised size')
+      }
+      receivedBytes += bytes.byteLength
       receivedChunkCount += 1
       lastActivityAt = now()
       let appendResult

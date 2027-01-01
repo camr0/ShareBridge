@@ -23,6 +23,8 @@ export const MAX_RELAY_PAYLOAD_BYTES = MAX_FRAME_PAYLOAD - 1 - NOISE_AEAD_OVERHE
 // A Noise message is at most 65535 bytes including the tag; one byte is the lane header.
 export const MAX_RECORD_PAYLOAD_BYTES = 65535 - NOISE_AEAD_OVERHEAD_BYTES - 1
 const MAX_FRAGMENTS = Math.ceil(MAX_RELAY_PAYLOAD_BYTES / MAX_RECORD_PAYLOAD_BYTES)
+const MAX_PENDING_RECEIVE_BYTES = 32 * 1024 * 1024
+const MAX_PENDING_RECORDS = 2048
 const MORE_FRAGMENTS = 0x80
 
 function debugLog(...args) {
@@ -52,6 +54,8 @@ export class SecureRelayChannel {
     this._channelSet = null
     this.ready = null
     this._closed = false
+    this._pendingReceiveBytes = 0
+    this._pendingRecords = 0
     this._receiveChain = Promise.resolve()
     this.readyState = 'connecting'
     this.bufferedAmount = 0
@@ -116,6 +120,13 @@ export class SecureRelayChannel {
 
   _handleMessage = (event) => {
     if (this._closed) return
+    const bytes = event.data?.byteLength
+    if (!(event.data instanceof ArrayBuffer) || bytes < 5) return this._closeAll('expected binary relay frame')
+    if (this._pendingRecords >= MAX_PENDING_RECORDS || this._pendingReceiveBytes + bytes > MAX_PENDING_RECEIVE_BYTES) {
+      return this._closeAll('relay receive queue limit exceeded')
+    }
+    this._pendingReceiveBytes += bytes
+    this._pendingRecords++
     this._receiveChain = this._receiveChain
       .then(() => {
         if (this._closed) return undefined
@@ -126,12 +137,15 @@ export class SecureRelayChannel {
         console.error('[secure-relay] receive sequence error:', error)
         this._closeAll(error)
       })
+      .finally(() => {
+        this._pendingReceiveBytes -= bytes
+        this._pendingRecords--
+      })
   }
 
   _processMessage = async (event) => {
     if (this._closed) return
     const { data } = event
-    if (!(data instanceof ArrayBuffer) || data.byteLength < 5) throw new Error('expected binary relay frame')
     const view = new DataView(data)
     const kind = view.getUint8(0)
     const length = view.getUint32(1)

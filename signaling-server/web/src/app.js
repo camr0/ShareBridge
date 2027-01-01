@@ -53,6 +53,8 @@ let completionTimeoutMs = 60_000
 // while the matching control header catches up.
 const EARLY_FRAME_MAX_BYTES = (5 * 1024 * 1024) + (64 * 1024)
 const EARLY_FRAME_COALESCE_BYTES = 64 * 1024
+const MAX_PENDING_BULK_BYTES = 64 * 1024 * 1024
+const MAX_PENDING_BULK_FRAMES = 2048
 const EARLY_FRAME_MAX_COUNT = 128
 const EARLY_FRAME_MAX_OPERATIONS = 128
 let earlyFrameTtlMs = 5000
@@ -423,6 +425,8 @@ function attachTransferChannel({
   let controlChain = Promise.resolve()
   let mediaChain = Promise.resolve()
   let bulkChain = null
+  let pendingBulkBytes = 0
+  let pendingBulkFrames = 0
 
   const handleLaneError = (err) => {
     if (!isCurrentSession()) return
@@ -432,9 +436,18 @@ function attachTransferChannel({
 
   const dispatchBulkMessage = (event) => {
     if (!isCurrentSession()) return
+    const bytes = event.data?.byteLength
+    if (!Number.isSafeInteger(bytes) || pendingBulkFrames >= MAX_PENDING_BULK_FRAMES ||
+      pendingBulkBytes + bytes > MAX_PENDING_BULK_BYTES) {
+      return handleLaneError(new RangeError('bulk receive queue limit exceeded'))
+    }
     const run = () => processBulkMessage(event, { isCurrentSession })
     const track = (promise) => {
+      pendingBulkBytes += bytes
+      pendingBulkFrames++
       const chained = promise.catch(handleLaneError).finally(() => {
+        pendingBulkBytes -= bytes
+        pendingBulkFrames--
         if (bulkChain === chained) bulkChain = null
       })
       bulkChain = chained
