@@ -1158,3 +1158,31 @@ func TestSecureRelayHandshakeTimesOutWithBackgroundContext(t *testing.T) {
 		t.Fatalf("handshake took %s, expected prompt timeout", elapsed)
 	}
 }
+
+func TestSecureRelayDefaultHandshakeTimeoutCoversFallbackWindow(t *testing.T) {
+	const (
+		serverPendingWaitWindow = 45 * time.Second
+		browserDirectTimeout    = 10 * time.Second
+	)
+	ch, err := NewSecureRelayChannel(SecureRelayConfig{
+		RelayURL:      "ws://relay.test",
+		RelayJWT:      "token",
+		StaticPrivate: mustGenerateKey(),
+	})
+	if err != nil {
+		t.Fatalf("NewSecureRelayChannel: %v", err)
+	}
+	got := ch.handshakeTimeout()
+	if got != DefaultHandshakeTimeout {
+		t.Fatalf("handshakeTimeout() = %s, want %s", got, DefaultHandshakeTimeout)
+	}
+	if got <= serverPendingWaitWindow {
+		t.Fatalf("default handshake timeout %s must exceed server pending wait window %s", got, serverPendingWaitWindow)
+	}
+	if got <= browserDirectTimeout {
+		t.Fatalf("default handshake timeout %s must exceed browser direct timeout %s", got, browserDirectTimeout)
+	}
+	if defaultHandshakeWriteTimeout <= 0 || defaultHandshakeWriteTimeout >= got {
+		t.Fatalf("defaultHandshakeWriteTimeout %s must be positive and shorter than %s", defaultHandshakeWriteTimeout, got)
+	}
+}

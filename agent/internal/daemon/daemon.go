@@ -41,7 +41,8 @@ const (
 	// Per-attempt timeout for signaling reconnect dials.
 	signalingDialTimeout = 15 * time.Second
 	// Bounds relay WebSocket dial, hello write, and Noise handshake.
-	relayStartTimeout = 20 * time.Second
+	// Exceeds relaychannel.DefaultHandshakeTimeout (60s) to leave room for dial and hello.
+	relayStartTimeout = 75 * time.Second
 )
 
 // ErrShareNotFound means the share was removed, for example by the Immich poller.
