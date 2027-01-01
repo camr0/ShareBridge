@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/types"
 	"golang.org/x/crypto/bcrypt"
@@ -106,12 +107,14 @@ func APIKeyAuth(app core.App) func(http.Handler) http.Handler {
 				return
 			}
 
-			// Update last_used_at timestamp
-			record.Set("last_used_at", types.NowDateTime())
-			if err := app.Save(record); err != nil {
+			// Update only last_used_at for active keys so a concurrent revocation
+			// during bcrypt verification cannot be overwritten by a stale save.
+			if active, err := updateAPIKeyLastUsed(app, record.Id, types.NowDateTime()); err != nil {
 				// Log but don't fail the request - the key is valid
-				// In production, you might want to log this error
 				_ = err
+			} else if !active {
+				http.Error(w, `{"error":"api_key inactive"}`, http.StatusUnauthorized)
+				return
 			}
 
 			// Get account_id from the relation field
@@ -131,6 +134,23 @@ func APIKeyAuth(app core.App) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+// updateAPIKeyLastUsed updates last_used_at only if the key is still active,
+// avoiding overwriting a concurrent revocation with a stale record save.
+func updateAPIKeyLastUsed(app core.App, id string, now types.DateTime) (bool, error) {
+	res, err := app.DB().
+		NewQuery(`UPDATE api_keys SET last_used_at = {:now} WHERE id = {:id} AND is_active = true`).
+		Bind(dbx.Params{"now": now, "id": id}).
+		Execute()
+	if err != nil {
+		return false, err
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return true, nil
+	}
+	return rows > 0, nil
 }
 
 // splitAPIKey parses the API key format <record_id>.<secret>

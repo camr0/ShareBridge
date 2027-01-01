@@ -3,10 +3,13 @@ package handler
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
+	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -96,4 +99,172 @@ func TestRotateAPIKey_TransfersSessionsAndRevokesOldKey(t *testing.T) {
 	sessionRecord, err := app.FindRecordById("sessions", session.Id)
 	require.NoError(t, err)
 	assert.Equal(t, response.ID, sessionRecord.GetString("api_key_id"))
+}
+
+func TestCreateAPIKey_EnforcesActiveKeyCapPerAccount(t *testing.T) {
+	app, cleanup := setupAgentTestApp(t)
+	defer cleanup()
+
+	alice, err := createTestUser(app, "alice-cap@example.com")
+	require.NoError(t, err)
+	bob, err := createTestUser(app, "bob-cap@example.com")
+	require.NoError(t, err)
+
+	callCreate := func(user *core.Record, label string) *httptest.ResponseRecorder {
+		body := fmt.Sprintf(`{"label":%q}`, label)
+		req := httptest.NewRequest(http.MethodPost, "/api/keys", bytes.NewBufferString(body))
+		rec := httptest.NewRecorder()
+		ev := new(core.RequestEvent)
+		ev.App = app
+		ev.Request = req
+		ev.Response = rec
+		ev.Auth = user
+		require.NoError(t, CreateAPIKey(app)(ev))
+		return rec
+	}
+
+	var createdIDs []string
+	for i := 1; i <= maxActiveAPIKeys; i++ {
+		rec := callCreate(alice, fmt.Sprintf("key-%d", i))
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var resp CreateAPIKeyResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		createdIDs = append(createdIDs, resp.ID)
+	}
+
+	// 6th active key for alice is rejected with 409 and does not create a record.
+	rec := callCreate(alice, "key-6")
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	var errResp map[string]string
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+	assert.Equal(t, errMaxActiveAPIKeys.Error(), errResp["error"])
+
+	activeCount, err := app.CountRecords("api_keys", dbx.HashExp{"account_id": alice.Id, "is_active": true})
+	require.NoError(t, err)
+	assert.Equal(t, int64(maxActiveAPIKeys), activeCount)
+
+	// Another account can still create keys independently.
+	bobRec := callCreate(bob, "bob-key-1")
+	require.Equal(t, http.StatusCreated, bobRec.Code, bobRec.Body.String())
+
+	// Revoking one active key frees a slot for alice.
+	revokeReq := httptest.NewRequest(http.MethodDelete, "/api/keys/"+createdIDs[0], nil)
+	revokeReq.SetPathValue("id", createdIDs[0])
+	revokeRec := httptest.NewRecorder()
+	revokeEv := new(core.RequestEvent)
+	revokeEv.App = app
+	revokeEv.Request = revokeReq
+	revokeEv.Response = revokeRec
+	revokeEv.Auth = alice
+	require.NoError(t, RevokeAPIKey(app, hub.New())(revokeEv))
+	require.Equal(t, http.StatusOK, revokeRec.Code, revokeRec.Body.String())
+
+	replacementRec := callCreate(alice, "key-replacement")
+	require.Equal(t, http.StatusCreated, replacementRec.Code, replacementRec.Body.String())
+
+	activeCount, err = app.CountRecords("api_keys", dbx.HashExp{"account_id": alice.Id, "is_active": true})
+	require.NoError(t, err)
+	assert.Equal(t, int64(maxActiveAPIKeys), activeCount)
+}
+
+func TestRotateAPIKey_SucceedsWhenAccountAtActiveKeyCap(t *testing.T) {
+	app, cleanup := setupAgentTestApp(t)
+	defer cleanup()
+
+	alice, err := createTestUser(app, "alice-rotate-cap@example.com")
+	require.NoError(t, err)
+
+	var keys []*core.Record
+	for i := 1; i <= maxActiveAPIKeys; i++ {
+		key, err := createTestAPIKey(app, alice.Id, fmt.Sprintf("secret-%d", i))
+		require.NoError(t, err)
+		keys = append(keys, key)
+	}
+
+	targetKey := keys[0]
+	req := httptest.NewRequest(http.MethodPost, "/api/keys/"+targetKey.Id+"/rotate", nil)
+	req.SetPathValue("id", targetKey.Id)
+	rec := httptest.NewRecorder()
+
+	ev := new(core.RequestEvent)
+	ev.App = app
+	ev.Request = req
+	ev.Response = rec
+	ev.Auth = alice
+
+	require.NoError(t, RotateAPIKey(app, hub.New())(ev))
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+	activeCount, err := app.CountRecords("api_keys", dbx.HashExp{"account_id": alice.Id, "is_active": true})
+	require.NoError(t, err)
+	assert.Equal(t, int64(maxActiveAPIKeys), activeCount)
+
+	oldKeyRecord, err := app.FindRecordById("api_keys", targetKey.Id)
+	require.NoError(t, err)
+	assert.False(t, oldKeyRecord.GetBool("is_active"))
+}
+
+func TestRotateAPIKey_ConcurrentRotationsDoNotExceedCap(t *testing.T) {
+	app, cleanup := setupAgentTestApp(t)
+	defer cleanup()
+
+	alice, err := createTestUser(app, "alice-concurrent-rotate@example.com")
+	require.NoError(t, err)
+
+	var keys []*core.Record
+	for i := 1; i <= maxActiveAPIKeys; i++ {
+		key, err := createTestAPIKey(app, alice.Id, fmt.Sprintf("secret-%d", i))
+		require.NoError(t, err)
+		keys = append(keys, key)
+	}
+
+	targetKey := keys[0]
+	sessionHub := hub.New()
+
+	const workers = 5
+	start := make(chan struct{})
+	codes := make([]int, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			req := httptest.NewRequest(http.MethodPost, "/api/keys/"+targetKey.Id+"/rotate", nil)
+			req.SetPathValue("id", targetKey.Id)
+			rec := httptest.NewRecorder()
+
+			ev := new(core.RequestEvent)
+			ev.App = app
+			ev.Request = req
+			ev.Response = rec
+			ev.Auth = alice
+
+			if err := RotateAPIKey(app, sessionHub)(ev); err != nil {
+				codes[idx] = http.StatusInternalServerError
+				return
+			}
+			codes[idx] = rec.Code
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	created, badRequest := 0, 0
+	for _, code := range codes {
+		switch code {
+		case http.StatusCreated:
+			created++
+		case http.StatusBadRequest:
+			badRequest++
+		default:
+			t.Fatalf("unexpected status code %d (all: %v)", code, codes)
+		}
+	}
+	assert.Equal(t, 1, created, "only one concurrent rotation should succeed")
+	assert.Equal(t, workers-1, badRequest, "remaining concurrent rotations should see key already revoked")
+
+	activeCount, err := app.CountRecords("api_keys", dbx.HashExp{"account_id": alice.Id, "is_active": true})
+	require.NoError(t, err)
+	assert.Equal(t, int64(maxActiveAPIKeys), activeCount)
 }
