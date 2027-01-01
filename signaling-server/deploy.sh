@@ -86,17 +86,20 @@ echo -e "${YELLOW}Creating application directory...${NC}"
 mkdir -p /opt/sharebridge/signaling-server
 cd /opt/sharebridge/signaling-server
 
-# Generate secrets (save these!)
-echo -e "${YELLOW}Generating secrets...${NC}"
-RELAY_JWT_SECRET=$(openssl rand -base64 32)
-SIGNING_KEY=$(openssl rand -base64 32)
-
-# Create .env file
-cat > .env <<EOF
+# Keep existing keys on reruns and restrict new credentials before writing them.
+if [ -e .env ]; then
+    chmod 600 .env
+else
+    set +x
+    env_file=$(mktemp .env.XXXXXX)
+    trap 'rm -f "$env_file"' EXIT
+    RELAY_JWT_SECRET=$(openssl rand -base64 32)
+    SIGNING_KEY=$(openssl rand -base64 32)
+    cat > "$env_file" <<EOF
 # ShareBridge Signaling Server Configuration
 SIGNING_KEY=${SIGNING_KEY}
 RELAY_JWT_SECRET=${RELAY_JWT_SECRET}
-DB_PATH=/data/sharebridge.db
+DATA_DIR=/data/pb_data
 MAX_SESSIONS=1000
 SESSION_TTL=24h
 LOG_LEVEL=info
@@ -105,6 +108,9 @@ STUN_URL=stun:stun.cloudflare.com:3478
 # Relay pending wait window (how long relay waits for peer before giving up)
 RELAY_PENDING_WAIT_WINDOW=30s
 EOF
+    mv "$env_file" .env
+    trap - EXIT
+fi
 
 # Create docker-compose.yml
 cat > docker-compose.yml <<'EOF'
@@ -121,7 +127,7 @@ services:
       - SIGNING_KEY=${SIGNING_KEY}
       - MAX_SESSIONS=${MAX_SESSIONS:-1000}
       - SESSION_TTL=${SESSION_TTL:-24h}
-      - DB_PATH=/data/sharebridge.db
+      - DATA_DIR=/data/pb_data
       - RELAY_JWT_SECRET=${RELAY_JWT_SECRET}
       - RELAY_PENDING_WAIT_WINDOW=${RELAY_PENDING_WAIT_WINDOW:-30s}
       - STUN_URL=${STUN_URL:-stun:stun.cloudflare.com:3478}
@@ -165,8 +171,7 @@ relay.share.example.com {
 EOF
 
 echo -e "${YELLOW}Setting correct permissions...${NC}"
-chown -R root:root /opt/sharebridge
-chmod 600 .env
+chown root:root .env
 
 # Create systemd service for docker-compose
 cat > /etc/systemd/system/sharebridge-signaling.service <<'EOF'
@@ -201,7 +206,7 @@ systemctl daemon-reload
 systemctl enable sharebridge-signaling
 
 # Create a setup reminder file
-cat > /opt/sharebridge/SETUP.md <<EOF
+cat > /opt/sharebridge/SETUP.md <<'EOF'
 # ShareBridge Signaling Server - Post-Install Steps
 
 ## 1. Configure your domain
@@ -218,16 +223,16 @@ Point your domain's A record to this server's IP address.
 **Relay Security Considerations:**
 The relay subdomain uses a separate TLS certificate (not Cloudflare origin certificates) and exposes the VPS IP address. This is intentional and acceptable because:
 1. **Authentication required**: Relay connections require valid JWT tokens from the signaling server
-2. **Encrypted payload**: Relay traffic is encrypted end-to-end (\`Noise_NK_25519_AESGCM_SHA256\`); the relay server cannot read content
+2. **Encrypted payload**: Relay traffic is encrypted end-to-end (`Noise_NK_25519_AESGCM_SHA256`); the relay server cannot read content
 3. **No origin exposure**: The main sharebridge.app site remains behind Cloudflare's orange cloud with origin certificates
 4. **Rate limiting**: JWT validation provides authentication gating; consider additional UFW rate limits if needed
 
-To add Cloudflare DDoS protection back to the relay (optional, costs \$5/mo for Spectrum):
+To add Cloudflare DDoS protection back to the relay (optional, costs $5/mo for Spectrum):
    - Enable Cloudflare Spectrum for the relay subdomain (proxies TCP/WebSocket traffic)
    - Update Caddy to use Cloudflare origin certificates for relay subdomain
 
 ## 3. Build and start the signaling server
-\`\`\`bash
+```bash
 cd /opt/sharebridge/signaling-server
 
 # Build the Docker image (or pull from registry)
@@ -235,10 +240,10 @@ cd /opt/sharebridge/signaling-server
 
 # Start services
 systemctl start sharebridge-signaling
-\`\`\`
+```
 
 ## 4. Verify everything is running
-\`\`\`bash
+```bash
 # Check containers
 docker-compose ps
 
@@ -250,13 +255,9 @@ systemctl status caddy
 
 # Test health endpoint
 curl https://your-domain.com/healthz
-\`\`\`
+```
 
-## 5. Get your secrets (save these somewhere secure!)
-Signing Key:   ${SIGNING_KEY}
-Relay JWT Secret: ${RELAY_JWT_SECRET}
-
-## 6. Security checklist
+## 5. Security checklist
 - [ ] SSH key-only auth (no passwords)
 - [ ] UFW enabled and configured
 - [ ] fail2ban running
@@ -287,10 +288,6 @@ echo -e "${GREEN}Deployment script completed!${NC}"
 echo -e "${GREEN}================================================${NC}"
 echo ""
 echo -e "${YELLOW}IMPORTANT: Read /opt/sharebridge/SETUP.md for next steps${NC}"
-echo ""
-echo "Your secrets (SAVE THESE):"
-echo "  Signing Key:      ${SIGNING_KEY}"
-echo "  Relay JWT Secret: ${RELAY_JWT_SECRET}"
 echo ""
 echo "Next steps:"
 echo "  1. Configure your domain in /etc/caddy/Caddyfile"
