@@ -622,7 +622,7 @@ func TestDownloadArchiveBoundsHTTPErrorBody(t *testing.T) {
 func TestGetThumbnailBuildsAssetURLAndStreamsBody(t *testing.T) {
 	body := []byte("thumb-bytes")
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, "/api/assets/asset%2Fwith%20space/thumbnail", r.URL.EscapedPath())
+		require.Equal(t, "/api/assets/asset-thumb_1/thumbnail", r.URL.EscapedPath())
 		require.Equal(t, "sharekey", r.URL.Query().Get("key"))
 		_, _ = w.Write(body)
 	}))
@@ -631,7 +631,7 @@ func TestGetThumbnailBuildsAssetURLAndStreamsBody(t *testing.T) {
 	client, err := New(Config{BaseURL: ts.URL, AllowedHost: mustHost(t, ts.URL), ShareKey: "sharekey"})
 	require.NoError(t, err)
 	var got bytes.Buffer
-	n, err := client.GetThumbnail(t.Context(), "asset/with space", &got)
+	n, err := client.GetThumbnail(t.Context(), "asset-thumb_1", &got)
 	require.NoError(t, err)
 	require.Equal(t, int64(len(body)), n)
 	require.Equal(t, body, got.Bytes())
@@ -658,7 +658,7 @@ func TestGetPreviewBuildsAssetThumbnailURLAndStreamsBody(t *testing.T) {
 func TestGetFileBuildsAssetURLAndStreamsBody(t *testing.T) {
 	body := []byte("file-bytes")
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, "/api/assets/asset%2Fwith%20space/original", r.URL.EscapedPath())
+		require.Equal(t, "/api/assets/asset-file_1/original", r.URL.EscapedPath())
 		require.Equal(t, "sharekey", r.URL.Query().Get("key"))
 		_, _ = w.Write(body)
 	}))
@@ -667,10 +667,181 @@ func TestGetFileBuildsAssetURLAndStreamsBody(t *testing.T) {
 	client, err := New(Config{BaseURL: ts.URL, AllowedHost: mustHost(t, ts.URL), ShareKey: "sharekey"})
 	require.NoError(t, err)
 	var got bytes.Buffer
-	n, err := client.GetFile(t.Context(), "asset/with space", &got)
+	n, err := client.GetFile(t.Context(), "asset-file_1", &got)
 	require.NoError(t, err)
 	require.Equal(t, int64(len(body)), n)
 	require.Equal(t, body, got.Bytes())
+}
+
+func TestAssetIDValidationRejectsUnsafeIDs(t *testing.T) {
+	hits := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		http.Error(w, "unexpected request", http.StatusInternalServerError)
+	}))
+	defer ts.Close()
+
+	client, err := New(Config{BaseURL: ts.URL, AllowedHost: mustHost(t, ts.URL), ShareKey: "sharekey"})
+	require.NoError(t, err)
+
+	invalidIDs := []string{
+		"",
+		".",
+		"..",
+		"../secret",
+		"asset/with space",
+		"a/b",
+		`a\b`,
+		"id?key=override",
+		"id#frag",
+		"id\nline",
+		"%2e%2e",
+		"asset.jpg",
+		strings.Repeat("a", 129),
+	}
+
+	for _, id := range invalidIDs {
+		t.Run(fmt.Sprintf("id=%q", id), func(t *testing.T) {
+			var buf bytes.Buffer
+			_, err := client.GetThumbnail(t.Context(), id, &buf)
+			require.Error(t, err)
+			_, err = client.GetPreview(t.Context(), id, &buf)
+			require.Error(t, err)
+			_, err = client.GetAssetInfo(t.Context(), id)
+			require.Error(t, err)
+			_, err = client.GetFile(t.Context(), id, &buf)
+			require.Error(t, err)
+			_, err = client.GetVideoPlayback(t.Context(), id, &buf)
+			require.Error(t, err)
+			_, err = client.GetVideoPlaybackRange(t.Context(), id, 10, &buf)
+			require.Error(t, err)
+			_, err = client.HeadVideoPlayback(t.Context(), id)
+			require.Error(t, err)
+		})
+	}
+	require.Zero(t, hits, "invalid asset IDs must never trigger upstream HTTP requests")
+	require.NoError(t, validateAssetID("d9e585b3-ffc2-4f23-972c-662d5d5332c3"))
+	require.NoError(t, validateAssetID("Asset_123-xyz"))
+}
+
+func TestGetVideoPlaybackRangeValidatesStatusAndContentRange(t *testing.T) {
+	tests := []struct {
+		name         string
+		startOffset  int64
+		status       int
+		contentRange string
+		body         string
+		wantErr      string
+	}{
+		{
+			name:        "200 OK rejected when startOffset > 0",
+			startOffset: 5,
+			status:      http.StatusOK,
+			body:        "0123456789",
+			wantErr:     "expected HTTP 206",
+		},
+		{
+			name:        "missing Content-Range rejected",
+			startOffset: 5,
+			status:      http.StatusPartialContent,
+			body:        "56789",
+			wantErr:     "invalid Content-Range",
+		},
+		{
+			name:         "mismatched start offset rejected",
+			startOffset:  5,
+			status:       http.StatusPartialContent,
+			contentRange: "bytes 0-9/10",
+			body:         "0123456789",
+			wantErr:      "unexpected Content-Range start 0",
+		},
+		{
+			name:         "malformed unit rejected",
+			startOffset:  5,
+			status:       http.StatusPartialContent,
+			contentRange: "items 5-9/10",
+			body:         "56789",
+			wantErr:      "invalid Content-Range",
+		},
+		{
+			name:         "unsatisfied wildcard range rejected",
+			startOffset:  5,
+			status:       http.StatusPartialContent,
+			contentRange: "bytes */10",
+			wantErr:      "invalid Content-Range",
+		},
+		{
+			name:         "reversed bounds rejected",
+			startOffset:  5,
+			status:       http.StatusPartialContent,
+			contentRange: "bytes 5-4/10",
+			wantErr:      "invalid Content-Range",
+		},
+		{
+			name:         "end past total rejected",
+			startOffset:  5,
+			status:       http.StatusPartialContent,
+			contentRange: "bytes 5-10/10",
+			wantErr:      "invalid Content-Range",
+		},
+		{
+			name:         "valid 206 with exact total succeeds",
+			startOffset:  5,
+			status:       http.StatusPartialContent,
+			contentRange: "bytes 5-9/10",
+			body:         "56789",
+		},
+		{
+			name:         "valid 206 with unknown total succeeds",
+			startOffset:  5,
+			status:       http.StatusPartialContent,
+			contentRange: "bytes 5-9/*",
+			body:         "56789",
+		},
+		{
+			name:        "416 returns range not satisfiable",
+			startOffset: 50,
+			status:      http.StatusRequestedRangeNotSatisfiable,
+			wantErr:     "range not satisfiable",
+		},
+		{
+			name:        "startOffset 0 accepts 200 OK without Content-Range",
+			startOffset: 0,
+			status:      http.StatusOK,
+			body:        "0123456789",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tt.startOffset > 0 {
+					require.Equal(t, fmt.Sprintf("bytes=%d-", tt.startOffset), r.Header.Get("Range"))
+				} else {
+					require.Empty(t, r.Header.Get("Range"))
+				}
+				if tt.contentRange != "" {
+					w.Header().Set("Content-Range", tt.contentRange)
+				}
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer ts.Close()
+
+			client, err := New(Config{BaseURL: ts.URL, AllowedHost: mustHost(t, ts.URL), ShareKey: "sharekey"})
+			require.NoError(t, err)
+			var got bytes.Buffer
+			n, err := client.GetVideoPlaybackRange(t.Context(), "asset-vid", tt.startOffset, &got)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				require.Zero(t, got.Len())
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, int64(len(tt.body)), n)
+			require.Equal(t, tt.body, got.String())
+		})
+	}
 }
 
 func TestGetVideoPlaybackBuildsURLAndStreamsBody(t *testing.T) {
