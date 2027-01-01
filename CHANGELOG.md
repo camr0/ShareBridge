@@ -7,6 +7,36 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-31
+
+### Upgrade notes
+
+- **Immich poll interval:** new deployments now default `IMMICH_POLL_INTERVAL` to `5` seconds (down from `30`). Existing deployments with `immich_poll_interval: 30` persisted in `config.json` or `IMMICH_POLL_INTERVAL=30` in the environment keep their configured value until updated.
+- **Agent container user:** the agent container now runs as non-root user `sharebridge` (`10001:10001`) with automatic ownership migration for existing `/root/.sharebridge` (or `$SHAREBRIDGE_DATA_DIR`) volumes on startup.
+
+### Added
+
+- Unauthenticated `GET /health` endpoint on the agent admin UI (loopback `Host`-validated) and a non-root, read-only Docker `HEALTHCHECK`.
+- Account-wide active API key cap of 5 per account (`409 Conflict` at cap) on `POST /api/keys`, with migration `8_lock_api_keys_writes.go` locking direct PocketBase collection create/update writes.
+- Retry guidance on missing Immich `/i/{key}` 404 pages ("wait 5 seconds and try again") while preserving the existing message for known-expired links.
+- TLA+ formal verification specifications and runner (`formal/`) covering relay fallback, signaling lifecycle, download quotas, multilane DRR scheduling, and relay noise.
+
+### Changed
+
+- Switched Google and GitHub OAuth sign-in, sign-up, and account linking to same-tab redirects, fixing iPhone Safari popup/`window.opener` failures.
+- Defaulted the agent Immich poll interval to `5` seconds across config loading, daemon fallback, Docker Compose, and docs.
+- Pinned the agent runtime base image to `alpine:3.25` and dropped root privileges via `su-exec`.
+- Updated agent Go dependencies (`coder/websocket` `v1.8.14` → `v1.8.17`, `chromedp` `v0.16.0` → `v0.25.0`) and migrated benchmark/e2e call sites to `chromedp`'s generic API.
+
+### Fixed
+
+- Hardened OAuth callback and account linking: added `Referrer-Policy: no-referrer`, redacted `code`/`state` query params from activity logs, rejected expired/mismatched linking headers before mutation, and prevented in-flight link callbacks from overwriting a concurrent logout or account switch in `localStorage`.
+- Closed API key cap bypasses on concurrent key rotations (serialized inside transaction) and prevented auth middleware `last_used_at` updates from reactivating concurrently revoked keys.
+
+### Removed
+
+- Dead code and obsolete leftovers across the agent, signaling server, web client, and tests (unused `cloudwebdav` client, incompatible SCTP fork experiments, unused TURN package/config, unreachable helpers, and superseded micro-benchmarks).
+
 ## [0.12.0] - 2026-12-24
 
 ### Upgrade notes
@@ -192,7 +222,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Relay payloads are end-to-end encrypted between the browser and agent; the signaling server does not receive plaintext file or media contents.
 - Protected Immich passwords are validated by the agent and are not persisted by ShareBridge.
 
-[Unreleased]: https://github.com/camr0/ShareBridge/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/camr0/ShareBridge/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/camr0/ShareBridge/compare/v0.12.0...v0.13.0
+[0.12.0]: https://github.com/camr0/ShareBridge/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/camr0/ShareBridge/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/camr0/ShareBridge/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/camr0/ShareBridge/compare/v0.8.1...v0.9.0
