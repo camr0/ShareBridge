@@ -24,11 +24,17 @@ export RELEASE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/sharebridge-release.XXXXXXXX")"
 echo "$RELEASE_DIR"
 python3 scripts/test_release.py template
 cp docs/design/retro-theme.png docs/design/sharebridge-paper.png "$RELEASE_DIR/originals/"
+ffmpeg -f lavfi -i "testsrc2=size=1280x720:rate=30:duration=20,noise=alls=100:allf=t" \
+  -c:v libx264 -preset ultrafast -pix_fmt yuv420p -b:v 60M -minrate 60M -maxrate 60M -bufsize 60M \
+  "$RELEASE_DIR/originals/large-video.mp4"
+ls -l "$RELEASE_DIR/originals/"
 ```
 
-Use a staging agent and signaling/web server built from that SHA. Verify their revisions before testing. Use a second LAN host for the agent so discovery crosses machines. Keep default browser privacy settings and UDP pacing enabled. Use HTTPS and a disposable test account. OAuth provider sign-in is optional.
+Confirm the video is larger than 100 MiB (104857600 bytes). Mobile Safari downloads anything that size or larger through a separate streaming path, which the two images alone never reach.
 
-Prepare an OpenCloud file share for `retro-theme.png` and a downloadable Immich album containing both originals with filenames intact. Use dedicated staging shares for Direct and Relay, or switch only the test shares between modes and reconnect. In the agent, confirm Direct allows WebRTC and Relay forces relay-only. Keep private URLs and credentials out of reports. If staging is unavailable, run `make test-release-local` and report the matrix as blocked.
+Use a staging agent and signaling/web server built from that SHA. Verify their revisions before testing. Use the full-SHA image tag for the agent container, and `go version -m <binary>` for a binary built from the checkout (`vcs.revision` must match and `vcs.modified` must be `false`). Use a second LAN host for the agent so discovery crosses machines. Keep default browser privacy settings and UDP pacing enabled. Use HTTPS and a disposable test account. OAuth provider sign-in is optional.
+
+Prepare an OpenCloud file share for `retro-theme.png` and a downloadable Immich album containing all three originals with filenames intact. Use dedicated staging shares for Direct and Relay, or switch only the test shares between modes and reconnect. In the agent, confirm Direct allows WebRTC and Relay forces relay-only. Keep private URLs and credentials out of reports. If staging is unavailable, run `make test-release-local` and report the matrix as blocked.
 
 ### Exercise every generated row
 
@@ -36,7 +42,7 @@ Drive the actual browser named in each row of `$RELEASE_DIR/results.json`. Use i
 
 1. Start a new connection to the file share. Wait for content and a **visible** connection badge. The hidden badge defaults to Direct. Record the observed transport in `file.transport` as `direct` or `relay`. A fallback fails a Direct row. For relay-only, verify the agent skipped WebRTC for that session. Relay preparation alone proves neither mode.
 2. Download the original. Confirm completion in the browser download manager and save the actual bytes at the row's file path. Set `file.complete` only after the browser finishes.
-3. Open the album in a fresh connection. Independently record `album.transport`. Confirm both thumbnails load, open a full preview and navigate to the other image before setting `gallery_preview`.
+3. Open the album in a fresh connection. Independently record `album.transport`. Confirm all three thumbnails load, open a full preview and navigate to the other image before setting `gallery_preview`.
 4. Choose **Download all**. Wait for both **Download Complete** and the browser's completed download. Preserve the original ZIP at the row's album path, then set `album.complete`. On Safari disable automatic archive extraction in the test profile if needed. On iOS check the Downloads sheet and export the completed file from Files or the simulator's Safari Downloads container. On Android check Chrome's Downloads page and copy the file with `adb pull /sdcard/Download/<name>`. Delete it from the device before the next row, because Chrome renames a repeated download.
 5. Keep each download separate. Never copy the source fixture or another row's result into a download path. Record failures and continue independent checks. Leave unverified fields unset.
 

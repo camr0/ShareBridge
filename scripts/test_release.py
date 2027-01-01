@@ -33,6 +33,7 @@ ROWS = {
     for platform in ("chrome", "firefox", "safari", "ios-safari", "android-chrome")
     for policy, transport in (("direct", "direct"), ("relay-only", "relay"))
 }
+CHROME_TESTS = ("TestE2EDirectLoopback", "TestE2ERelayLoopback", "TestRecipientPasswords")
 
 
 def local():
@@ -58,10 +59,22 @@ def local():
         run("go", "vet", "./...", cwd=cwd)
         run("go", "build", "-o", os.devnull, f"./cmd/{binary}", cwd=cwd)
     run("npm", "test", cwd=ROOT / "signaling-server/web")
-    run("go", "test", "-v", "-tags=e2eparity", "./internal/e2eparity", "-count=1",
-        "-run", "^(TestE2E(Direct|Relay)Loopback|TestRecipientPasswords)$", cwd=ROOT / "agent")
+    chrome_tests(ROOT / "agent")
     run("git", "diff", "--check", "HEAD")
     run("git", "status", "--short")
+
+
+def chrome_tests(cwd):
+    command = ["go", "test", "-v", "-tags=e2eparity", "./internal/e2eparity", "-count=1",
+               "-run", f"^({'|'.join(CHROME_TESTS)})$"]
+    print("+", cwd.name, *command, flush=True)
+    result = subprocess.run(command, cwd=cwd, stdout=subprocess.PIPE, text=True)
+    print(result.stdout, flush=True)
+    result.check_returncode()
+    # go test exits 0 when -run matches nothing.
+    missing = [name for name in CHROME_TESTS if f"--- PASS: {name} " not in result.stdout]
+    if missing:
+        raise ValueError(f"Chrome tests did not pass: {', '.join(missing)}")
 
 
 def template(directory, sha):
@@ -98,6 +111,10 @@ def digest(stream):
 
 
 def verify_album(path, originals):
+    # zipfile accepts leading junk that macOS refuses to open.
+    with path.open("rb") as stream:
+        if stream.read(4) != b"PK\x03\x04":
+            raise ValueError(f"{path} does not start with a ZIP entry")
     with zipfile.ZipFile(path) as album:
         if sorted(album.namelist()) != sorted(originals):
             raise ValueError(f"{path} must contain each original exactly once")
@@ -124,6 +141,8 @@ def evidence(directory, sha):
     originals = {}
     used = set()
     for path in (directory / "originals").iterdir():
+        if path.name == ".DS_Store":
+            continue
         if not path.is_file() or path.is_symlink():
             raise ValueError(f"expected an original file at {path}")
         with path.open("rb") as stream:
@@ -164,7 +183,7 @@ def head():
 
 
 def candidate():
-    if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT):
+    if subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT):
         raise ValueError("full release checks require a clean checkout")
     return head()
 
