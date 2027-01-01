@@ -699,7 +699,7 @@ func TestSetWebServer(t *testing.T) {
 // the relay static private key and derives the public key.
 func TestDaemonGetsRelayStaticKey(t *testing.T) {
 	d, sigClient := newTestDaemon(t)
-	d.config.ImmichURL = "http://immich.lan:2283"
+	d.config.ImmichURL = "https://immich.lan:2283"
 	d.config.ImmichAllowedHost = "immich.lan:2283"
 	d.config.ImmichAPIKey = "api"
 
@@ -1023,7 +1023,7 @@ func TestHandlePasswordSubmit_NonImmichSendsAuthFail(t *testing.T) {
 
 func TestSyncImmichSharesRegistersNewAndUnregistersRemoved(t *testing.T) {
 	d, sig := newTestDaemon(t)
-	d.config.ImmichURL = "http://immich.lan:2283"
+	d.config.ImmichURL = "https://immich.lan:2283"
 	d.config.ImmichAllowedHost = "immich.lan:2283"
 	d.config.ImmichAPIKey = "api"
 	d.newImmichPoller = func() (immichPoller, error) {
@@ -1044,7 +1044,7 @@ func TestSyncImmichSharesRegistersNewAndUnregistersRemoved(t *testing.T) {
 
 func TestSyncImmichSharesIgnoresIndividualSharedLinks(t *testing.T) {
 	d, sig := newTestDaemon(t)
-	d.config.ImmichURL = "http://immich.lan:2283"
+	d.config.ImmichURL = "https://immich.lan:2283"
 	d.config.ImmichAllowedHost = "immich.lan:2283"
 	d.config.ImmichAPIKey = "api"
 	d.newImmichPoller = func() (immichPoller, error) {
@@ -1064,7 +1064,7 @@ func TestSyncImmichSharesIgnoresIndividualSharedLinks(t *testing.T) {
 
 func TestSyncImmichSharesRemovedShareNotifiesRelayChannelBeforeClose(t *testing.T) {
 	d, sig := newTestDaemon(t)
-	d.config.ImmichURL = "http://immich.lan:2283"
+	d.config.ImmichURL = "https://immich.lan:2283"
 	d.config.ImmichAllowedHost = "immich.lan:2283"
 	d.config.ImmichAPIKey = "api"
 	d.newImmichPoller = func() (immichPoller, error) {
@@ -1148,7 +1148,7 @@ func TestSessionResourceCloseCallbacksCanReenterDaemonAndSessionLocks(t *testing
 
 func TestSyncImmichSharesUnregisterFailureLeavesRemovedSessionInMemory(t *testing.T) {
 	d, sig := newTestDaemon(t)
-	d.config.ImmichURL = "http://immich.lan:2283"
+	d.config.ImmichURL = "https://immich.lan:2283"
 	d.config.ImmichAllowedHost = "immich.lan:2283"
 	d.config.ImmichAPIKey = "api"
 	d.newImmichPoller = func() (immichPoller, error) {
@@ -1169,7 +1169,7 @@ func TestSyncImmichSharesUnregisterFailureLeavesRemovedSessionInMemory(t *testin
 
 func TestSyncImmichSharesStoreDeleteFailureLeavesRemovedSessionInMemory(t *testing.T) {
 	d, sig := newTestDaemon(t)
-	d.config.ImmichURL = "http://immich.lan:2283"
+	d.config.ImmichURL = "https://immich.lan:2283"
 	d.config.ImmichAllowedHost = "immich.lan:2283"
 	d.config.ImmichAPIKey = "api"
 	d.newImmichPoller = func() (immichPoller, error) {
@@ -1190,7 +1190,7 @@ func TestSyncImmichSharesStoreDeleteFailureLeavesRemovedSessionInMemory(t *testi
 
 func TestSyncImmichSharesRollsBackSignalingRegistrationOnStoreSaveFailure(t *testing.T) {
 	d, sig := newTestDaemon(t)
-	d.config.ImmichURL = "http://immich.lan:2283"
+	d.config.ImmichURL = "https://immich.lan:2283"
 	d.config.ImmichAllowedHost = "immich.lan:2283"
 	d.config.ImmichAPIKey = "api"
 	d.newImmichPoller = func() (immichPoller, error) {
@@ -1208,7 +1208,7 @@ func TestSyncImmichSharesRollsBackSignalingRegistrationOnStoreSaveFailure(t *tes
 
 func TestSyncImmichSharesWiresClientForNewSession(t *testing.T) {
 	d, _ := newTestDaemon(t)
-	d.config.ImmichURL = "http://immich.lan:2283"
+	d.config.ImmichURL = "https://immich.lan:2283"
 	d.config.ImmichAllowedHost = "immich.lan:2283"
 	d.config.ImmichAPIKey = "api"
 	d.newImmichPoller = func() (immichPoller, error) {
@@ -1233,7 +1233,7 @@ func TestLoadSessionsFromStoreWiresPersistedImmichSession(t *testing.T) {
 	cfg := &config.Config{
 		SignalingURL:      "ws://localhost:8080",
 		APIKey:            "test-key",
-		ImmichURL:         "http://immich.lan:2283",
+		ImmichURL:         "https://immich.lan:2283",
 		ImmichAllowedHost: "immich.lan:2283",
 		ImmichAPIKey:      "api",
 		DefaultRelayOnly:  true,
@@ -1866,7 +1866,7 @@ func TestRequiredAccountGatesEveryShareType(t *testing.T) {
 
 func TestImmichExpiryFollowsSource(t *testing.T) {
 	d, sig := newTestDaemon(t)
-	d.config.ImmichURL = "http://immich.lan:2283"
+	d.config.ImmichURL = "https://immich.lan:2283"
 	d.config.ImmichAllowedHost = "immich.lan:2283"
 	d.config.ImmichAPIKey = "api"
 	const code = "IMMICHDATE1"
@@ -1895,7 +1895,7 @@ func TestImmichExpiryFollowsSource(t *testing.T) {
 func newImmichSyncTest(t *testing.T, links ...immich.SharedLink) (*Daemon, *mockSignalingClient, *fakeImmichPoller) {
 	t.Helper()
 	d, sig := newTestDaemon(t)
-	d.config.ImmichURL = "http://immich.lan:2283"
+	d.config.ImmichURL = "https://immich.lan:2283"
 	d.config.ImmichAllowedHost = "immich.lan:2283"
 	d.config.ImmichAPIKey = "api"
 	poller := &fakeImmichPoller{shares: links}

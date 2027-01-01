@@ -219,6 +219,7 @@ func TestAuthRateLimiter_ConcurrentAttemptsDoNotExceedLimit(t *testing.T) {
 }
 
 func TestAuthMiddleware_ProxyClientIsolationAndAntiSpoofing(t *testing.T) {
+	t.Setenv("UI_TRUST_LOOPBACK_PROXY", "true")
 	ws, err := NewWebServer(nil, "127.0.0.1", 7878, "correct-password")
 	require.NoError(t, err)
 
@@ -360,4 +361,48 @@ func TestHealthEndpoint_UnauthenticatedAndOK(t *testing.T) {
 	postRec := httptest.NewRecorder()
 	handler.ServeHTTP(postRec, postReq)
 	require.Equal(t, http.StatusMethodNotAllowed, postRec.Code)
+}
+
+func TestNonLoopbackRequiresExplicitPlaintextOptIn(t *testing.T) {
+	t.Setenv("UI_ALLOW_INSECURE_HTTP", "")
+	ws, err := NewWebServer(nil, "0.0.0.0", -1, "secret")
+	require.NoError(t, err)
+	require.ErrorContains(t, ws.Start(t.Context()), "UI_ALLOW_INSECURE_HTTP")
+}
+
+func TestAdminFramePolicy(t *testing.T) {
+	ws, err := NewWebServer(newMockDaemon(&config.Config{}), "127.0.0.1", 7878, "secret")
+	require.NoError(t, err)
+	h := ws.handler()
+	for _, status := range []int{http.StatusUnauthorized, http.StatusOK} {
+		req := httptest.NewRequest("GET", "http://localhost/settings", nil)
+		if status == http.StatusOK {
+			req.SetBasicAuth("admin", "secret")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		require.Equal(t, status, rec.Code)
+		require.Equal(t, "frame-ancestors 'none'", rec.Header().Get("Content-Security-Policy"))
+		require.Equal(t, "DENY", rec.Header().Get("X-Frame-Options"))
+	}
+}
+
+func TestLocalAuthIgnoresForwardedAddressesByDefault(t *testing.T) {
+	t.Setenv("UI_TRUST_LOOPBACK_PROXY", "")
+	ws, err := NewWebServer(nil, "127.0.0.1", 7878, "secret")
+	require.NoError(t, err)
+	h := ws.handler()
+	for i := range authMaxFailures {
+		req := httptest.NewRequest("GET", "http://localhost/", nil)
+		req.RemoteAddr = "127.0.0.1:12345"
+		req.Header.Set("X-Forwarded-For", fmt.Sprintf("192.0.2.%d", i))
+		req.SetBasicAuth("admin", "wrong")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if i == authMaxFailures-1 {
+			require.Equal(t, http.StatusTooManyRequests, rec.Code)
+		} else {
+			require.Equal(t, http.StatusUnauthorized, rec.Code)
+		}
+	}
 }

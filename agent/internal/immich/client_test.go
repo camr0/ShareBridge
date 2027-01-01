@@ -129,9 +129,9 @@ func TestPollSharesRejectsRedirectToHostOutsideAllowList(t *testing.T) {
 
 func TestRedirectAllowsUpgradeToHTTPSOnly(t *testing.T) {
 	for base, target := range map[string]string{"http": "https", "https": "http"} {
-		client, err := New(Config{BaseURL: base + "://photos.example.com"})
+		client, err := New(Config{BaseURL: base + "://localhost"})
 		require.NoError(t, err)
-		err = client.httpClient.CheckRedirect(httptest.NewRequest("GET", target+"://photos.example.com", nil), nil)
+		err = client.httpClient.CheckRedirect(httptest.NewRequest("GET", target+"://localhost", nil), nil)
 		require.Equal(t, base == "https", err != nil)
 	}
 }
@@ -742,4 +742,15 @@ func TestValidatePasswordDuringTransfer(t *testing.T) {
 	<-done
 	require.NoError(t, err)
 	require.True(t, ok)
+}
+
+func TestImmichTransportPolicy(t *testing.T) {
+	for _, base := range []string{"http://localhost:2283", "http://127.0.0.2", "http://[::1]:2283", "https://photos.example.com"} {
+		_, err := New(Config{BaseURL: base})
+		require.NoError(t, err, base)
+	}
+	for _, base := range []string{"http://localhost.example.com", "http://192.168.1.2", "http://[fd00::1]", "http://immich.lan:2283"} {
+		_, err := New(Config{BaseURL: base, APIKey: "key"})
+		require.ErrorContains(t, err, "HTTPS", base)
+	}
 }

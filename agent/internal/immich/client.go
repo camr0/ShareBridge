@@ -182,6 +182,10 @@ func New(cfg Config) (*Client, error) {
 		return nil, fmt.Errorf("host %q not allowed", baseURL.Host)
 	}
 
+	if baseURL.Scheme == "http" && !strings.EqualFold(baseURL.Hostname(), "localhost") && !net.ParseIP(baseURL.Hostname()).IsLoopback() {
+		return nil, errors.New("Immich requires HTTPS outside loopback")
+	}
+
 	return &Client{
 		baseURL:  baseURL,
 		allowed:  cfg.AllowedHost,

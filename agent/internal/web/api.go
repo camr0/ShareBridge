@@ -188,7 +188,7 @@ func applySetting(cfg *config.Config, key, value string) error {
 	case "immich_url":
 		value = strings.TrimSpace(value)
 		if _, err := immich.New(immich.Config{BaseURL: value, AllowedHost: cfg.ImmichAllowedHost}); err != nil {
-			return errors.New("Enter an HTTP or HTTPS URL that matches the allowed Immich host.")
+			return errors.New("Enter an HTTPS URL matching the allowed Immich host. HTTP is available only on loopback.")
 		}
 		if os.Getenv("IMMICH_API_KEY") != "" && cfg.ImmichAllowedHost == "" && value != cfg.ImmichURL {
 			return errors.New("Set IMMICH_URL or IMMICH_ALLOWED_HOST before using an environment API key.")

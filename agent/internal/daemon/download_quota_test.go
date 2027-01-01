@@ -288,7 +288,7 @@ func TestShareWideDownloadQuota_CancelFirstAllowsSecond(t *testing.T) {
 func TestImmichSessionRestore_PreservesAndEnforcesMaxDownloads(t *testing.T) {
 	const code = "IMMICHQUOTA1"
 	d, sig := newTestDaemon(t)
-	d.config.ImmichURL = "http://immich.lan:2283"
+	d.config.ImmichURL = "https://immich.lan:2283"
 	d.config.ImmichAllowedHost = "immich.lan:2283"
 	d.config.ImmichAPIKey = "api"
 
