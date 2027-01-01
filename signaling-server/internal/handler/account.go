@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/pocketbase/pocketbase/core"
+	"sharebridge/server/internal/config"
 	"sharebridge/server/internal/middleware"
 )
 
@@ -21,6 +22,8 @@ type AccountResponse struct {
 	ID    string    `json:"id"`
 	Email string    `json:"email"`
 	Quota QuotaInfo `json:"quota"`
+	// False while the account still needs a hosting invite.
+	CanHost bool `json:"can_host"`
 }
 
 func buildQuotaResponse(limitGB, usedGB float64, periodStart, periodEnd time.Time) QuotaInfo {
@@ -56,15 +59,16 @@ func quotaFromRecord(user *core.Record) QuotaInfo {
 }
 
 // GetAccount returns account information for the JWT-authenticated user (GET /api/account).
-func GetAccount(app core.App) func(*core.RequestEvent) error {
+func GetAccount(app core.App, cfg *config.Config) func(*core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
 		if e.Auth == nil {
 			return jsonErr(e, http.StatusUnauthorized, "authentication required")
 		}
 		return e.JSON(http.StatusOK, AccountResponse{
-			ID:    e.Auth.Id,
-			Email: e.Auth.Email(),
-			Quota: quotaFromRecord(e.Auth),
+			ID:      e.Auth.Id,
+			Email:   e.Auth.Email(),
+			Quota:   quotaFromRecord(e.Auth),
+			CanHost: canHost(e.Auth, cfg),
 		})
 	}
 }

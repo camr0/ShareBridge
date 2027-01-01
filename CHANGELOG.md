@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- Invite-only hosting for private betas (`HOSTING_INVITE_ONLY`). Anyone can create an account to open shares, and an invite code unlocks API keys. `SIGNUPS_ENABLED` opens or closes new accounts.
+
 ### Fixed
 
 - The agent dashboard no longer flashes "Connecting..." when you switch between Dashboard, History and Settings while connected.

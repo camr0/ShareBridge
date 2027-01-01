@@ -26,6 +26,8 @@ Users behind symmetric NAT (typically corporate/ISP firewalls) will automaticall
 | `GOOGLE_CLIENT_SECRET` | Google OAuth client secret | (optional) |
 | `GITHUB_CLIENT_ID` | GitHub OAuth client ID | (optional) |
 | `GITHUB_CLIENT_SECRET` | GitHub OAuth client secret | (optional) |
+| `SIGNUPS_ENABLED` | Allow new accounts. Empty keeps the setting stored in the database | (empty) |
+| `HOSTING_INVITE_ONLY` | Require an invite code before an account can create API keys | `false` |
 | `ALLOW_QUERY_API_KEY` | Allow legacy `?api_key=` query-string auth (`v0.11.0` and older agents; `v0.12.0+` use Bearer headers) | `false` |
 
 Auth methods are environment-driven at startup: the users collection's password
@@ -36,6 +38,18 @@ the server serves. In each provider's console, register the OAuth callback URL
 Accounts need a verified email to sign in, manage API keys, or connect an agent.
 Google and GitHub accounts are verified at sign-in. Password accounts need working
 SMTP. Without it, mark each user as verified in the PocketBase dashboard at `/_/`.
+
+### Private beta invites
+
+Set `SIGNUPS_ENABLED=true` and `HOSTING_INVITE_ONLY=true` to let anyone create an
+account while only invited accounts can host. Recipients can then sign in to open
+shares without an invite. Accounts that existed before the upgrade keep hosting access.
+
+Create invites in the PocketBase dashboard at `/_/` under **invites**. Leave `code`
+empty to generate one and set `max_uses`. `expires_at` is optional. Send the
+recipient `https://<host>/register?invite=<code>`, or have them enter the code on
+their account page. Deleting an invite stops further use but does not remove access
+from accounts that already redeemed it. Each user record shows its `invite`.
 
 **Important:** Generate a secure `RELAY_JWT_SECRET` for production:
 

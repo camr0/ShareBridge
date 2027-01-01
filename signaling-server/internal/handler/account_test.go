@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sharebridge/server/internal/config"
 	"testing"
 	"time"
 
@@ -135,7 +136,7 @@ func TestGetAccount(t *testing.T) {
 	requestEvent.Response = recorder
 	requestEvent.Auth = user
 
-	err = GetAccount(app)(requestEvent)
+	err = GetAccount(app, &config.Config{})(requestEvent)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 
@@ -162,7 +163,7 @@ func TestGetAccount_Unauthorized(t *testing.T) {
 	requestEvent.Response = recorder
 	requestEvent.Auth = nil // Not authenticated
 
-	err := GetAccount(app)(requestEvent)
+	err := GetAccount(app, &config.Config{})(requestEvent)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusUnauthorized, recorder.Code)
 }

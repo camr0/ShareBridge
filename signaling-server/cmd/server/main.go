@@ -91,7 +91,7 @@ func main() {
 		// Authenticated API key management
 		apiKeys := router.Group("/api/keys")
 		apiKeys.Bind(apis.RequireAuth())
-		apiKeys.POST("", handler.CreateAPIKey(app))
+		apiKeys.POST("", handler.CreateAPIKey(app)).BindFunc(handler.RequireHostingAccess(cfg))
 		apiKeys.GET("", handler.ListAPIKeys(app))
 		apiKeys.POST("/{id}/rotate", handler.RotateAPIKey(app, h))
 		apiKeys.DELETE("/{id}", handler.RevokeAPIKey(app, h))
@@ -99,7 +99,8 @@ func main() {
 		// Account endpoints
 		accountGroup := router.Group("/api/account")
 		accountGroup.Bind(apis.RequireAuth())
-		accountGroup.GET("", handler.GetAccount(app))
+		accountGroup.GET("", handler.GetAccount(app, cfg))
+		accountGroup.POST("/invite", handler.RedeemInvite)
 		handler.BindSignInMethods(accountGroup)
 
 		quotaHandler := handler.GetAccountQuota(app)
@@ -127,6 +128,7 @@ func main() {
 			return e.Next()
 		})
 
+		app.OnRecordCreate("users").BindFunc(handler.GrantHostingToNewUsers(cfg))
 		bindPasswordSetHooks(app)
 		bindQuotaFieldLockHooks(app)
 

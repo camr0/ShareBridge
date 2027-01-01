@@ -296,3 +296,25 @@ func TestMigration9_HardenUsersAndAPIKeys(t *testing.T) {
 	// Idempotent: running again should succeed without error.
 	require.NoError(t, migrations.HardenUsersAndAPIKeys(testApp))
 }
+
+func TestMigration10_ExistingUsersKeepHostingAccess(t *testing.T) {
+	testApp, err := tests.NewTestApp(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { testApp.Cleanup() })
+
+	// Simulate a data dir created before migration 10.
+	usersCol, err := testApp.FindCollectionByNameOrId("users")
+	require.NoError(t, err)
+	usersCol.Fields.RemoveByName("can_host")
+	usersCol.Fields.RemoveByName("invite")
+	require.NoError(t, testApp.Save(usersCol))
+	user := core.NewRecord(usersCol)
+	user.SetEmail("existing@example.com")
+	user.SetPassword("testpassword123")
+	require.NoError(t, testApp.Save(user))
+
+	require.NoError(t, migrations.AddHostingInvites(testApp))
+	user, err = testApp.FindRecordById("users", user.Id)
+	require.NoError(t, err)
+	require.True(t, user.GetBool("can_host"))
+}

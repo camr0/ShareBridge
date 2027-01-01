@@ -32,6 +32,11 @@ type Config struct {
 	GitHubClientID      string
 	GitHubClientSecret  string
 
+	// Nil leaves the users create rule as it is in the database.
+	SignupsEnabled *bool
+	// Accounts need an invite before they can create API keys.
+	HostingInviteOnly bool
+
 	// Legacy compatibility: allow ?api_key= query-string auth (default off).
 	AllowQueryAPIKey bool
 }
@@ -57,6 +62,9 @@ func Load() *Config {
 		GoogleClientSecret:  getEnv("GOOGLE_CLIENT_SECRET", ""),
 		GitHubClientID:      getEnv("GITHUB_CLIENT_ID", ""),
 		GitHubClientSecret:  getEnv("GITHUB_CLIENT_SECRET", ""),
+
+		SignupsEnabled:    getEnvOptionalBool("SIGNUPS_ENABLED"),
+		HostingInviteOnly: getEnvBool("HOSTING_INVITE_ONLY", false),
 
 		AllowQueryAPIKey: getEnvBool("ALLOW_QUERY_API_KEY", false),
 	}
@@ -85,6 +93,14 @@ func getEnvBool(key string, def bool) bool {
 		return def
 	}
 	return v != "false" && v != "0"
+}
+
+func getEnvOptionalBool(key string) *bool {
+	if strings.TrimSpace(os.Getenv(key)) == "" {
+		return nil
+	}
+	v := getEnvBool(key, false)
+	return &v
 }
 
 func getEnvDuration(key string, def time.Duration) time.Duration {
