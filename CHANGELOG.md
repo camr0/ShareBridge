@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Fixed
+
+- The agent dashboard no longer flashes "Connecting..." when you switch between Dashboard, History and Settings while connected.
+
 ## [0.13.1] - 2027-01-01
 
 ### Fixed

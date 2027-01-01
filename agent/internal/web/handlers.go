@@ -2,6 +2,7 @@ package web
 
 import (
 	"fmt"
+	"html/template"
 	"net/http"
 	"os"
 	"runtime"
@@ -20,6 +21,7 @@ type pageData struct {
 	ActivePage    string
 	Version       string
 	Uptime        string
+	StatusChip    template.HTML
 	GoVersion     string
 	ConfigPath    string
 	Config        config.Config
@@ -67,6 +69,7 @@ func (ws *WebServer) renderPage(w http.ResponseWriter, name string, data pageDat
 			data.Uptime = "unknown"
 		}
 	}
+	data.StatusChip = ws.statusChip()
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := tmpl.Execute(w, data); err != nil {
 		http.Error(w, fmt.Sprintf("execute template: %v", err), http.StatusInternalServerError)
