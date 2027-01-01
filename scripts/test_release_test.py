@@ -29,7 +29,7 @@ class ReleaseTest(unittest.TestCase):
         self.files = {"retro-theme.png": b"one", "sharebridge-paper.png": b"two"}
         for name, contents in self.files.items():
             (self.directory / "originals" / name).write_bytes(contents)
-        for browser in ("chrome", "firefox", "safari", "ios-safari"):
+        for browser in ("chrome", "firefox", "safari", "ios-safari", "android-chrome"):
             for policy, transport in (("direct", "direct"), ("relay-only", "relay")):
                 row = self.data["rows"][f"{browser}/{policy}"]
                 row.update(version="123.4", gallery_preview=True)

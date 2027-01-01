@@ -30,7 +30,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 ROWS = {
     f"{platform}/{policy}": transport
-    for platform in ("chrome", "firefox", "safari", "ios-safari")
+    for platform in ("chrome", "firefox", "safari", "ios-safari", "android-chrome")
     for policy, transport in (("direct", "direct"), ("relay-only", "relay"))
 }
 

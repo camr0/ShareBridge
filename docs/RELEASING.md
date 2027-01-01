@@ -32,12 +32,12 @@ Prepare an OpenCloud file share for `retro-theme.png` and a downloadable Immich 
 
 ### Exercise every generated row
 
-Drive the actual browser named in each row of `$RELEASE_DIR/results.json`. Use installed Chrome, Firefox and Safari on desktop and Safari on an iPhone simulator or device. Never substitute a viewport preset, another engine or the Chrome loopback benchmark. Enter the browser and OS versions in `version`. Edit the generated JSON as you go and keep the generated paths.
+Drive the actual browser named in each row of `$RELEASE_DIR/results.json`. Use installed Chrome, Firefox and Safari on desktop, Safari on an iPhone simulator or device, and Chrome on an Android emulator or device. Never substitute a viewport preset, another engine or the Chrome loopback benchmark. Enter the browser and OS versions in `version`. Edit the generated JSON as you go and keep the generated paths.
 
 1. Start a new connection to the file share. Wait for content and a **visible** connection badge. The hidden badge defaults to Direct. Record the observed transport in `file.transport` as `direct` or `relay`. A fallback fails a Direct row. For relay-only, verify the agent skipped WebRTC for that session. Relay preparation alone proves neither mode.
 2. Download the original. Confirm completion in the browser download manager and save the actual bytes at the row's file path. Set `file.complete` only after the browser finishes.
 3. Open the album in a fresh connection. Independently record `album.transport`. Confirm both thumbnails load, open a full preview and navigate to the other image before setting `gallery_preview`.
-4. Choose **Download all**. Wait for both **Download Complete** and the browser's completed download. Preserve the original ZIP at the row's album path, then set `album.complete`. On Safari disable automatic archive extraction in the test profile if needed. On iOS check the Downloads sheet and export the completed file from Files or the simulator's Safari Downloads container.
+4. Choose **Download all**. Wait for both **Download Complete** and the browser's completed download. Preserve the original ZIP at the row's album path, then set `album.complete`. On Safari disable automatic archive extraction in the test profile if needed. On iOS check the Downloads sheet and export the completed file from Files or the simulator's Safari Downloads container. On Android check Chrome's Downloads page and copy the file with `adb pull /sdcard/Download/<name>`. Delete it from the device before the next row, because Chrome renames a repeated download.
 5. Keep each download separate. Never copy the source fixture or another row's result into a download path. Record failures and continue independent checks. Leave unverified fields unset.
 
 ### Decide whether to release
