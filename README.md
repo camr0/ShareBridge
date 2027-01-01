@@ -1,4 +1,4 @@
-# ShareBridge
+# <img src="docs/sharebridge.svg" width="36" height="36" alt=""> ShareBridge
 
 ShareBridge creates browser links for privately hosted OpenCloud files and Immich albums without exposing either backend directly to recipients. It is pre-1.0 software; `v0.8.0` is the first formal [Semantic Versioning](https://semver.org/) release.
 
