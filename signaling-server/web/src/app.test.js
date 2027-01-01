@@ -148,6 +148,79 @@ test('an in-flight offer cannot replace relay fallback or its terminal error', a
   assert.equal(field('status').textContent, 'Relay unreachable')
 })
 
+test('a live direct attempt survives a bad candidate, and ends for good on expiry or loss', async t => {
+  const { field } = installPasswordFieldStub(t)
+  const previous = { WebSocket: globalThis.WebSocket, RTCPeerConnection: globalThis.RTCPeerConnection, location: globalThis.location }
+  t.after(() => Object.assign(globalThis, previous))
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.mock.method(console, 'warn', () => {})
+  const relayStart = t.mock.method(SecureRelayChannel.prototype, 'start', async () => {})
+  const relayClose = t.mock.method(SecureRelayChannel.prototype, 'close', () => {})
+  let socket, peer
+  globalThis.location = { protocol: 'https:', host: 'example.test' }
+  globalThis.WebSocket = class {
+    constructor() { socket = this }
+    send() {}
+  }
+  globalThis.RTCPeerConnection = class {
+    constructor() { peer = this }
+    async setRemoteDescription() {}
+    async createAnswer() { return { sdp: 'answer' } }
+    async setLocalDescription() {}
+    async addIceCandidate() { throw new Error('Error processing ICE candidate') }
+    close() { this.signalingState = 'closed' }
+  }
+  const section = field('join-section')
+  field('code').value = 'abc123'
+  const receive = msg => socket.onmessage({ data: JSON.stringify(msg) })
+  const expire = async () => {
+    await receive({ type: 'error', message: 'This link has expired. Ask the sender for a new link.' })
+    socket.onclose({ code: 1000 })
+  }
+  const start = async () => {
+    section.dataset.view = 'link-loading'
+    __test.join()
+    await receive({ type: 'ice_config' })
+    return () => receive({ type: 'relay_policy', relay_allowed: true })
+  }
+
+  let policy = (await start())()
+  await receive({ type: 'ice_candidate', candidate: {} })
+  await receive({ type: 'offer', sdp: 'offer' })
+  await receive({ type: 'ice_candidate', candidate: {} })
+  assert.equal(section.dataset.view, 'link-loading')
+  assert.equal(section.dataset.phase, 'connecting-direct')
+
+  await expire()
+  assert.equal(peer.signalingState, 'closed')
+  t.mock.timers.tick(10000)
+  await policy
+  assert.equal(relayStart.mock.callCount(), 0)
+  assert.equal(section.dataset.view, 'link-expired')
+  assert.equal(field('status').textContent, 'Ask the sender for a new link.')
+
+  // Expiry while the relay is still opening.
+  const relay = deferred()
+  const relayOpening = deferred()
+  relayStart.mock.mockImplementation(() => { relayOpening.resolve(); return relay.promise })
+  policy = (await start())()
+  t.mock.timers.tick(10000)
+  await relayOpening.promise
+  await expire()
+  relay.resolve()
+  await policy
+  assert.equal(relayClose.mock.callCount(), 1)
+  assert.equal(section.dataset.view, 'link-expired')
+
+  // Losing an established connection is not a failed connection attempt.
+  await start()
+  section.dataset.phase = 'connected-direct'
+  peer.connectionState = 'failed'
+  peer.onconnectionstatechange()
+  assert.equal(section.dataset.view, 'link-lost')
+  assert.equal(field('link-title').textContent, 'Connection lost')
+})
+
 test('initFromURL disables and blurs the share code input when the URL contains a share code', () => {
   let blurred = false
   const codeInput = { value: '', disabled: false, blur() { blurred = true } }

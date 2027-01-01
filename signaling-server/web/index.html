@@ -125,7 +125,7 @@
     }
     #link-progress svg { --fallback: 0; }
     #link-progress svg:has(#deck-3:not([data-phase="hidden"])),
-    #join-section[data-view="link-expired"] ~ #link-progress svg { --fallback: 1; }
+    #join-section:is([data-view="link-expired"], [data-view="link-lost"]) ~ #link-progress svg { --fallback: 1; }
     #deck-0 { --start: 50px; --length: calc(113.33px - 28.33px * var(--fallback)); }
     #deck-1 { --start: calc(173.33px - 28.33px * var(--fallback)); }
     #deck-2 { --start: calc(296.67px - 61.67px * var(--fallback)); }
@@ -197,20 +197,20 @@
       #link-progress svg { width: 111%; max-width: 111%; }
       #link-title { margin: 6px 0 12px; }
     }
-    #join-section[data-view="link-expired"] ~ #link-progress :is(ol, .runner) { display: none; }
-    #join-section[data-view="link-expired"] ~ #link-progress rect { fill: var(--deck); filter: none; }
-    #join-section[data-view="link-expired"]:not(.hidden) ~ #link-progress {
+    #join-section:is([data-view="link-expired"], [data-view="link-lost"]) ~ #link-progress :is(ol, .runner) { display: none; }
+    #join-section:is([data-view="link-expired"], [data-view="link-lost"]) ~ #link-progress rect { fill: var(--deck); filter: none; }
+    #join-section:is([data-view="link-expired"], [data-view="link-lost"]):not(.hidden) ~ #link-progress {
       min-height: 0; padding: clamp(55px, 12vh, 110px) 0 0;
     }
-    #join-section[data-view="link-expired"] ~ #status {
+    #join-section:is([data-view="link-expired"], [data-view="link-lost"]) ~ #status {
       margin: 0 auto; max-width: 32rem; text-align: center; font-size: 14px; color: var(--dim);
     }
-    #join-section:is([data-view="link-expired"], [data-view="link-error"]) ~ #link-progress #link-title { color: var(--err); }
+    #join-section:is([data-view="link-expired"], [data-view="link-lost"], [data-view="link-error"]) ~ #link-progress #link-title { color: var(--err); }
     #join-section[data-view="link-error"]:not(.hidden) ~ #status {
       margin: -18px auto 0; max-width: 32rem; color: var(--dim);
       text-align: center; font-size: 14px; overflow-wrap: anywhere;
     }
-    #join-section[data-view="link-error"]:not(.hidden) ~ #retry-link {
+    #join-section:is([data-view="link-error"], [data-view="link-lost"]):not(.hidden) ~ #retry-link {
       display: block; margin: 14px auto; padding: 6px 13px; color: var(--blue);
       border: 1px solid var(--rail); border-radius: 9px;
     }
