@@ -26,7 +26,7 @@ Users behind symmetric NAT (typically corporate/ISP firewalls) will automaticall
 | `GOOGLE_CLIENT_SECRET` | Google OAuth client secret | (optional) |
 | `GITHUB_CLIENT_ID` | GitHub OAuth client ID | (optional) |
 | `GITHUB_CLIENT_SECRET` | GitHub OAuth client secret | (optional) |
-| `SIGNUPS_ENABLED` | Allow new accounts. Empty keeps the setting stored in the database | (empty) |
+| `SIGNUPS_ENABLED` | Open or close new accounts. Empty keeps the setting stored in the database, and `true` keeps a custom create rule | (empty) |
 | `HOSTING_INVITE_ONLY` | Require an invite code before an account can create API keys | `false` |
 | `ALLOW_QUERY_API_KEY` | Allow legacy `?api_key=` query-string auth (`v0.11.0` and older agents; `v0.12.0+` use Bearer headers) | `false` |
 
