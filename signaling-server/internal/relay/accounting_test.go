@@ -259,3 +259,73 @@ func TestEnsureCurrentQuotaPeriod_RollsExpiredPeriod(t *testing.T) {
 	require.Len(t, bw, 1)
 	require.Equal(t, int64(50_000_000_000), int64(bw[0].GetFloat("bytes_transferred")))
 }
+
+func TestEnsureCurrentQuotaPeriod_ZeroUsageExpiredPeriodSucceedsWithoutArchive(t *testing.T) {
+	app, cleanup := setupRelayTestApp(t)
+	defer cleanup()
+
+	user, err := createRelayTestAccountWithQuota(app, "ensure-zero@example.com", 50.0, 0.0)
+	require.NoError(t, err)
+	now := time.Now().UTC().Truncate(time.Second)
+	user.Set("quota_period_start", now.Add(-31*24*time.Hour))
+	user.Set("quota_period_end", now.Add(-time.Hour))
+	require.NoError(t, app.Save(user))
+
+	record, err := relay.EnsureCurrentQuotaPeriod(app, user.Id, now)
+	require.NoError(t, err)
+	require.Equal(t, 0.0, record.GetFloat("current_period_usage_gb"))
+	require.Equal(t, now.Add(relay.QuotaPeriodDays*24*time.Hour), record.GetDateTime("quota_period_end").Time())
+
+	bw, err := app.FindRecordsByFilter("bandwidth_usage", "account_id = {:id}", "", 10, 0, map[string]any{"id": user.Id})
+	require.NoError(t, err)
+	require.Empty(t, bw)
+}
+
+func TestEnsureCurrentQuotaPeriod_ConcurrentRolloverIsAtomic(t *testing.T) {
+	app, cleanup := setupRelayTestApp(t)
+	defer cleanup()
+
+	user, err := createRelayTestAccountWithQuota(app, "ensure-concurrent@example.com", 50.0, 5.0)
+	require.NoError(t, err)
+	baseNow := time.Now().UTC().Truncate(time.Second)
+	user.Set("quota_period_start", baseNow.Add(-31*24*time.Hour))
+	user.Set("quota_period_end", baseNow.Add(-time.Hour))
+	require.NoError(t, app.Save(user))
+
+	const numGoroutines = 20
+	periodEnds := make([]time.Time, numGoroutines)
+	errs := make([]error, numGoroutines)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(numGoroutines)
+	for i := 0; i < numGoroutines; i++ {
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			rec, callErr := relay.EnsureCurrentQuotaPeriod(app, user.Id, baseNow.Add(time.Duration(idx)*time.Second))
+			errs[idx] = callErr
+			if rec != nil {
+				periodEnds[idx] = rec.GetDateTime("quota_period_end").Time()
+			}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for i, callErr := range errs {
+		require.NoError(t, callErr, "goroutine %d failed", i)
+	}
+
+	stored, err := app.FindRecordById("users", user.Id)
+	require.NoError(t, err)
+	storedPeriodEnd := stored.GetDateTime("quota_period_end").Time()
+	require.True(t, storedPeriodEnd.After(baseNow))
+	for i, observed := range periodEnds {
+		require.Equal(t, storedPeriodEnd, observed, "goroutine %d observed stale or newer periodEnd", i)
+	}
+
+	bw, err := app.FindRecordsByFilter("bandwidth_usage", "account_id = {:id}", "", 10, 0, map[string]any{"id": user.Id})
+	require.NoError(t, err)
+	require.Len(t, bw, 1)
+	require.Equal(t, int64(5_000_000_000), int64(bw[0].GetFloat("bytes_transferred")))
+}
