@@ -304,3 +304,33 @@ test('only send operation-specific cancellation after the agent advertises it', 
   assert.deepEqual(JSON.parse(controlChannel.sent.at(-1)), { type: 'bulk_cancel', operation_id: '42' })
   mgr.close()
 })
+
+test('caps distinct auxiliary stripe offers at maxStripes - 1 while still replacing existing IDs', async () => {
+  const control = createFakeChannel('open')
+  const primaryBulk = createFakeChannel('open', { useSendBinary: true })
+  const createdPCs = []
+  const mgr = createDirectStripeManager({
+    controlChannel: control,
+    primaryBulkChannel: primaryBulk,
+    maxStripes: 3,
+    createPeerConnection: () => {
+      const pc = createFakePeerConnection()
+      createdPCs.push(pc)
+      return pc
+    },
+  })
+
+  mgr.handleControlMessage({ type: 'stripe_offer', stripe_id: 1, sdp: 'offer-1' })
+  mgr.handleControlMessage({ type: 'stripe_offer', stripe_id: 2, sdp: 'offer-2' })
+  mgr.handleControlMessage({ type: 'stripe_offer', stripe_id: 3, sdp: 'offer-3-over-cap' })
+  mgr.handleControlMessage({ type: 'stripe_offer', stripe_id: 4, sdp: 'offer-4-over-cap' })
+  assert.equal(createdPCs.length, 2)
+
+  mgr.handleControlMessage({ type: 'stripe_offer', stripe_id: 2, sdp: 'offer-2-replacement' })
+  assert.equal(createdPCs.length, 3)
+  assert.equal(createdPCs[1].closed, true)
+  assert.equal(createdPCs[2].closed, false)
+
+  await new Promise((resolve) => setImmediate(resolve))
+  mgr.close()
+})

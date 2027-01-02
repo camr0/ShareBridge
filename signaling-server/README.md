@@ -45,6 +45,16 @@ openssl rand -base64 32
 
 ### Running with Docker Compose
 
+The container stores PocketBase data in `/data/pb_data`. Use a dedicated volume
+for `/data`. On startup the entrypoint takes ownership of files and directories
+there, then runs the server as UID and GID 10001. If you set a container user,
+make the volume writable by that user before starting the server.
+
+Before replacing an older container built with `deploy.sh`, check for data in
+`/app/pb_data`. If present, stop the server and back up that directory. Copy it
+into the mounted volume as `pb_data` before starting the new image. The checked-in
+Compose file already uses `/data/pb_data`.
+
 ```bash
 # Create .env file
 cp .env.example .env
@@ -67,7 +77,7 @@ the API key through the environment, set the URL or allowed host there too
 before editing the URL in Settings.
 
 ```bash
-IMMICH_URL=http://immich.lan:2283
+IMMICH_URL=https://immich.lan:2283
 IMMICH_ALLOWED_HOST=immich.lan:2283
 IMMICH_API_KEY=sb_immich_read_key_example
 IMMICH_POLL_INTERVAL=5

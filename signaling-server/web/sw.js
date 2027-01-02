@@ -28,7 +28,7 @@ self.addEventListener('activate', event => {
   event.waitUntil(self.clients.claim())
 })
 
-// Map of mediaId -> {
+// Map of `${clientId}\0${mediaId}` -> {
 //   streams: Set<stream>,
 //   chunks: [],        // append-only (push, never shift)
 //   isDone: false,
@@ -41,8 +41,12 @@ self.addEventListener('activate', event => {
 // }
 const entries = new Map()
 
-function ensureEntry(mediaId) {
-  let entry = entries.get(mediaId)
+function entryKey(clientId, mediaId) {
+  return `${clientId ?? ''}\0${mediaId}`
+}
+
+function ensureEntry(key) {
+  let entry = entries.get(key)
   if (!entry) {
     entry = {
       streams: new Set(),
@@ -56,9 +60,34 @@ function ensureEntry(mediaId) {
       initCapture: null,
       debug: false,
     }
-    entries.set(mediaId, entry)
+    entries.set(key, entry)
   }
   return entry
+}
+
+function pruneStaleClientEntries(activeClientId) {
+  if (!self.clients?.matchAll) return Promise.resolve()
+  return Promise.resolve(self.clients.matchAll({ includeUncontrolled: true }))
+    .then((clients) => {
+      const liveClientIds = new Set()
+      for (const client of clients) {
+        if (client?.id) liveClientIds.add(client.id)
+      }
+      if (activeClientId) liveClientIds.add(activeClientId)
+      for (const [key, staleEntry] of entries) {
+        const sep = key.indexOf('\0')
+        if (sep <= 0) continue
+        const clientId = key.slice(0, sep)
+        if (!liveClientIds.has(clientId)) {
+          for (const stream of staleEntry.streams) {
+            try { stream.controller?.close() } catch (_) {}
+          }
+          staleEntry.streams.clear()
+          entries.delete(key)
+        }
+      }
+    })
+    .catch(() => {})
 }
 
 function mediaDebugPayload(stage, entry, extra = {}) {
@@ -209,7 +238,7 @@ function rebaseStream(stream, entry, generation) {
   stream.generation = generation
 }
 
-function createStreamForEntry(entry, mediaId, startOffset, maxBytes = null) {
+function createStreamForEntry(entry, key, startOffset, maxBytes = null) {
   let ctrl
   const stream = {
     controller: null,
@@ -235,7 +264,7 @@ function createStreamForEntry(entry, mediaId, startOffset, maxBytes = null) {
       // If generation changed, this stream is stale — close it.
       if (entry.generation !== stream.generation) {
         entry.streams.delete(stream)
-        if (entry.streams.size === 0) entries.delete(mediaId)
+        if (entry.streams.size === 0) entries.delete(key)
         try { controller.close() } catch (_) {}
         return
       }
@@ -324,7 +353,8 @@ self.addEventListener('fetch', event => {
   const match = url.pathname.match(/^\/media\/([^/]+)$/)
   if (!match) return
   const mediaId = match[1]
-  const entry = ensureEntry(mediaId)
+  const key = entryKey(event.clientId, mediaId)
+  const entry = ensureEntry(key)
   const rangeHeader = event.request.headers.get('range')
   const parsedRange = parseRangeHeader(rangeHeader)
 
@@ -396,7 +426,7 @@ self.addEventListener('fetch', event => {
     contentLength = entry.totalSize
   }
 
-  const stream = createStreamForEntry(entry, mediaId, startOffset, maxBytes)
+  const stream = createStreamForEntry(entry, key, startOffset, maxBytes)
   reportFetchDebug(event, 'stream-created', entry, {
     requestStart: startOffset,
     streamStart: stream.startOffset,
@@ -429,7 +459,8 @@ self.addEventListener('message', event => {
   const { mediaId, chunk, size, generation, reset, startOffset, freshPreview, debug } = event.data
   if (!mediaId) return
 
-  const entry = ensureEntry(mediaId)
+  const key = entryKey(event.source?.id, mediaId)
+  const entry = ensureEntry(key)
   entry.debug = entry.debug || debug === true
 
   // A Service Worker can outlive the page that abandoned this media stream.
@@ -448,6 +479,8 @@ self.addEventListener('message', event => {
     entry.totalBufferedBytes = 0
     entry.initSegment = null
     entry.initCapture = null
+    const prunePromise = pruneStaleClientEntries(event.source?.id)
+    event.waitUntil?.(prunePromise)
     reportMessageDebug(event, 'fresh-preview', entry)
     return
   }

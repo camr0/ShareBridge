@@ -1120,3 +1120,69 @@ func mustInitiate(t *testing.T, ctx context.Context, conn *websocket.Conn, agent
 	}
 	return send, recv
 }
+
+func TestSecureRelayHandshakeTimesOutWithBackgroundContext(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		// Read hello and then stall without sending Noise msg1.
+		_, _, _ = conn.Read(r.Context())
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	ch, err := NewSecureRelayChannel(SecureRelayConfig{
+		RelayURL:         wsURL,
+		RelayJWT:         "token",
+		StaticPrivate:    mustGenerateKey(),
+		HandshakeTimeout: 80 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewSecureRelayChannel: %v", err)
+	}
+
+	start := time.Now()
+	err = ch.Start(context.Background())
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("expected handshake timeout error when peer stalls msg1")
+	}
+	if !strings.Contains(err.Error(), "read msg1") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("handshake took %s, expected prompt timeout", elapsed)
+	}
+}
+
+func TestSecureRelayDefaultHandshakeTimeoutCoversFallbackWindow(t *testing.T) {
+	const (
+		serverPendingWaitWindow = 45 * time.Second
+		browserDirectTimeout    = 10 * time.Second
+	)
+	ch, err := NewSecureRelayChannel(SecureRelayConfig{
+		RelayURL:      "ws://relay.test",
+		RelayJWT:      "token",
+		StaticPrivate: mustGenerateKey(),
+	})
+	if err != nil {
+		t.Fatalf("NewSecureRelayChannel: %v", err)
+	}
+	got := ch.handshakeTimeout()
+	if got != DefaultHandshakeTimeout {
+		t.Fatalf("handshakeTimeout() = %s, want %s", got, DefaultHandshakeTimeout)
+	}
+	if got <= serverPendingWaitWindow {
+		t.Fatalf("default handshake timeout %s must exceed server pending wait window %s", got, serverPendingWaitWindow)
+	}
+	if got <= browserDirectTimeout {
+		t.Fatalf("default handshake timeout %s must exceed browser direct timeout %s", got, browserDirectTimeout)
+	}
+	if defaultHandshakeWriteTimeout <= 0 || defaultHandshakeWriteTimeout >= got {
+		t.Fatalf("defaultHandshakeWriteTimeout %s must be positive and shorter than %s", defaultHandshakeWriteTimeout, got)
+	}
+}

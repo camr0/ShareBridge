@@ -15,11 +15,23 @@ ShareBridge creates browser links for privately hosted OpenCloud files and Immic
 
 ## Agent integrations
 
+Use HTTPS for Immich. HTTP works only with `localhost` or a loopback IP address such as `127.0.0.1` or `[::1]`. If your agent uses a LAN address over HTTP, switch to HTTPS before upgrading.
+
 In **Settings > Integrations**, save the Immich server URL and API key. Use **Test connection** to check that the agent can read shared links. Saving the last required field starts sharing automatically unless you previously turned the integration off.
 
 Turning an integration off closes open connections and pauses its links. When you turn it back on, links that are still valid keep their codes, counts and connection modes. History stays available while sharing is paused.
 
 The deprecated Nextcloud and OpenCloud extensions, agent settings, and `/api/v1` endpoints have been removed. Existing `config.json` files with old keys continue to load cleanly.
+
+## Agent admin access
+
+The agent listens on `127.0.0.1:7878` by default. For remote access, keep the loopback listener, put a TLS reverse proxy in front of it and add the proxy hostname to `UI_ALLOWED_HOSTS`. Set a UI password or restrict access at the proxy.
+
+- Set `UI_PASSWORD_FILE` to a protected file readable by the agent. In Docker, mount it read-only and use its container path. The agent strips trailing line endings and rejects empty or unreadable files. Alternatively, set `UI_PASSWORD`. Setting both stops startup. The deprecated `--password` flag still works as a fallback but exposes the password in process arguments.
+- By default, clients behind a proxy share one login attempt limit. Set `UI_TRUST_LOOPBACK_PROXY=true` for separate limits only if you trust all local clients and the proxy appends or replaces the last `X-Forwarded-For` address. Any process that can connect over loopback can supply that address.
+- A non-loopback `UI_ADDR` now requires both a password and `UI_ALLOW_INSECURE_HTTP=true`. Use this only on an isolated network behind a TLS proxy. The agent still serves plaintext HTTP, so anyone who can observe that connection can read Basic credentials.
+
+The agent keeps `SHAREBRIDGE_API_KEY`, `UI_PASSWORD` and password file contents out of new config writes. Existing file credentials remain in place. If an older release copied a secret into `~/.sharebridge/config.json`, remove the saved value and rotate the secret.
 
 ## Architecture
 

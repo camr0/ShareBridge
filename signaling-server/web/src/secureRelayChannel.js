@@ -22,6 +22,7 @@ const NOISE_AEAD_OVERHEAD_BYTES = 16
 export const MAX_RELAY_PAYLOAD_BYTES = MAX_FRAME_PAYLOAD - 1 - NOISE_AEAD_OVERHEAD_BYTES
 // A Noise message is at most 65535 bytes including the tag; one byte is the lane header.
 export const MAX_RECORD_PAYLOAD_BYTES = 65535 - NOISE_AEAD_OVERHEAD_BYTES - 1
+export const MAX_PENDING_RECEIVE_BYTES = 16 * 1024 * 1024
 const MAX_FRAGMENTS = Math.ceil(MAX_RELAY_PAYLOAD_BYTES / MAX_RECORD_PAYLOAD_BYTES)
 const MORE_FRAGMENTS = 0x80
 
@@ -30,7 +31,13 @@ function debugLog(...args) {
 }
 
 export class SecureRelayChannel {
-  constructor({ relayURL, relayToken, expectedStaticPub, websocketFactory = (url) => new WebSocket(url) }) {
+  constructor({
+    relayURL,
+    relayToken,
+    expectedStaticPub,
+    websocketFactory = (url) => new WebSocket(url),
+    maxPendingReceiveBytes = MAX_PENDING_RECEIVE_BYTES,
+  }) {
     this._relayURL = relayURL
     this._relayToken = relayToken
     this._expectedStaticPub = expectedStaticPub
@@ -53,6 +60,8 @@ export class SecureRelayChannel {
     this.ready = null
     this._closed = false
     this._receiveChain = Promise.resolve()
+    this._pendingReceiveBytes = 0
+    this._maxPendingReceiveBytes = maxPendingReceiveBytes
     this.readyState = 'connecting'
     this.bufferedAmount = 0
     this.onopen = null
@@ -116,6 +125,12 @@ export class SecureRelayChannel {
 
   _handleMessage = (event) => {
     if (this._closed) return
+    const queuedBytes = event?.data?.byteLength ?? event?.data?.length ?? 0
+    if (this._pendingReceiveBytes + queuedBytes > this._maxPendingReceiveBytes) {
+      this._closeAll(new RangeError(`relay receive queue exceeds ${this._maxPendingReceiveBytes} bytes`))
+      return
+    }
+    this._pendingReceiveBytes += queuedBytes
     this._receiveChain = this._receiveChain
       .then(() => {
         if (this._closed) return undefined
@@ -125,6 +140,9 @@ export class SecureRelayChannel {
         if (this._closed) return
         console.error('[secure-relay] receive sequence error:', error)
         this._closeAll(error)
+      })
+      .finally(() => {
+        this._pendingReceiveBytes = Math.max(0, this._pendingReceiveBytes - queuedBytes)
       })
   }
 
@@ -222,6 +240,7 @@ export class SecureRelayChannel {
     this._socket?.removeEventListener?.('message', this._handleMessage)
     this._assembler = new FragmentAssembler()
     this._receiveChain = Promise.resolve()
+    this._pendingReceiveBytes = 0
     void this._scheduler.close()
     for (const endpoint of this._endpoints.values()) endpoint._closeFromOwner()
     this._socket?.close()

@@ -182,6 +182,10 @@ func New(cfg Config) (*Client, error) {
 		return nil, fmt.Errorf("host %q not allowed", baseURL.Host)
 	}
 
+	if baseURL.Scheme == "http" && !strings.EqualFold(baseURL.Hostname(), "localhost") && !net.ParseIP(baseURL.Hostname()).IsLoopback() {
+		return nil, errors.New("Immich requires HTTPS outside loopback")
+	}
+
 	return &Client{
 		baseURL:  baseURL,
 		allowed:  cfg.AllowedHost,
@@ -481,11 +485,18 @@ func galleryItemFromAsset(asset Asset) GalleryItem {
 }
 
 func (c *Client) GetThumbnail(ctx context.Context, id string, w io.Writer) (int64, error) {
-	return c.getAsset(ctx, c.assetURL(id, "/thumbnail").String(), 0, w)
+	u, err := c.assetURL(id, "/thumbnail")
+	if err != nil {
+		return 0, err
+	}
+	return c.getAsset(ctx, u.String(), 0, w)
 }
 
 func (c *Client) GetPreview(ctx context.Context, id string, w io.Writer) (int64, error) {
-	u := c.assetURL(id, "/thumbnail")
+	u, err := c.assetURL(id, "/thumbnail")
+	if err != nil {
+		return 0, err
+	}
 	q := u.Query()
 	q.Set("size", "preview")
 	u.RawQuery = q.Encode()
@@ -493,7 +504,11 @@ func (c *Client) GetPreview(ctx context.Context, id string, w io.Writer) (int64,
 }
 
 func (c *Client) GetAssetInfo(ctx context.Context, id string) (Asset, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.assetURL(id, "").String(), nil)
+	u, err := c.assetURL(id, "")
+	if err != nil {
+		return Asset{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return Asset{}, err
 	}
@@ -505,19 +520,35 @@ func (c *Client) GetAssetInfo(ctx context.Context, id string) (Asset, error) {
 }
 
 func (c *Client) GetFile(ctx context.Context, id string, w io.Writer) (int64, error) {
-	return c.getAsset(ctx, c.assetURL(id, "/original").String(), 0, w)
+	u, err := c.assetURL(id, "/original")
+	if err != nil {
+		return 0, err
+	}
+	return c.getAsset(ctx, u.String(), 0, w)
 }
 
 func (c *Client) GetVideoPlayback(ctx context.Context, id string, w io.Writer) (int64, error) {
-	return c.getAsset(ctx, c.assetURL(id, "/video/playback").String(), 0, w)
+	u, err := c.assetURL(id, "/video/playback")
+	if err != nil {
+		return 0, err
+	}
+	return c.getAsset(ctx, u.String(), 0, w)
 }
 
 func (c *Client) GetVideoPlaybackRange(ctx context.Context, id string, startOffset int64, w io.Writer) (int64, error) {
-	return c.getAsset(ctx, c.assetURL(id, "/video/playback").String(), startOffset, w)
+	u, err := c.assetURL(id, "/video/playback")
+	if err != nil {
+		return 0, err
+	}
+	return c.getAsset(ctx, u.String(), startOffset, w)
 }
 
 func (c *Client) HeadVideoPlayback(ctx context.Context, id string) (int64, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, c.assetURL(id, "/video/playback").String(), nil)
+	u, err := c.assetURL(id, "/video/playback")
+	if err != nil {
+		return 0, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, u.String(), nil)
 	if err != nil {
 		return 0, c.sanitizeError(err)
 	}
@@ -549,10 +580,50 @@ func (c *Client) getAsset(ctx context.Context, rawURL string, startOffset int64,
 	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
 		return 0, fmt.Errorf("range not satisfiable: start_offset=%d", startOffset)
 	}
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+	if startOffset > 0 {
+		if resp.StatusCode != http.StatusPartialContent {
+			return 0, fmt.Errorf("expected HTTP 206 for range request start_offset=%d, got HTTP %d", startOffset, resp.StatusCode)
+		}
+		if err := validateContentRangeStart(resp.Header.Get("Content-Range"), startOffset); err != nil {
+			return 0, err
+		}
+	} else if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 		return 0, responseStatusError(req, resp)
 	}
 	return io.Copy(w, resp.Body)
+}
+
+func validateContentRangeStart(header string, expectedStart int64) error {
+	unit, rangeAndTotal, ok := strings.Cut(strings.TrimSpace(header), " ")
+	if !ok || !strings.EqualFold(unit, "bytes") {
+		return fmt.Errorf("invalid Content-Range for start_offset=%d", expectedStart)
+	}
+	rangeSpec, totalSpec, ok := strings.Cut(rangeAndTotal, "/")
+	if !ok {
+		return fmt.Errorf("invalid Content-Range for start_offset=%d", expectedStart)
+	}
+	startStr, endStr, ok := strings.Cut(rangeSpec, "-")
+	if !ok || startStr == "" || endStr == "" {
+		return fmt.Errorf("invalid Content-Range for start_offset=%d", expectedStart)
+	}
+	start, err := strconv.ParseInt(startStr, 10, 64)
+	if err != nil || start < 0 {
+		return fmt.Errorf("invalid Content-Range for start_offset=%d", expectedStart)
+	}
+	end, err := strconv.ParseInt(endStr, 10, 64)
+	if err != nil || end < start {
+		return fmt.Errorf("invalid Content-Range for start_offset=%d", expectedStart)
+	}
+	if totalSpec != "*" {
+		total, err := strconv.ParseInt(totalSpec, 10, 64)
+		if err != nil || total <= end {
+			return fmt.Errorf("invalid Content-Range for start_offset=%d", expectedStart)
+		}
+	}
+	if start != expectedStart {
+		return fmt.Errorf("unexpected Content-Range start %d for start_offset=%d", start, expectedStart)
+	}
+	return nil
 }
 
 func (c *Client) resolvePath(path string, withShareParams bool) *url.URL {
@@ -697,13 +768,30 @@ func (c *Client) addSharedLinkParams(u *url.URL) {
 	u.RawQuery = q.Encode()
 }
 
-func (c *Client) assetURL(id, suffix string) *url.URL {
+func validateAssetID(id string) error {
+	if id == "" || len(id) > 128 {
+		return errors.New("invalid asset id")
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlphaNum && c != '-' && c != '_' {
+			return errors.New("invalid asset id")
+		}
+	}
+	return nil
+}
+
+func (c *Client) assetURL(id, suffix string) (*url.URL, error) {
+	if err := validateAssetID(id); err != nil {
+		return nil, err
+	}
 	u := c.baseURL.ResolveReference(&url.URL{
 		Path:    "/api/assets/" + id + suffix,
 		RawPath: "/api/assets/" + url.PathEscape(id) + suffix,
 	})
 	c.addSharedLinkParams(u)
-	return u
+	return u, nil
 }
 
 func decodeBase64SHA1(input string) string {

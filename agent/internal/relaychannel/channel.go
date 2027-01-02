@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"sync"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/flynn/noise"
@@ -14,9 +15,10 @@ import (
 )
 
 type SecureRelayConfig struct {
-	RelayURL      string
-	RelayJWT      string
-	StaticPrivate []byte // raw X25519 private key
+	RelayURL         string
+	RelayJWT         string
+	StaticPrivate    []byte        // raw X25519 private key
+	HandshakeTimeout time.Duration // defaults to DefaultHandshakeTimeout when <= 0
 }
 
 type SecureRelayChannel struct {
@@ -54,6 +56,11 @@ const (
 	MaxRecordPayloadBytes = maxNoiseRecordBytes - noiseAEADOverheadBytes - 1
 	// moreFragments in the lane header marks a non-final fragment.
 	moreFragments = byte(0x80)
+	// DefaultHandshakeTimeout exceeds the server's 45s RELAY_PENDING_WAIT_WINDOW
+	// and the browser's 10s direct-connect fallback timeout so the agent waits
+	// for msg1 during direct-to-relay fallback.
+	DefaultHandshakeTimeout      = 60 * time.Second
+	defaultHandshakeWriteTimeout = 10 * time.Second
 )
 
 func NewSecureRelayChannel(cfg SecureRelayConfig) (*SecureRelayChannel, error) {
@@ -150,13 +157,23 @@ func (c *SecureRelayChannel) Start(ctx context.Context) error {
 	return nil
 }
 
+func (c *SecureRelayChannel) handshakeTimeout() time.Duration {
+	if c.cfg.HandshakeTimeout > 0 {
+		return c.cfg.HandshakeTimeout
+	}
+	return DefaultHandshakeTimeout
+}
+
 func (c *SecureRelayChannel) runHandshake(ctx context.Context) error {
+	hsCtx, cancel := context.WithTimeout(ctx, c.handshakeTimeout())
+	defer cancel()
+
 	hs, err := newResponderHandshake(c.static, NoisePrologue, nil)
 	if err != nil {
 		return fmt.Errorf("new responder: %w", err)
 	}
 
-	typ, msg1Frame, err := c.conn.Read(ctx)
+	typ, msg1Frame, err := c.conn.Read(hsCtx)
 	if err != nil {
 		return fmt.Errorf("read msg1: %w", err)
 	}
@@ -176,7 +193,9 @@ func (c *SecureRelayChannel) runHandshake(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := c.conn.Write(ctx, websocket.MessageBinary, msg2Frame); err != nil {
+	writeCtx, writeCancel := context.WithTimeout(hsCtx, defaultHandshakeWriteTimeout)
+	defer writeCancel()
+	if err := c.conn.Write(writeCtx, websocket.MessageBinary, msg2Frame); err != nil {
 		return fmt.Errorf("write msg2 frame: %w", err)
 	}
 

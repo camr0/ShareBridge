@@ -27,6 +27,8 @@ jobs:
         working-directory: signaling-server
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v7
         with:
           go-version-file: signaling-server/go.mod
@@ -43,6 +45,8 @@ jobs:
         working-directory: signaling-server/web
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: 22

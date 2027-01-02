@@ -26,6 +26,8 @@ const (
 	maxConcurrentGalleryThumbnails = 6
 	maxAdvertisedGalleryItems      = 65536
 	maxThumbnailBatchSize          = 120
+	maxThumbnailSeenRequestIDs     = 4096
+	maxThumbnailRequestIDLen       = 128
 	defaultThumbnailGrace          = 5 * time.Second
 
 	binaryFrameFileChunk = byte(0x10)
@@ -168,7 +170,9 @@ type Manager struct {
 	quota             DownloadQuota
 
 	mediaMu                 sync.Mutex
+	mediaClosed             bool
 	mediaCancel             context.CancelFunc
+	pendingSeeks            map[*pendingSeek]struct{}
 	mediaID                 string
 	mediaQuality            string
 	operationSequence       atomic.Uint64
@@ -183,6 +187,7 @@ type Manager struct {
 	albumMu                 sync.Mutex
 	albumBatch              *albumBatch
 	albumAckTimeout         time.Duration
+	seekStartTimeout        time.Duration
 	galleryMu               sync.Mutex
 	galleryItems            []GalleryItem
 	galleryGeneration       uint64
@@ -195,11 +200,18 @@ type Manager struct {
 	thumbnailFallback       *time.Timer
 	thumbnailGrace          time.Duration
 
+	IsSessionExpired   func() bool
 	OnSessionExpired   func()
 	OnDownloadComplete func(bytesTransferred int64)
 	// OnPayloadSent reports payload bytes the transport accepted, once per
 	// chunk. It runs on the send path, so it must not block.
 	OnPayloadSent func(n int)
+}
+
+type pendingSeek struct {
+	parentOperation uint64
+	generation      uint32
+	cancel          context.CancelFunc
 }
 
 type albumBatch struct {
@@ -242,7 +254,9 @@ func newManager(channels multilane.ChannelSet, client StorageBackend, gallery Ga
 		maxDownloads:    maxDownloads,
 		quota:           quota,
 		albumAckTimeout: 60 * time.Second,
-		thumbnailGrace:  defaultThumbnailGrace,
+		// Longer than the Immich client's 30s header timeout, so that error wins.
+		seekStartTimeout: 45 * time.Second,
+		thumbnailGrace:   defaultThumbnailGrace,
 	}
 	if channels != nil {
 		m.control = channels.Endpoint(multilane.LaneControl)
@@ -282,6 +296,15 @@ func (m *Manager) handleClose() {
 		m.stripeHost.DeactivatePacer()
 		m.stripeHost.CloseAuxStripes()
 	}
+
+	m.mediaMu.Lock()
+	m.mediaClosed = true
+	if m.mediaCancel != nil {
+		m.mediaCancel()
+		m.mediaCancel = nil
+	}
+	m.cancelAllPendingSeeksLocked()
+	m.mediaMu.Unlock()
 
 	m.galleryMu.Lock()
 	m.stopThumbnailFallbackLocked()
@@ -541,7 +564,21 @@ func (m *Manager) finishBulkDownload(operation uint64, totalBytes int64) bool {
 	return true
 }
 
+func (m *Manager) sessionExpired(scope, requestID string) bool {
+	if m.IsSessionExpired == nil || !m.IsSessionExpired() {
+		return false
+	}
+	m.sendError(scope, requestID, "share has expired")
+	if m.OnSessionExpired != nil {
+		m.OnSessionExpired()
+	}
+	return true
+}
+
 func (m *Manager) handleAlbumDownloadRequest(requestID string) {
+	if m.sessionExpired("bulk", requestID) {
+		return
+	}
 	if m.downloadLimitReached(requestID) {
 		return
 	}
@@ -766,8 +803,15 @@ func (m *Manager) startLegacyThumbnailFallback(generation uint64) {
 }
 
 func (m *Manager) handleThumbnailBatchRequest(start, count int, requestID string) {
+	if m.sessionExpired("media", requestID) {
+		return
+	}
 	if requestID == "" {
 		m.sendError("media", requestID, "thumbnail batch request_id required")
+		return
+	}
+	if len(requestID) > maxThumbnailRequestIDLen {
+		m.sendError("media", "", "thumbnail batch request_id invalid")
 		return
 	}
 	if start < 0 || count < 1 || count > maxThumbnailBatchSize {
@@ -785,6 +829,8 @@ func (m *Manager) handleThumbnailBatchRequest(start, count int, requestID string
 		errMsg = "thumbnail batch unavailable after legacy stream started"
 	case seen:
 		errMsg = "thumbnail batch request_id already used"
+	case len(m.thumbnailSeenRequestIDs) >= maxThumbnailSeenRequestIDs:
+		errMsg = "thumbnail batch request limit reached"
 	case m.thumbnailBatchActive:
 		errMsg = "thumbnail batch already active"
 	}
@@ -928,6 +974,9 @@ func (m *Manager) sendThumbnailWithBackpressure(ctx context.Context, generation 
 }
 
 func (m *Manager) handleListRequest(subpath, requestID string) {
+	if m.sessionExpired("connection", requestID) {
+		return
+	}
 	if m.quotaExhaustedReached(requestID) {
 		return
 	}
@@ -945,6 +994,9 @@ func (m *Manager) handleListRequest(subpath, requestID string) {
 }
 
 func (m *Manager) handleFileRequest(filePath, requestID string) {
+	if m.sessionExpired("bulk", requestID) {
+		return
+	}
 	if m.downloadLimitReached(requestID) {
 		return
 	}
@@ -1018,6 +1070,9 @@ func (m *Manager) handleFileRequest(filePath, requestID string) {
 
 func (m *Manager) handleAssetRequest(id, quality, requestID string) {
 	log.Printf("transfer: asset_request id=%s quality=%s", id, quality)
+	if m.sessionExpired("bulk", requestID) {
+		return
+	}
 	if m.downloadLimitReached(requestID) {
 		return
 	}
@@ -1078,6 +1133,9 @@ func (m *Manager) handleAssetRequest(id, quality, requestID string) {
 
 func (m *Manager) handleAssetPreviewRequest(id, quality string, generation int, requestID string) {
 	log.Printf("transfer: asset_preview_request id=%s quality=%s generation=%d", id, quality, generation)
+	if m.sessionExpired("media", requestID) {
+		return
+	}
 	normalized, qualityOK := normalizePreviewQuality(quality)
 	var errMsg string
 	switch {
@@ -1097,6 +1155,10 @@ func (m *Manager) handleAssetPreviewRequest(id, quality string, generation int, 
 	quality = normalized
 
 	m.mediaMu.Lock()
+	if m.mediaClosed {
+		m.mediaMu.Unlock()
+		return
+	}
 	ctx, mediaOperation := m.beginMediaLocked(id, quality, uint32(generation))
 	m.mediaMu.Unlock()
 
@@ -1166,6 +1228,9 @@ func (m *Manager) streamBulk(requestID string, operationID uint64, produce func(
 
 func (m *Manager) handleAssetPreviewSeek(id, quality string, startOffset int64, generation int, requestID string, parentOperation uint64) {
 	log.Printf("transfer: asset_preview_seek id=%s start_offset=%d generation=%d", id, startOffset, generation)
+	if m.sessionExpired("media", requestID) {
+		return
+	}
 	normalizedQuality, qualityOK := normalizePreviewQuality(quality)
 	var errMsg string
 	switch {
@@ -1184,41 +1249,58 @@ func (m *Manager) handleAssetPreviewSeek(id, quality string, startOffset int64, 
 		m.sendMediaErrorIfActive(parentOperation, requestID, errMsg)
 		return
 	}
-	if !m.isCurrentMediaOperation(parentOperation, id, normalizedQuality) {
+	seekCtx, pending, ok := m.registerPendingSeek(parentOperation, id, normalizedQuality, uint32(generation))
+	if !ok {
 		return
 	}
 
 	// Single GET with first-byte validation before cancelling the old stream.
 	pr, pw := io.Pipe()
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			m.cancelPendingSeek(pending)
+			_ = pr.Close()
+		}
+	}()
 	go func() {
-		_, err := m.gallery.GetAssetRange(context.Background(), id, quality, startOffset, pw)
-		pw.CloseWithError(err)
+		_, err := m.gallery.GetAssetRange(seekCtx, id, quality, startOffset, pw)
+		_ = pw.CloseWithError(err)
 	}()
 
+	// This runs on the message handler, so a stalled upstream must not block it forever.
+	startTimer := time.AfterFunc(m.seekStartTimeout, func() { _ = pr.Close() })
 	firstByte := make([]byte, 1)
-	if _, readErr := io.ReadFull(pr, firstByte); readErr != nil {
-		pr.Close()
+	_, readErr := io.ReadFull(pr, firstByte)
+	if !startTimer.Stop() && readErr == nil {
+		readErr = context.DeadlineExceeded // the timer already closed the pipe
+	}
+	if readErr != nil {
 		log.Printf("transfer: seek validation failed id=%s start_offset=%d: %v", id, startOffset, readErr)
-		m.sendMediaErrorIfActive(parentOperation, requestID, "preview seek failed")
+		if seekCtx.Err() == nil {
+			m.sendMediaErrorIfActive(parentOperation, requestID, "preview seek failed")
+		}
 		return
 	}
 
 	// Accept only a strictly newer generation so delayed seeks cannot replace an active stream.
-	ctx, mediaOperation, accepted := m.beginMediaIfNewer(parentOperation, id, normalizedQuality, uint32(generation))
+	mediaOperation, accepted := m.acceptMediaSeek(parentOperation, id, normalizedQuality, uint32(generation), pending)
 	if !accepted {
-		_ = pr.Close()
 		return
 	}
 
 	if err := m.sendPreviewHeader(mediaOperation, id, "video/mp4", requestID, 0, &generation, &startOffset); err != nil {
 		log.Printf("transfer: seek header send failed id=%s: %v", id, err)
-		pr.Close()
 		m.finishMedia(mediaOperation)
 		return
 	}
 	log.Printf("transfer: seek header sent id=%s byte_offset=%d generation=%d", id, startOffset, generation)
 
-	go m.streamAssetPreviewFromReader(ctx, id, io.MultiReader(bytes.NewReader(firstByte), pr), uint32(generation), mediaOperation, requestID)
+	handedOff = true
+	go func() {
+		defer pr.Close()
+		m.streamAssetPreviewFromReader(seekCtx, id, io.MultiReader(bytes.NewReader(firstByte), pr), uint32(generation), mediaOperation, requestID)
+	}()
 }
 
 // streamAssetPreviewFromReader streams chunks from reader, guarded by both the
@@ -1412,33 +1494,87 @@ func (m *Manager) finishAlbumBatch(batch *albumBatch, operationID uint64) {
 	m.releaseBulk(operationID)
 }
 
-func (m *Manager) beginMediaIfNewer(parentOperation uint64, id, quality string, generation uint32) (context.Context, uint64, bool) {
+func (m *Manager) registerPendingSeek(parentOperation uint64, id, quality string, generation uint32) (context.Context, *pendingSeek, bool) {
 	m.mediaMu.Lock()
 	defer m.mediaMu.Unlock()
-	if m.mediaOperation.Load() != parentOperation || m.mediaID != id || m.mediaQuality != "video" || quality != "video" || generation <= m.currentGeneration.Load() {
-		return nil, 0, false
+	if m.mediaClosed || parentOperation == 0 || m.mediaOperation.Load() != parentOperation || m.mediaID != id || m.mediaQuality != quality || generation <= m.currentGeneration.Load() {
+		return nil, nil, false
 	}
-	ctx, operation := m.beginMediaLocked(id, quality, generation)
-	return ctx, operation, true
+	for pending := range m.pendingSeeks {
+		if pending.parentOperation == parentOperation && pending.generation > generation {
+			return nil, nil, false
+		}
+	}
+	for pending := range m.pendingSeeks {
+		if pending.parentOperation == parentOperation {
+			delete(m.pendingSeeks, pending)
+			pending.cancel()
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	seek := &pendingSeek{
+		parentOperation: parentOperation,
+		generation:      generation,
+		cancel:          cancel,
+	}
+	if m.pendingSeeks == nil {
+		m.pendingSeeks = make(map[*pendingSeek]struct{})
+	}
+	m.pendingSeeks[seek] = struct{}{}
+	return ctx, seek, true
 }
 
-func (m *Manager) isCurrentMediaOperation(operation uint64, id, quality string) bool {
+func (m *Manager) cancelPendingSeek(seek *pendingSeek) {
+	if seek == nil {
+		return
+	}
+	m.mediaMu.Lock()
+	_, ok := m.pendingSeeks[seek]
+	if ok {
+		delete(m.pendingSeeks, seek)
+	}
+	m.mediaMu.Unlock()
+	if ok {
+		seek.cancel()
+	}
+}
+
+func (m *Manager) cancelAllPendingSeeksLocked() {
+	for pending := range m.pendingSeeks {
+		delete(m.pendingSeeks, pending)
+		pending.cancel()
+	}
+}
+
+func (m *Manager) acceptMediaSeek(parentOperation uint64, id, quality string, generation uint32, seek *pendingSeek) (uint64, bool) {
 	m.mediaMu.Lock()
 	defer m.mediaMu.Unlock()
-	return operation != 0 && m.mediaOperation.Load() == operation && m.mediaID == id && m.mediaQuality == quality
+	if m.mediaClosed || m.mediaOperation.Load() != parentOperation || m.mediaID != id || m.mediaQuality != "video" || quality != "video" || generation <= m.currentGeneration.Load() {
+		return 0, false
+	}
+	if _, stillPending := m.pendingSeeks[seek]; !stillPending {
+		return 0, false
+	}
+	delete(m.pendingSeeks, seek)
+	return m.replaceMediaLocked(id, quality, generation, seek.cancel), true
 }
 
 func (m *Manager) beginMediaLocked(id, quality string, generation uint32) (context.Context, uint64) {
+	ctx, cancel := context.WithCancel(context.Background())
+	return ctx, m.replaceMediaLocked(id, quality, generation, cancel)
+}
+
+func (m *Manager) replaceMediaLocked(id, quality string, generation uint32, cancel context.CancelFunc) uint64 {
 	if m.mediaCancel != nil {
 		m.mediaCancel()
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	m.cancelAllPendingSeeksLocked()
 	m.mediaCancel = cancel
 	operation := m.nextOperationID()
 	m.mediaOperation.Store(operation)
 	m.mediaID, m.mediaQuality = id, quality
 	m.currentGeneration.Store(generation)
-	return ctx, operation
+	return operation
 }
 
 func (m *Manager) nextOperationID() uint64 {

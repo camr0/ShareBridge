@@ -5,6 +5,7 @@ import {
   createBrowserStreamWriter,
   createSafariBrowserStreamWriter,
   createStreamingSink,
+  createStreamingSinkFixed,
 } from './downloadSinks.js'
 
 function makeTestStreamingSink({ writer = {}, digest = 'abc123', ...options } = {}) {
@@ -290,4 +291,70 @@ test('createBrowserStreamWriter fails when the vendor module does not expose str
     }),
     /StreamSaver failed to load/,
   )
+})
+
+test('createStreamingSink rejects appends exceeding expectedSize before hashing or writing', async () => {
+  let hashCalls = 0
+  let writeCalls = 0
+  const sink = await makeTestStreamingSink({
+    expectedSize: 4,
+    createHasher: async () => ({
+      update() { hashCalls += 1 },
+      digest: () => 'abc123',
+    }),
+    writer: { async write() { writeCalls += 1 } },
+  })
+
+  await sink.append(new Uint8Array([1, 2, 3, 4]))
+  await assert.rejects(() => sink.append(new Uint8Array([5])), /exceed advertised size/i)
+  assert.equal(hashCalls, 1)
+  assert.equal(writeCalls, 0)
+})
+
+test('createStreamingSinkFixed rejects appends exceeding expectedSize before buffering or writing', async () => {
+  let writeCalls = 0
+  const sink = await createStreamingSinkFixed({
+    fileName: 'video.mov',
+    mimeType: 'video/quicktime',
+    tailBytes: 4,
+    expectedSize: 3,
+    createWriter: async () => ({
+      async write() { writeCalls += 1 },
+      async close() {},
+      async abort() {},
+    }),
+    createHasher: async () => ({ update() {}, digest: () => 'abc123' }),
+  })
+
+  await sink.append(new Uint8Array([1, 2, 3]))
+  assert.throws(() => sink.append(new Uint8Array([4])), /exceed advertised size/i)
+  assert.equal(sink.bufferedTailSize(), 3)
+  assert.equal(writeCalls, 0)
+})
+
+test('createBlobSink enforces expectedSize before retaining chunks and clears chunks on abort', async () => {
+  let saveCalls = 0
+  const sink = await createBlobSink({
+    fileName: 'archive.bin',
+    mimeType: 'application/octet-stream',
+    expectedSize: 0,
+    subtleDigest: async () => new Uint8Array([0xaa]).buffer,
+    triggerBrowserSave: () => { saveCalls += 1 },
+  })
+
+  await assert.rejects(() => sink.append(new Uint8Array([1])), /exceed advertised size/i)
+  assert.equal(saveCalls, 0)
+
+  const sink2 = await createBlobSink({
+    fileName: 'archive.bin',
+    mimeType: 'application/octet-stream',
+    expectedSize: 4,
+    subtleDigest: async () => new Uint8Array([0xaa]).buffer,
+    triggerBrowserSave: () => { saveCalls += 1 },
+  })
+  await sink2.append(new Uint8Array([1, 2]))
+  await assert.rejects(() => sink2.append(new Uint8Array([3, 4, 5])), /exceed advertised size/i)
+  await sink2.abort('size-exceeded')
+  const result = await sink2.finalize({ expectedSha1: null, expectedSize: 0, receivedBytes: 0 })
+  assert.equal(result.ok, true)
 })

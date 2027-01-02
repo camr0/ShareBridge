@@ -43,9 +43,24 @@ func getSessionByCode(app core.App, code string) (*core.Record, error) {
 	return records[0], nil
 }
 
+const (
+	defaultCSP           = "object-src 'none'; base-uri 'self'; frame-ancestors 'self'"
+	frameOptionsDeny     = "DENY"
+	frameOptionsSameOrig = "SAMEORIGIN"
+)
+
+func setSecurityHeaders(e *core.RequestEvent, frameOptions string) {
+	h := e.Response.Header()
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("X-Frame-Options", frameOptions)
+	h.Set("Content-Security-Policy", defaultCSP)
+}
+
 // ServeFileNoCache serves a single static file with Cache-Control: no-store.
 func ServeFileNoCache(path string) func(*core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
+		setSecurityHeaders(e, frameOptionsDeny)
 		e.Response.Header().Set("Cache-Control", "no-store")
 		http.ServeFile(e.Response, e.Request, path)
 		return nil
@@ -101,6 +116,7 @@ func ServeSessionFileNoCache(app core.App, path, routeParam, shareType string) f
 		if err != nil {
 			return e.InternalServerError("failed to lookup session", err)
 		}
+		setSecurityHeaders(e, frameOptionsDeny)
 		e.Response.Header().Set("Cache-Control", "no-store")
 		missing := len(records) == 0
 		if missing || sessionExpired(records[0]) {
@@ -121,6 +137,11 @@ func ServeDirNoCache(root string) func(*core.RequestEvent) error {
 		if relPath == "." || relPath == "" || relPath == ".." || strings.HasPrefix(relPath, ".."+string(filepath.Separator)) {
 			return e.NotFoundError("file not found", nil)
 		}
+		frameOptions := frameOptionsDeny
+		if strings.HasPrefix(filepath.ToSlash(relPath), "vendor/streamsaver-") {
+			frameOptions = frameOptionsSameOrig
+		}
+		setSecurityHeaders(e, frameOptions)
 		e.Response.Header().Set("Cache-Control", "no-store")
 		http.ServeFile(e.Response, e.Request, filepath.Join(root, relPath))
 		return nil

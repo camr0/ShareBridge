@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createBulkReorderBuffer } from './bulkReorder.js'
+import { createBulkReorderBuffer, DEFAULT_MAX_BUFFERED_BYTES } from './bulkReorder.js'
 
 test('in-order sync fast path delivers synchronously without buffering or allocating promises', () => {
   const delivered = []
@@ -242,4 +242,76 @@ test('a hedged last chunk repeats a lost ACK without repeating delivery', () => 
   assert.deepEqual(acks, [[1, 1]])
   assert.equal(deliveries, 1)
   rb.close()
+})
+
+test('rejects out-of-order chunk gap beyond maxPendingGap and clears state', async () => {
+  const rb = createBulkReorderBuffer({
+    onChunk: () => {},
+    maxPendingGap: 4,
+    ackIntervalMs: 0,
+  })
+  rb.push(4, new Uint8Array([4]))
+  const waiter = rb.waitForTotalChunks(5)
+  assert.throws(() => rb.push(5, new Uint8Array([5])), /gap/i)
+  await assert.rejects(waiter, /gap/i)
+  assert.equal(rb.getStats().pendingCount, 0)
+  assert.equal(rb.getStats().bufferedBytes, 0)
+})
+
+test('rejects out-of-order chunks exceeding maxBufferedBytes and clears state', async () => {
+  const rb = createBulkReorderBuffer({
+    onChunk: () => {},
+    maxBufferedBytes: 5,
+    ackIntervalMs: 0,
+  })
+  rb.push(1, new Uint8Array([1, 2, 3]))
+  const waiter = rb.waitForTotalChunks(3)
+  assert.throws(() => rb.push(2, new Uint8Array([4, 5, 6])), /buffer bytes/i)
+  await assert.rejects(waiter, /buffer bytes/i)
+  assert.equal(rb.getStats().pendingCount, 0)
+  assert.equal(rb.getStats().bufferedBytes, 0)
+})
+
+test('default budget accommodates a full 32 MiB out-of-order window and rejects above 33 MiB', async () => {
+  assert.equal(DEFAULT_MAX_BUFFERED_BYTES, 33 * 1024 * 1024)
+
+  const chunkSize = 64 * 1024
+  const windowChunks = (32 * 1024 * 1024) / chunkSize // 512 chunks <= DEFAULT_MAX_PENDING_GAP (1024)
+  let deliveredCount = 0
+  let deliveredBytes = 0
+  const rb = createBulkReorderBuffer({
+    onChunk: (payload) => {
+      deliveredCount += 1
+      deliveredBytes += payload.byteLength
+    },
+    ackIntervalMs: 0,
+  })
+
+  for (let i = 1; i <= windowChunks; i += 1) {
+    rb.push(i, new Uint8Array(chunkSize))
+  }
+  assert.equal(deliveredCount, 0)
+  assert.equal(rb.getStats().bufferedBytes, 32 * 1024 * 1024)
+
+  rb.push(0, new Uint8Array(chunkSize))
+  assert.equal(deliveredCount, windowChunks + 1)
+  assert.equal(deliveredBytes, (windowChunks + 1) * chunkSize)
+  assert.equal(rb.getStats().bufferedBytes, 0)
+  rb.close()
+
+  // Exceeding 33 MiB (within the 1024-chunk gap limit) still terminates cleanly.
+  const overflow = createBulkReorderBuffer({
+    onChunk: () => {},
+    ackIntervalMs: 0,
+  })
+  const overflowChunkSize = 64 * 1024
+  const maxFitChunks = (33 * 1024 * 1024) / overflowChunkSize // 528 chunks <= 1024
+  for (let i = 1; i <= maxFitChunks; i += 1) {
+    overflow.push(i, new Uint8Array(overflowChunkSize))
+  }
+  const waiter = overflow.waitForTotalChunks(maxFitChunks + 2)
+  assert.throws(() => overflow.push(maxFitChunks + 1, new Uint8Array(1)), /buffer bytes/i)
+  await assert.rejects(waiter, /buffer bytes/i)
+  assert.equal(overflow.getStats().pendingCount, 0)
+  assert.equal(overflow.getStats().bufferedBytes, 0)
 })

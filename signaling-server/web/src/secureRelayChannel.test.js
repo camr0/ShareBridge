@@ -422,3 +422,46 @@ test('closes on the first of 10,000 empty continuations without retaining fragme
   }
   assert.equal(assembler._parts.length, 0)
 })
+
+test('closes when pending receive queue exceeds maxPendingReceiveBytes', async () => {
+  const socket = createMockRelaySocket()
+  socket.readyState = 1
+  const channel = new SecureRelayChannel({
+    relayURL: 'ws://relay.test',
+    relayToken: 'token',
+    expectedStaticPub: new Uint8Array(32),
+    websocketFactory: () => socket,
+    maxPendingReceiveBytes: 20,
+  })
+  channel._socket = socket
+  let releaseDecrypt
+  let decryptCalls = 0
+  channel._recvCipher = {
+    decrypt() {
+      decryptCalls += 1
+      return new Promise((resolve) => { releaseDecrypt = resolve })
+    },
+  }
+  let closeError = null
+  channel.onclose = (err) => { closeError = err }
+
+  const makeFrame = (payloadLen) => {
+    const buf = new ArrayBuffer(5 + payloadLen)
+    const view = new DataView(buf)
+    view.setUint8(0, FRAME_BINARY)
+    view.setUint32(1, payloadLen)
+    return buf
+  }
+
+  channel._handleMessage({ data: makeFrame(10) })
+  assert.equal(channel._pendingReceiveBytes, 15)
+  assert.equal(channel.readyState, 'connecting')
+
+  channel._handleMessage({ data: makeFrame(10) })
+  assert.equal(channel.readyState, 'closed')
+  assert.match(closeError.message, /receive queue exceeds 20 bytes/i)
+  assert.equal(channel._pendingReceiveBytes, 0)
+  releaseDecrypt?.(new Uint8Array([LANE_CONTROL]))
+  await channel._receiveChain
+  assert.equal(decryptCalls, 0)
+})

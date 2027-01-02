@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"sharebridge/agent/internal/history"
 )
@@ -60,6 +61,7 @@ type Manager struct {
 	filePath string
 	config   *Config
 	// Saving a switch must preserve the settings underneath environment overrides.
+	savedSignalingURL, savedAPIKey, savedUIPassword *string
 	savedImmichURL, savedImmichKey, savedImmichHost *string
 	savedImmichInterval                             *int
 }
@@ -183,9 +185,13 @@ func (m *Manager) load() (*Config, error) {
 	// Apply explicit env var overrides. If an env var isn't set, keep the file
 	// value and then fall back to defaults where needed.
 	if v := os.Getenv("SIGNALING_SERVER"); v != "" {
+		if os.Getenv("SHAREBRIDGE_API_KEY") != "" {
+			m.savedSignalingURL = new(cfg.SignalingURL)
+		}
 		cfg.SignalingURL = v
 	}
 	if v := os.Getenv("SHAREBRIDGE_API_KEY"); v != "" {
+		m.savedAPIKey = new(cfg.APIKey)
 		cfg.APIKey = v
 	}
 	if v := os.Getenv("IMMICH_URL"); v != "" {
@@ -207,8 +213,23 @@ func (m *Manager) load() (*Config, error) {
 	if v := os.Getenv("UI_PORT"); v != "" {
 		cfg.UIPort = getEnvInt("UI_PORT", cfg.UIPort)
 	}
-	if v := os.Getenv("UI_PASSWORD"); v != "" {
-		cfg.UIPassword = v
+	password := os.Getenv("UI_PASSWORD")
+	if path := os.Getenv("UI_PASSWORD_FILE"); path != "" {
+		if password != "" {
+			return nil, fmt.Errorf("set only one of UI_PASSWORD and UI_PASSWORD_FILE")
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read UI_PASSWORD_FILE: %w", err)
+		}
+		password = strings.TrimRight(string(data), "\r\n")
+		if password == "" {
+			return nil, fmt.Errorf("UI_PASSWORD_FILE is empty")
+		}
+	}
+	if password != "" {
+		m.savedUIPassword = new(cfg.UIPassword)
+		cfg.UIPassword = password
 	}
 	if v := os.Getenv("UI_ADDR"); v != "" {
 		cfg.UIAddr = v
@@ -248,6 +269,15 @@ func (m *Manager) save(cfg Config) error {
 		return err
 	}
 
+	if m.savedSignalingURL != nil {
+		cfg.SignalingURL = *m.savedSignalingURL
+	}
+	if m.savedAPIKey != nil {
+		cfg.APIKey = *m.savedAPIKey
+	}
+	if m.savedUIPassword != nil {
+		cfg.UIPassword = *m.savedUIPassword
+	}
 	if m.savedImmichURL != nil {
 		cfg.ImmichURL = *m.savedImmichURL
 	}

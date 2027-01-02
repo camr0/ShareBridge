@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -165,7 +166,7 @@ func (m *Manager) handleDirectRTT(rttMs float64) {
 
 func (m *Manager) handleBulkAckMessage(data []byte) {
 	opID, nextIdx, uniqueBytes, ok := decodeBulkAckFrame(data)
-	if !ok {
+	if !ok || nextIdx > math.MaxInt64 || uniqueBytes > math.MaxInt64 {
 		return
 	}
 	m.stripes.mu.Lock()
@@ -182,9 +183,10 @@ type hedgeItem struct {
 }
 
 type inflightChunk struct {
-	frame []byte
-	owner int         // stripe that last took the chunk, -1 before the first
-	sent  atomic.Bool // set by the first successful send so hedges are not counted
+	frame      []byte
+	owner      int         // stripe that last took the chunk, -1 before the first
+	dispatched atomic.Bool // set before the first SendBinary attempt so ACKs cannot outrun sends
+	sent       atomic.Bool // set by the first successful send so hedges are not counted
 }
 
 type stripedTransfer struct {
@@ -205,6 +207,8 @@ type stripedTransfer struct {
 	ackedIdx         atomic.Int64
 	ackedBytes       atomic.Int64
 	issuedIdx        atomic.Int64
+	dispatchedIdx    atomic.Int64
+	dispatchedBytes  atomic.Int64
 	totalChunks      atomic.Int64 // -1 until producer finishes
 	lastFrontierNano atomic.Int64
 	estRateBps       atomic.Int64 // observed delivery rate (bytes/sec), 0 until first window
@@ -239,6 +243,12 @@ func (t *stripedTransfer) isStopped() bool {
 }
 
 func (t *stripedTransfer) onAck(nextIdx, uniqueBytes int64, now time.Time) {
+	if nextIdx < 0 || uniqueBytes < 0 {
+		return
+	}
+	if nextIdx > t.dispatchedIdx.Load() || uniqueBytes > t.dispatchedBytes.Load() {
+		return
+	}
 	if atomicMax(&t.ackedIdx, nextIdx) {
 		t.lastFrontierNano.Store(now.UnixNano())
 		t.inflightMu.Lock()
@@ -448,6 +458,10 @@ func (t *stripedTransfer) runStripeWorker(stripe multilane.BulkStripe) {
 		}
 		t.inflightMu.Unlock()
 		if chunk != nil {
+			if chunk.dispatched.CompareAndSwap(false, true) {
+				t.dispatchedBytes.Add(int64(len(chunk.frame) - indexedChunkEnvelopeSize))
+			}
+			atomicMax(&t.dispatchedIdx, idx+1)
 			if err := stripe.SendBinary(chunk.frame); err != nil {
 				return
 			}
