@@ -35,7 +35,10 @@
     sections[step].querySelector('h1').focus();
   }
 
-  const valid = card => [...fields(card)].every(input => input.reportValidity());
+  const valid = card => [...fields(card)].every(input => {
+    if (!input.value.trim()) input.value = '';
+    return input.reportValidity();
+  });
 
   function advance(step) {
     if (step > 0 && !sections[0].hidden && !enabled().every(valid)) return;
@@ -50,11 +53,19 @@
     return body;
   }
 
-  async function request(url, method, body) {
-    const response = await fetch(url, {
-      method, body, headers: { 'X-Requested-With': 'XMLHttpRequest' },
-    });
-    if (!response.ok) throw new Error(await response.text() || 'The agent did not respond.');
+  async function request(url, method, body, timeoutMs = 15000) {
+    let response;
+    try {
+      response = await fetch(url, {
+        method,
+        body,
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch {
+      throw new Error('The agent did not respond.');
+    }
+    if (!response.ok) throw new Error((await response.text()).trim() || 'The agent did not respond.');
   }
 
   for (const card of cards) {
@@ -62,20 +73,26 @@
     const test = card.querySelector('[data-test-url]');
     if (!test) continue;
     const status = card.querySelector('[role=status]');
-    card.addEventListener('input', () => { status.textContent = ''; });
+    card.addEventListener('input', () => {
+      status.textContent = '';
+      status.classList.remove('ready', 'error');
+    });
     test.addEventListener('click', async () => {
       if (!valid(card)) return;
       test.disabled = true;
-      status.classList.remove('ready');
+      status.classList.remove('ready', 'error');
       status.textContent = 'Testing…';
       try {
-        await request(test.dataset.testUrl, 'POST', details(card));
+        await request(test.dataset.testUrl, 'POST', details(card), 10000);
         if (status.textContent) {
           status.textContent = '✓ Connected';
           status.classList.add('ready');
         }
       } catch (error) {
-        if (status.textContent) status.textContent = error.message;
+        if (status.textContent) {
+          status.textContent = error.message;
+          status.classList.add('error');
+        }
       } finally {
         test.disabled = false;
       }
@@ -95,7 +112,7 @@
     }
   }
 
-  document.querySelector('#skip').addEventListener('click', () => save(new URLSearchParams({skip: true})));
+  document.querySelector('#skip')?.addEventListener('click', () => save(new URLSearchParams({skip: true})));
   for (const button of document.querySelectorAll('[data-step]')) {
     button.addEventListener('click', () => advance(Number(button.dataset.step)));
   }

@@ -74,14 +74,22 @@ header svg {
 }
 header span,
 header button,
+header a,
 small {
   font-size: 12px;
   font-weight: 500;
   color: var(--muted);
   letter-spacing: 0;
 }
-header button {
+header button,
+header a {
   padding: 4px;
+  text-decoration: none;
+  border-radius: 9px;
+  transition: background 0.2s;
+}
+header a:hover {
+  background: #9099b422;
 }
 .bridge {
   display: block;
@@ -250,8 +258,11 @@ footer button:first-child {
   padding: 8px 12px;
   flex: none;
 }
+.error,
 [role="alert"]:not(:empty) {
   color: #ffb6ad;
+}
+[role="alert"]:not(:empty) {
   text-align: center;
   padding: 0 20px 24px;
 }

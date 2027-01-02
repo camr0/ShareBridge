@@ -45,6 +45,7 @@ func TestSetupSkipAndReturn(t *testing.T) {
 	require.Contains(t, page.Body.String(), `value="true" checked`)
 	require.Contains(t, page.Body.String(), `name="immich_enabled"`)
 	require.Contains(t, page.Body.String(), `translate(164 117)`)
+	require.Contains(t, page.Body.String(), `id="skip"`)
 	require.Contains(t, settingsPage(t, mux), `href="/setup"`)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest("PUT", "/api/setup", nil))
@@ -57,7 +58,18 @@ func TestSetupSkipAndReturn(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, reopened.Get().SetupPending)
 	require.Equal(t, 200, setupRequest(mux, "GET", "/", nil).Code)
-	require.Equal(t, 200, setupRequest(mux, "GET", "/setup", nil).Code)
+	revisit := setupRequest(mux, "GET", "/setup", nil)
+	require.Equal(t, 200, revisit.Code)
+	require.Contains(t, revisit.Body.String(), `href="/settings"`)
+	require.NotContains(t, revisit.Body.String(), `id="skip"`)
+
+	t.Setenv("IMMICH_API_KEY", "env-secret")
+	locked := setupRequest(mux, "GET", "/setup", nil)
+	require.Equal(t, 200, locked.Code)
+	require.Contains(t, locked.Body.String(), `value="••••••••••••••••"`)
+	require.Contains(t, locked.Body.String(), `Set by IMMICH_API_KEY`)
+	require.NotContains(t, locked.Body.String(), "env-secret")
+	require.NotContains(t, locked.Body.String(), "enter a new key to replace")
 }
 
 type setupDaemon struct {

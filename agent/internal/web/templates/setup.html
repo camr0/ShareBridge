@@ -10,11 +10,11 @@
 </head>
 <body>
 <main>
-    <header><svg viewBox="0 0 100 100"><path d="M6 54A18 18 0 0 1 24 31C32 3 71 8 76 31A18 18 0 0 1 94 54" fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="round"/>
+    <header><svg aria-hidden="true" viewBox="0 0 100 100"><path d="M6 54A18 18 0 0 1 24 31C32 3 71 8 76 31A18 18 0 0 1 94 54" fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="round"/>
   <path fill="currentColor" stroke="none" fill-rule="evenodd" d="M4 67Q18 60 21 42H32Q50 65 68 42H79Q82 60 96 67V77H79V88H68V77H32V88H21V77H4ZM32 56V68H68V56Q50 73 32 56Z"/>
 </svg>
 ShareBridge <span>Agent</span>
-        <button class="push" id="skip">Set up later</button>
+        {{if .Config.SetupPending}}<button class="push" id="skip">Set up later</button>{{else}}<a class="push" href="/settings">Back to settings</a>{{end}}
     </header>
     <svg class="bridge" aria-hidden="true" viewBox="0 0 460 162" fill="none">
         <defs>
@@ -99,9 +99,13 @@ ShareBridge <span>Agent</span>
                     <div class="fields">
                         {{range .Fields}}
                         <label>{{.Label}}
+                            {{if .EnvVar}}
+                            <input name="{{.Key}}" type="text" value="{{if .Secret}}••••••••••••••••{{else}}{{.Value}}{{end}}" disabled spellcheck="false">
+                            {{else}}
                             <input name="{{.Key}}" placeholder="{{.Placeholder}}"
                                 {{if .Secret}}type="password" autocomplete="new-password"{{else}}type="{{if .PairedKey}}url{{else}}text{{end}}" value="{{.Value}}"{{end}}
-                                {{if .EnvVar}}disabled{{else if not .HasValue}}required{{end}} spellcheck="false">
+                                {{if not .HasValue}}required{{end}} spellcheck="false">
+                            {{end}}
                             {{with .EnvVar}}<small>Set by {{.}}</small>{{end}}
                         </label>
                         {{end}}
