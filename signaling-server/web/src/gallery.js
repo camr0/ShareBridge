@@ -152,6 +152,11 @@ export function createGalleryController({
 
   const handleLightboxClose = () => {
     unlockBackgroundScroll()
+    leaveVideo()
+  }
+
+  // The app keeps loading a video, or keeps it queued, until it is closed.
+  function leaveVideo() {
     const id = state.activePreviewID
     if (!isVideoItem(state.items.find((candidate) => candidate.id === id))) return
     forgetPreview(id)
@@ -602,6 +607,7 @@ export function createGalleryController({
   function requestPreviewByIndex(index) {
     const item = state.items[index]
     if (!item) return
+    if (state.activePreviewID !== item.id) leaveVideo()
     state.activePreviewID = item.id
     ensureLightboxDownloadButton()
     const existingPreviewUrl = state.urls.get(`preview:${item.id}`)
