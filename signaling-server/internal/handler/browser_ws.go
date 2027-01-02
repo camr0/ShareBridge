@@ -17,6 +17,8 @@ import (
 	"sharebridge/server/internal/relay"
 )
 
+var defaultBrowserAuthTimeout = 2 * time.Minute
+
 type browserMsg struct {
 	Type       string          `json:"type"`
 	Code       string          `json:"code,omitempty"`
@@ -61,7 +63,23 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 			return
 		}
 		defer sessionHub.UnpairSession(sessionCode, browserConn)
-		defer sessionHub.UnregisterBrowserConn(connID)
+		defer sessionHub.ReleaseBrowserConn(connID, browserConn)
+
+		authDone := make(chan struct{})
+		defer close(authDone)
+		if authTimeout := defaultBrowserAuthTimeout; authTimeout > 0 {
+			authTimer := time.AfterFunc(authTimeout, func() {
+				select {
+				case <-authDone:
+					return
+				default:
+				}
+				if !sessionHub.IsBrowserAuthenticated(connID) {
+					closeWSError(ctx, sessionHub, browserConn, websocket.StatusPolicyViolation, "authentication timeout", "authentication timeout")
+				}
+			})
+			defer authTimer.Stop()
+		}
 
 		log.Printf("browser connected to session %s (conn %s)", sessionCode, connID)
 
@@ -89,8 +107,8 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 			return
 		}
 
-		allowAuth := func() bool {
-			if sessionHub.AllowAuthMessage(apiKeyID, time.Now()) {
+		allowAuth := func(isCredentialSubmit bool) bool {
+			if sessionHub.AllowShareAuthAttempt(apiKeyID, sessionCode, isCredentialSubmit, time.Now()) {
 				return true
 			}
 			closeWSError(ctx, sessionHub, browserConn, websocket.StatusPolicyViolation, "Too many connection attempts. Try again shortly.", "connection limit")
@@ -109,7 +127,7 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 		}
 		sessionHub.SendDirect(ctx, browserConn, iceMsg)
 		if relayOnly {
-			if !allowAuth() {
+			if !allowAuth(false) {
 				return
 			}
 			if err := sessionHub.SendToAgent(ctx, apiKeyID, map[string]any{"type": "knock", "conn_id": connID, "code": sessionCode}); err != nil {
@@ -137,7 +155,8 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 			}
 			switch msg.Type {
 			case "knock", "password_submit", "join", "account":
-				if !allowAuth() {
+				isCredentialSubmit := msg.Type == "join" || msg.Type == "password_submit"
+				if !allowAuth(isCredentialSubmit) {
 					return
 				}
 			}
