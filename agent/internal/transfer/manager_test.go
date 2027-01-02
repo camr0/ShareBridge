@@ -1012,6 +1012,247 @@ func TestVideoSeekUsesCorrelated64KiBPayloadChunks(t *testing.T) {
 	require.Equal(t, 200*1024, totalPayload)
 }
 
+type seekLifecycleGalleryClient struct {
+	mu      sync.Mutex
+	onRange func(ctx context.Context, startOffset int64, w io.Writer) (int64, error)
+}
+
+func (c *seekLifecycleGalleryClient) ListGallery(context.Context) (Gallery, error) {
+	return Gallery{}, nil
+}
+func (c *seekLifecycleGalleryClient) GetThumbnail(context.Context, string, io.Writer) (int64, error) {
+	return 0, nil
+}
+func (c *seekLifecycleGalleryClient) GetAssetInfo(context.Context, string) (string, int64, string, error) {
+	return "video.mp4", 1024, "video/mp4", nil
+}
+func (c *seekLifecycleGalleryClient) HeadVideoPlayback(context.Context, string) (int64, error) {
+	return 1024, nil
+}
+func (c *seekLifecycleGalleryClient) GetAsset(context.Context, string, string, io.Writer) (int64, error) {
+	return 0, nil
+}
+func (c *seekLifecycleGalleryClient) GetAssetRange(ctx context.Context, _ string, _ string, startOffset int64, w io.Writer) (int64, error) {
+	c.mu.Lock()
+	fn := c.onRange
+	c.mu.Unlock()
+	return fn(ctx, startOffset, w)
+}
+
+func TestSeekCancelsContextAndClosesPipeWhenSupersededDuringValidation(t *testing.T) {
+	channels := newMockChannelSet()
+	oldStarted := make(chan struct{})
+	oldCtxDone := make(chan struct{})
+	oldExited := make(chan error, 1)
+
+	client := &seekLifecycleGalleryClient{
+		onRange: func(ctx context.Context, startOffset int64, w io.Writer) (int64, error) {
+			if startOffset == 20 {
+				close(oldStarted)
+				<-ctx.Done()
+				close(oldCtxDone)
+				_, err := w.Write([]byte("late"))
+				oldExited <- err
+				return 0, err
+			}
+			n, err := w.Write([]byte("ok"))
+			return int64(n), err
+		},
+	}
+
+	manager := NewGalleryManager(channels, client, 0)
+	manager.mediaMu.Lock()
+	manager.mediaID = "video"
+	manager.mediaQuality = "video"
+	manager.mediaOperation.Store(42)
+	manager.currentGeneration.Store(1)
+	manager.mediaMu.Unlock()
+
+	oldSeek, _ := json.Marshal(map[string]any{
+		"type": "asset_preview_seek", "id": "video", "quality": "video",
+		"start_offset": 20, "generation": 2, "operation_id": "42",
+	})
+	go manager.HandleMessage(oldSeek)
+	select {
+	case <-oldStarted:
+	case <-time.After(time.Second):
+		t.Fatal("old seek did not start")
+	}
+
+	newSeek, _ := json.Marshal(map[string]any{
+		"type": "asset_preview_seek", "id": "video", "quality": "video",
+		"start_offset": 30, "generation": 3, "operation_id": "42",
+	})
+	manager.HandleMessage(newSeek)
+
+	select {
+	case <-oldCtxDone:
+	case <-time.After(time.Second):
+		t.Fatal("superseded seek context was not cancelled")
+	}
+	select {
+	case err := <-oldExited:
+		require.ErrorIs(t, err, io.ErrClosedPipe)
+	case <-time.After(time.Second):
+		t.Fatal("superseded seek producer goroutine did not exit")
+	}
+	require.Eventually(t, func() bool { return channels.control.hasTextType("asset_preview_end") }, time.Second, time.Millisecond)
+	require.False(t, channels.control.hasErrorContaining("preview seek failed"))
+}
+
+func TestSeekCancelsContextAndClosesPipeWhenSupersededDuringStream(t *testing.T) {
+	channels := newMockChannelSet()
+	firstCtxDone := make(chan struct{})
+	firstExited := make(chan error, 1)
+	firstStreaming := make(chan struct{})
+
+	client := &seekLifecycleGalleryClient{
+		onRange: func(ctx context.Context, startOffset int64, w io.Writer) (int64, error) {
+			if startOffset == 10 {
+				if _, err := w.Write([]byte("a")); err != nil {
+					return 0, err
+				}
+				close(firstStreaming)
+				<-ctx.Done()
+				close(firstCtxDone)
+				_, err := w.Write(bytes.Repeat([]byte("x"), 64*1024))
+				firstExited <- err
+				return 1, err
+			}
+			n, err := w.Write([]byte("b"))
+			return int64(n), err
+		},
+	}
+
+	manager := NewGalleryManager(channels, client, 0)
+	manager.mediaMu.Lock()
+	manager.mediaID = "video"
+	manager.mediaQuality = "video"
+	manager.mediaOperation.Store(42)
+	manager.currentGeneration.Store(1)
+	manager.mediaMu.Unlock()
+
+	firstSeek, _ := json.Marshal(map[string]any{
+		"type": "asset_preview_seek", "id": "video", "quality": "video",
+		"start_offset": 10, "generation": 2, "operation_id": "42",
+	})
+	manager.HandleMessage(firstSeek)
+	select {
+	case <-firstStreaming:
+	case <-time.After(time.Second):
+		t.Fatal("first seek did not start streaming")
+	}
+	require.Eventually(t, func() bool { return channels.control.countTextType("asset_preview_header") == 1 }, time.Second, time.Millisecond)
+	firstOp := lastOperationIDForType(t, channels.control, "asset_preview_header")
+
+	secondSeek, _ := json.Marshal(map[string]any{
+		"type": "asset_preview_seek", "id": "video", "quality": "video",
+		"start_offset": 20, "generation": 3, "operation_id": firstOp,
+	})
+	manager.HandleMessage(secondSeek)
+
+	select {
+	case <-firstCtxDone:
+	case <-time.After(time.Second):
+		t.Fatal("active seek context was not cancelled when superseded")
+	}
+	select {
+	case err := <-firstExited:
+		require.ErrorIs(t, err, io.ErrClosedPipe)
+	case <-time.After(time.Second):
+		t.Fatal("active seek producer goroutine did not exit")
+	}
+}
+
+func TestSeekCancelsContextAndClosesPipeOnClose(t *testing.T) {
+	channels := newMockChannelSet()
+	seekStarted := make(chan struct{})
+	seekCtxDone := make(chan struct{})
+	seekExited := make(chan error, 1)
+
+	client := &seekLifecycleGalleryClient{
+		onRange: func(ctx context.Context, _ int64, w io.Writer) (int64, error) {
+			close(seekStarted)
+			<-ctx.Done()
+			close(seekCtxDone)
+			_, err := w.Write([]byte("late"))
+			seekExited <- err
+			return 0, err
+		},
+	}
+
+	manager := NewGalleryManager(channels, client, 0)
+	manager.mediaMu.Lock()
+	manager.mediaID = "video"
+	manager.mediaQuality = "video"
+	manager.mediaOperation.Store(42)
+	manager.currentGeneration.Store(1)
+	manager.mediaMu.Unlock()
+
+	seek, _ := json.Marshal(map[string]any{
+		"type": "asset_preview_seek", "id": "video", "quality": "video",
+		"start_offset": 20, "generation": 2, "operation_id": "42",
+	})
+	go manager.HandleMessage(seek)
+	select {
+	case <-seekStarted:
+	case <-time.After(time.Second):
+		t.Fatal("seek did not start")
+	}
+
+	manager.handleClose()
+
+	select {
+	case <-seekCtxDone:
+	case <-time.After(time.Second):
+		t.Fatal("seek context was not cancelled on close")
+	}
+	select {
+	case err := <-seekExited:
+		require.ErrorIs(t, err, io.ErrClosedPipe)
+	case <-time.After(time.Second):
+		t.Fatal("seek producer goroutine did not exit on close")
+	}
+}
+
+func TestDelayedOlderSeekDoesNotCancelNewerPendingSeek(t *testing.T) {
+	manager := NewGalleryManager(newMockChannelSet(), &seekLifecycleGalleryClient{}, 0)
+	manager.mediaMu.Lock()
+	_, operation := manager.beginMediaLocked("video", "video", 1)
+	manager.mediaMu.Unlock()
+
+	newerCtx, _, ok := manager.registerPendingSeek(operation, "video", "video", 3)
+	require.True(t, ok)
+	_, _, ok = manager.registerPendingSeek(operation, "video", "video", 2)
+	require.False(t, ok)
+	require.NoError(t, newerCtx.Err())
+}
+
+func TestSeekStalledBeforeFirstByteTimesOut(t *testing.T) {
+	channels := newMockChannelSet()
+	upstreamCancelled := make(chan struct{})
+	client := &seekLifecycleGalleryClient{
+		onRange: func(ctx context.Context, _ int64, _ io.Writer) (int64, error) {
+			<-ctx.Done()
+			close(upstreamCancelled)
+			return 0, ctx.Err()
+		},
+	}
+	manager := NewGalleryManager(channels, client, 0)
+	manager.seekStartTimeout = 20 * time.Millisecond
+	manager.mediaMu.Lock()
+	_, operation := manager.beginMediaLocked("video", "video", 1)
+	manager.mediaMu.Unlock()
+
+	go manager.handleAssetPreviewSeek("video", "video", 20, 2, "", operation)
+	select {
+	case <-upstreamCancelled:
+	case <-time.After(time.Second):
+		t.Fatal("stalled seek was not cancelled")
+	}
+	require.Eventually(t, func() bool { return channels.control.hasErrorContaining("preview seek failed") }, time.Second, time.Millisecond)
+}
+
 func TestChunkEndSendFailureDoesNotCountBulkDownload(t *testing.T) {
 	for _, testCase := range []struct {
 		name    string
