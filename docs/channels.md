@@ -35,7 +35,7 @@ A transfer uses one channel for everything: header, chunks, then end or error. C
 |---|---|
 | `file_request`, `asset_request`, `album_download_request` | Queued on bulk. One download runs at a time. |
 | `asset_preview_request` | Replaces everything on media. |
-| `asset_preview_seek` | Replaces an older seek. The running stream continues until the backend answers. A refused seek leaves it running. |
+| `asset_preview_seek` | The page has one seek outstanding and keeps only the newest one after it. The running stream continues until the backend answers. A refused seek leaves it running. |
 | `thumbnail_batch_request` | Queued on thumbs. |
 | `cancel {request_id}` | Ends that request in any state, including before its header. |
 
@@ -52,26 +52,28 @@ On the page, cancelling or closing settles the handler that is running, even if 
 ## Layers
 
 ```
-transfer.Manager (agent)                app.js, gallery.js (page)
+transfer.Start (agent)                  downloads.js, previews.js, gallery.js (page)
 multilane.Set                           channelSet.js
   admission, windows, messages <-> frames, handshake, delivery, close
 link: relaychannel | peer               link: relayLink.js | directLink.js
 ```
 
-A link carries frames of at most 64 KiB on the agreed channels, each channel in order. It limits its own send buffer and knows nothing about windows or messages.
+A link carries frames of at most 65,519 bytes on the agreed channels, each channel in order. It limits its own send buffer and knows nothing about windows or messages.
 
 ### Frames
 
-A frame is one header byte and a payload. The low bits are the channel, `0x40` marks text, `0x80` marks "the message continues". Larger messages are split, so control waits behind at most one frame per channel. A frame fills one Noise record on relay.
+A frame is one header byte and a payload. The low bits are the channel, `0x40` marks text, `0x80` marks "the message continues". Larger messages are split, and every frame but the last is full, so control waits behind at most one frame per channel. An empty message is one frame. The kind may not change within a message. A full frame is 65,519 bytes, which fills one Noise record on relay.
 
-A fifth channel id, `link`, carries the layer's own messages: hello, ready, credit, ping and stripe setup. They never wait for application code.
+The page's messages fit in one frame each. The agent keeps up to 256 control messages waiting for its handler and closes the connection on more.
+
+A fifth channel id, `internal`, carries the layer's own messages: hello, ready, credit, ping and stripe setup. They never wait for application code.
 
 ### Windows
 
 - Each frame costs its payload plus 256 bytes, which bounds the number of messages as well as the bytes.
 - A message is admitted when its whole cost fits: `sent + cost - credited <= window`. Admission is first come, first served per channel.
 - The page reports the total cost it has consumed, after each 1/8 of a window. A largest message plus one step fits in every window, so the sender cannot get stuck between reports and no timer is needed.
-- Credit is a big-endian u64 total. The agent ignores a lower total and closes on one above what it sent.
+- Credit is `channel u8 | total u64`, big-endian. The agent ignores a lower total and closes on one above what it sent.
 - Windows: bulk 32 MiB, media 4 MiB, thumbs 2 MiB. Control has none. Its messages are small, and a long gallery list is sent in parts.
 
 This limits the channel's memory only. The service worker still keeps a whole video, and browsers without streaming saves still keep a whole file.
@@ -82,12 +84,15 @@ One WebSocket. The agent queues frames per channel, up to 256 KiB each. Control 
 
 ### Direct link
 
-Control, media and thumbs have a DataChannel each. `link` frames use the control DataChannel. The link waits while a DataChannel has too much buffered.
+Control, media and thumbs have a DataChannel each. `internal` frames use the control DataChannel. The link waits while a DataChannel has too much buffered.
 
-Bulk is spread over up to five PeerConnections. A bulk frame is sent as `sequence u64 | frame`. Sequences count over the whole connection. The page puts frames back in order and acknowledges what has arrived, rotating over the open stripes.
+Bulk is spread over up to five PeerConnections. A bulk frame is sent as `sequence u64 | frame`, 8 bytes more than a frame on relay. Sequences count over the whole connection. The page puts frames back in order and acknowledges what has arrived as `next sequence u64 | received bytes u64`, rotating over the open stripes. It does so every 8 frames or 15 ms.
 
 - An acknowledgement means received, credit means consumed. Acknowledgements drive the pacer and resends only.
-- A frame is resent when it has been out too long or its stripe closed. Its age starts when it was sent. The wait doubles with each attempt. The first resend avoids the stripe that had it; later ones may use any, and the primary always helps.
+- The agent keeps unacknowledged frames, never more than the bulk window.
+- When acknowledgements stop moving, the 4 frames from the oldest missing one are resent, since later ones have mostly arrived. With nothing new to send, all frames of the missing one's stripe are. The wait doubles with each attempt, up to 2 s. A closed stripe's frames are resent at once.
+- Another stripe than the last one takes a resend first. The same one may after the resend delay.
+- On long links the primary leaves new frames to the extra stripes, unless they leave one waiting for the resend delay.
 - The page acknowledges again when it sees a duplicate, since an acknowledgement dies with its stripe.
 - The pacer runs while frames are unacknowledged. After a pause it starts a new rate sample, and after a second of idling it starts over.
 - The agent measures the round trip once at the start, then opens the extra stripes.

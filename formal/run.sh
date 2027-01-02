@@ -136,17 +136,15 @@ run_tlc            "DownloadQuota safe (atomic reserve)"             "DownloadQu
 
 echo ""
 
-# MultilaneDRR
-run_tlc            "MultilaneDRR safe"                               "MultilaneDRR.tla" "$SCRIPT_DIR/MultilaneDRR_safe.cfg" "pass"
-run_tlc_single_inv "MultilaneDRR mutant (control burst)"             "MultilaneDRR.tla" "MultilaneDRR_burst_mutant.cfg" "ControlBurstBounded"  "fail"
-run_tlc_single_inv "MultilaneDRR mutant (cancel byte leak)"          "MultilaneDRR.tla" "MultilaneDRR_leak_mutant.cfg"  "BytesMatchAccounting" "fail"
-
-echo ""
-
 # RelayNoise
 run_tlc_single_inv "RelayNoise pre-#99 (nonce order)"                "RelayNoise.tla" "RelayNoise_current.cfg" "StrictNonceOrder"     "pass"
 run_tlc_single_inv "RelayNoise pre-#99 (deliver after close)"        "RelayNoise.tla" "RelayNoise_current.cfg" "NoDeliveryAfterClose" "fail"
 run_tlc            "RelayNoise safe"                                 "RelayNoise.tla" "$SCRIPT_DIR/RelayNoise_safe.cfg" "pass"
+
+echo ""
+
+# Transfers, Seek and StripedBulk, with the mistakes each must catch
+TLA2TOOLS_JAR="$JAR" JAVA="$JAVA" PYTHONDONTWRITEBYTECODE=1 python3 "$SCRIPT_DIR/check.py"
 
 echo ""
 echo "All TLC checks matched expectations."
