@@ -19,7 +19,6 @@ import (
 	"sharebridge/agent/internal/config"
 	"sharebridge/agent/internal/history"
 	"sharebridge/agent/internal/immich"
-	"sharebridge/agent/internal/multilane"
 	"sharebridge/agent/internal/peer"
 	"sharebridge/agent/internal/relaychannel"
 	"sharebridge/agent/internal/shareauth"
@@ -31,7 +30,6 @@ import (
 
 const (
 	registerTimeout = 10 * time.Second
-	notifyTimeout   = 2 * time.Second
 	// Long enough to find and type a password.
 	challengeLifetime = 10 * time.Minute
 	// Shorter than the dashboard's 10 s write timeout, so the dialog gets an answer.
@@ -54,9 +52,17 @@ type nonceEntry struct {
 	expiresAt time.Time
 }
 
-// relayTransferChannel is a multi-lane transfer session with a startable relay lifecycle.
+// transferChannels is one recipient's connection, direct or relay.
+type transferChannels interface {
+	transfer.Channels
+	SetOnReady(func())
+	AddOnClose(func())
+	CloseWithMessage(string)
+}
+
+// relayTransferChannel is a connection the agent starts itself.
 type relayTransferChannel interface {
-	multilane.ChannelSet
+	transferChannels
 	Start(ctx context.Context) error
 }
 
@@ -226,16 +232,6 @@ type Session struct {
 	mu            sync.Mutex
 }
 
-// CanDownload reports whether the share is unexpired and has remaining download quota.
-func (s *Session) CanDownload() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.expired() {
-		return false
-	}
-	return s.MaxDownloads <= 0 || s.Downloads+s.inFlightDownloads < s.MaxDownloads
-}
-
 // QuotaExhausted reports whether completed downloads have permanently reached MaxDownloads.
 func (s *Session) QuotaExhausted() bool {
 	s.mu.Lock()
@@ -257,15 +253,14 @@ func (s *Session) ReserveDownload() bool {
 	return true
 }
 
-// CompleteDownload commits a reserved download slot and returns the new completed count.
-func (s *Session) CompleteDownload() int {
+// CompleteDownload turns a reserved download slot into a completed download.
+func (s *Session) CompleteDownload() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.inFlightDownloads > 0 {
 		s.inFlightDownloads--
 	}
 	s.Downloads++
-	return s.Downloads
 }
 
 // ReleaseDownload frees a previously reserved download slot without incrementing completed downloads.
@@ -691,22 +686,18 @@ func (d *Daemon) withActiveSession(session *Session, fn func() bool) bool {
 	return fn()
 }
 
-// wireDirectTransferSession waits for Peer.SetOnOpen, which fires only after
-// all three direct lanes are open and the transport v2 handshake has completed.
-func (d *Daemon) wireDirectTransferSession(session *Session, peerID string, channels multilane.ChannelSet, isCurrent func() bool) {
-	var activateOnce sync.Once
-	channels.SetOnOpen(func() {
-		activateOnce.Do(func() {
-			if isCurrent != nil && !isCurrent() {
-				return
-			}
-			log.Printf("DataChannel lanes ready for peer %s (session %s)", peerID, session.Code)
-			d.activateTransferSession(session, peerID, traffic.Direct, channels)
-		})
+// serveWhenReady starts transfers once the page and the agent agreed on the protocol.
+func (d *Daemon) serveWhenReady(session *Session, connID string, route traffic.Route, channels transferChannels, isCurrent func() bool) {
+	channels.SetOnReady(func() {
+		if !isCurrent() {
+			return
+		}
+		log.Printf("channels ready for conn %s (session %s)", connID, session.Code)
+		d.activateTransferSession(session, connID, route, channels)
 	})
 }
 
-func (d *Daemon) activateTransferSession(session *Session, peerID string, route traffic.Route, channels multilane.ChannelSet) {
+func (d *Daemon) activateTransferSession(session *Session, peerID string, route traffic.Route, channels transfer.Channels) {
 	if session.ShareType != "immich" {
 		log.Printf("session %s uses unsupported share type %q", session.Code, session.ShareType)
 		_ = channels.Close()
@@ -718,29 +709,29 @@ func (d *Daemon) activateTransferSession(session *Session, peerID string, route 
 		_ = channels.Close()
 		return
 	}
-	tm := transfer.NewGalleryManagerWithQuota(channels, galleryBackend, session.MaxDownloads, session)
+	transfer.Start(channels, transfer.Config{
+		Gallery:         galleryBackend,
+		Quota:           session,
+		Expired:         session.expired,
+		OnDownloadEnded: d.openShare(session, peerID, route),
+		OnPayloadSent:   func(n int) { d.meter.Add(route, n) },
+		OnExpired: func() {
+			msg := map[string]any{"type": "session_expired", "session_id": session.Code}
+			if route == traffic.Direct && peerID != "" {
+				msg["peer_id"] = peerID
+			}
+			d.sendSignal(msg)
+		},
+		OnDownloadComplete: func(bytesTransferred int64) {
+			newCount := session.Snapshot().Downloads
 
-	tm.OnDownloadEnded = d.openShare(session, peerID, route)
-	tm.OnPayloadSent = func(n int) { d.meter.Add(route, n) }
-	tm.IsSessionExpired = session.expired
-	tm.OnSessionExpired = func() {
-		msg := map[string]any{"type": "session_expired", "session_id": session.Code}
-		if route == traffic.Direct && peerID != "" {
-			msg["peer_id"] = peerID
-		}
-		d.sendSignal(msg)
-	}
-	tm.OnDownloadComplete = func(bytesTransferred int64) {
-		newCount := session.Snapshot().Downloads
-
-		if _, err := d.store.IncrementDownloads(session.Code); err != nil {
-			log.Printf("warning: could not persist download count: %v", err)
-		}
-		_ = d.signaling.DownloadComplete(context.Background(), session.Code, bytesTransferred)
-		log.Printf("download complete for session %s (count: %d)", session.Code, newCount)
-	}
-
-	tm.HandleOpen()
+			if _, err := d.store.IncrementDownloads(session.Code); err != nil {
+				log.Printf("warning: could not persist download count: %v", err)
+			}
+			_ = d.signaling.DownloadComplete(context.Background(), session.Code, bytesTransferred)
+			log.Printf("download complete for session %s (count: %d)", session.Code, newCount)
+		},
+	})
 }
 
 // createPeer takes the authorized session, so a share replaced meanwhile gets no offer.
@@ -768,7 +759,7 @@ func (d *Daemon) createPeer(connID string, session *Session) {
 		return d.withActiveSession(session, func() bool { return session.peers[connID] == p })
 	}
 
-	p.SetOnClose(func() {
+	p.AddOnClose(func() {
 		log.Printf("peer %s closed (session %s)", connID, sessionCode)
 		removeSessionResource(session, &session.peers, connID, p)
 	})
@@ -779,7 +770,7 @@ func (d *Daemon) createPeer(connID string, session *Session) {
 			})
 		}
 	})
-	d.wireDirectTransferSession(session, connID, p, isCurrent)
+	d.serveWhenReady(session, connID, traffic.Direct, p, isCurrent)
 
 	if !registerSessionResource(d, session, &session.peers, connID, p) {
 		return
@@ -877,17 +868,8 @@ func (d *Daemon) handleRelayPrepare(msg signaling.Message) {
 		return d.withActiveSession(session, func() bool { return session.relayChannels[msg.SID] == channel })
 	}
 
-	var activateOnce, removeOnce sync.Once
-	multilane.InstallHandshakeResponder(channel, func() {
-		activateOnce.Do(func() {
-			if isCurrent() {
-				d.activateTransferSession(session, msg.ConnID, traffic.Relay, channel)
-			}
-		})
-	})
-	channel.SetOnClose(func() {
-		removeOnce.Do(func() { removeSessionResource(session, &session.relayChannels, msg.SID, channel) })
-	})
+	d.serveWhenReady(session, msg.ConnID, traffic.Relay, channel, isCurrent)
+	channel.AddOnClose(func() { removeSessionResource(session, &session.relayChannels, msg.SID, channel) })
 
 	if !registerSessionResource(d, session, &session.relayChannels, msg.SID, channel) {
 		return
@@ -1419,40 +1401,20 @@ func (d *Daemon) closeSessionResourcesWithError(session *Session, message string
 	session.relayChannels = make(map[string]relayTransferChannel)
 	session.mu.Unlock()
 
-	if message != "" {
-		msg, err := json.Marshal(map[string]string{"type": "error", "scope": "connection", "message": message})
-		if err != nil {
-			log.Printf("marshal session close error: %v", err)
-		} else {
-			// A stalled recipient must not hold the share lock.
-			stalled := time.AfterFunc(notifyTimeout, func() {
-				for _, channel := range relays {
-					go channel.Close()
-				}
-			})
-			for sid, channel := range relays {
-				control := channel.Endpoint(multilane.LaneControl)
-				if control == nil {
-					log.Printf("notify relay channel %s before close: missing control lane", sid)
-					continue
-				}
-				if err := control.SendText(string(msg)); err != nil {
-					log.Printf("notify relay channel %s before close: %v", sid, err)
-				}
-			}
-			stalled.Stop()
-		}
+	for _, peerConn := range peers {
+		closeChannels(peerConn, message)
 	}
-	for peerID, peerConn := range peers {
-		if err := peerConn.Close(); err != nil {
-			log.Printf("close peer %s: %v", peerID, err)
-		}
+	for _, channel := range relays {
+		closeChannels(channel, message)
 	}
-	for sid, channel := range relays {
-		if err := channel.Close(); err != nil {
-			log.Printf("close relay channel %s: %v", sid, err)
-		}
+}
+
+func closeChannels(channels transferChannels, message string) {
+	if message == "" {
+		_ = channels.Close()
+		return
 	}
+	channels.CloseWithMessage(message)
 }
 
 func runEvery(ctx context.Context, interval time.Duration, fn func()) {

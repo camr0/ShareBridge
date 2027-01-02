@@ -2,10 +2,7 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"io"
-	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,95 +11,42 @@ import (
 	"sharebridge/agent/internal/config"
 	"sharebridge/agent/internal/immich"
 	"sharebridge/agent/internal/multilane"
+	"sharebridge/agent/internal/multilane/pagetest"
 	"sharebridge/agent/internal/store"
 	"sharebridge/agent/internal/traffic"
 	"sharebridge/agent/internal/transfer"
 )
 
-type quotaTestEndpoint struct {
-	mu           sync.Mutex
-	onMessage    func([]byte)
-	textMessages []string
+// visit connects a recipient to session and returns the page's side.
+func visit(t *testing.T, d *Daemon, session *Session, connID string) *pagetest.Page {
+	page, set := pagetest.Connect(t)
+	d.activateTransferSession(session, connID, traffic.Direct, set)
+	return page
 }
 
-func (e *quotaTestEndpoint) SendText(text string) error {
-	e.mu.Lock()
-	e.textMessages = append(e.textMessages, text)
-	e.mu.Unlock()
-	return nil
+func requestDownload(page *pagetest.Page, requestID string) {
+	page.Request(map[string]string{"type": "asset_request", "id": "asset-1", "request_id": requestID})
 }
 
-func (e *quotaTestEndpoint) SendBinary([]byte) error                              { return nil }
-func (e *quotaTestEndpoint) SendBinaryClass(multilane.TrafficClass, []byte) error { return nil }
-func (e *quotaTestEndpoint) BufferedAmount() uint64                               { return 0 }
-func (e *quotaTestEndpoint) Close() error                                         { return nil }
-
-func (e *quotaTestEndpoint) SetOnMessage(handler func([]byte)) {
-	e.mu.Lock()
-	e.onMessage = handler
-	e.mu.Unlock()
-}
-
-func (e *quotaTestEndpoint) deliver(data []byte) {
-	e.mu.Lock()
-	handler := e.onMessage
-	e.mu.Unlock()
-	if handler != nil {
-		handler(data)
-	}
-}
-
-func (e *quotaTestEndpoint) hasText(substr string) bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	for _, msg := range e.textMessages {
-		if strings.Contains(msg, substr) {
-			return true
+// reply skips to the message that ends the request, and confirms a download.
+func reply(t *testing.T, page *pagetest.Page, requestID string) string {
+	t.Helper()
+	for {
+		message := page.Next(multilane.Bulk)
+		fields := message.Fields()
+		if message.Kind != multilane.Text || fields["request_id"] != requestID || fields["type"] == "file_header" {
+			continue
 		}
-	}
-	return false
-}
-
-type quotaTestChannelSet struct {
-	control *quotaTestEndpoint
-	media   *quotaTestEndpoint
-	bulk    *quotaTestEndpoint
-	onClose func()
-}
-
-func newQuotaTestChannelSet() *quotaTestChannelSet {
-	return &quotaTestChannelSet{
-		control: &quotaTestEndpoint{},
-		media:   &quotaTestEndpoint{},
-		bulk:    &quotaTestEndpoint{},
+		if fields["type"] == "end" {
+			page.Request(map[string]string{"type": "download_done", "request_id": requestID})
+			return "sent"
+		}
+		return fields["message"].(string)
 	}
 }
 
-func (c *quotaTestChannelSet) Endpoint(lane multilane.Lane) multilane.Endpoint {
-	switch lane {
-	case multilane.LaneControl:
-		return c.control
-	case multilane.LaneMedia:
-		return c.media
-	case multilane.LaneBulk:
-		return c.bulk
-	default:
-		return nil
-	}
-}
-
-func (c *quotaTestChannelSet) SetOnOpen(func()) {}
-func (c *quotaTestChannelSet) SetOnClose(fn func()) {
-	c.onClose = fn
-}
-func (c *quotaTestChannelSet) AddOnClose(fn func()) {
-	c.onClose = fn
-}
-func (c *quotaTestChannelSet) Close() error {
-	if c.onClose != nil {
-		c.onClose()
-	}
-	return nil
+func expiredFor(sig *mockSignalingClient, connID string) bool {
+	return sig.hasSentMessage("session_expired", map[string]any{"peer_id": connID})
 }
 
 type mockQuotaGalleryClient struct {
@@ -171,118 +115,44 @@ func newQuotaTestDaemon(t *testing.T, client *mockQuotaGalleryClient, maxDownloa
 	return d, session, st, sig
 }
 
-func TestShareWideDownloadQuota_TwoSimultaneousBrowsers_CompleteRejectsSecond(t *testing.T) {
-	started := make(chan struct{}, 2)
-	release := make(chan struct{})
-	client := &mockQuotaGalleryClient{started: started, release: release}
-
-	d, session, st, sig := newQuotaTestDaemon(t, client, 1)
-
-	cs1 := newQuotaTestChannelSet()
-	cs2 := newQuotaTestChannelSet()
-	d.activateTransferSession(session, "peer-1", traffic.Direct, cs1)
-	d.activateTransferSession(session, "peer-2", traffic.Direct, cs2)
-
-	req, _ := json.Marshal(map[string]string{
-		"type":       "asset_request",
-		"id":         "asset-1",
-		"quality":    "original",
-		"request_id": "dl-1",
-	})
-
-	cs1.control.deliver(req)
-	select {
-	case <-started:
-	case <-time.After(2 * time.Second):
-		t.Fatalf("expected peer-1 download to start; messages=%v", cs1.control.textMessages)
-	}
-
-	// While peer-1 is in flight, peer-2 must be rejected as temporarily in use
-	// (not permanently expired).
-	cs2.control.deliver(req)
-	require.True(t, cs2.control.hasText("currently in use"))
-	sig.mu.Lock()
-	for _, msg := range sig.sendMessages {
-		require.False(t, msg["type"] == "session_expired" && msg["peer_id"] == "peer-2",
-			"must not emit session_expired while download is only in flight")
-	}
-	sig.mu.Unlock()
-
-	close(release)
-	require.Eventually(t, func() bool {
-		st.mu.Lock()
-		defer st.mu.Unlock()
-		return session.Snapshot().Downloads == 1 && st.downloads[session.Code] == 1
-	}, 2*time.Second, 5*time.Millisecond)
-
-	// After peer-1 completes, peer-2 is still rejected and count stays 1.
-	cs2.control.deliver(req)
-	require.Equal(t, 1, session.Snapshot().Downloads)
-	st.mu.Lock()
-	require.Equal(t, 1, st.downloads[session.Code])
-	st.mu.Unlock()
-
-	sig.mu.Lock()
-	var expiredForPeer2 bool
-	for _, msg := range sig.sendMessages {
-		if msg["type"] == "session_expired" && msg["peer_id"] == "peer-2" {
-			expiredForPeer2 = true
+func TestDownloadLimitIsSharedByAllRecipients(t *testing.T) {
+	client := &mockQuotaGalleryClient{started: make(chan struct{}, 9), release: make(chan struct{}), failFunc: func(attempt int32) error {
+		if attempt == 1 {
+			return io.ErrUnexpectedEOF
 		}
-	}
-	sig.mu.Unlock()
-	require.True(t, expiredForPeer2)
-}
+		return nil
+	}}
+	d, session, st, sig := newQuotaTestDaemon(t, client, 1)
+	first, second := visit(t, d, session, "peer-1"), visit(t, d, session, "peer-2")
 
-func TestShareWideDownloadQuota_CancelFirstAllowsSecond(t *testing.T) {
-	started := make(chan struct{}, 2)
-	client := &mockQuotaGalleryClient{
-		started: started,
-		failFunc: func(attempt int32) error {
-			if attempt == 1 {
-				return io.ErrUnexpectedEOF
-			}
-			return nil
-		},
-	}
+	// While one download runs, the other is refused for now, not for good.
+	requestDownload(first, "a")
+	<-client.started
+	requestDownload(second, "b")
+	require.Contains(t, reply(t, second, "b"), "currently in use")
+	require.False(t, expiredFor(sig, "peer-2"))
 
-	d, session, st, _ := newQuotaTestDaemon(t, client, 1)
-
-	cs1 := newQuotaTestChannelSet()
-	cs2 := newQuotaTestChannelSet()
-	d.activateTransferSession(session, "peer-1", traffic.Direct, cs1)
-	d.activateTransferSession(session, "peer-2", traffic.Direct, cs2)
-
-	req, _ := json.Marshal(map[string]string{
-		"type":       "asset_request",
-		"id":         "asset-1",
-		"quality":    "original",
-		"request_id": "dl-1",
-	})
-
-	cs1.control.deliver(req)
-	select {
-	case <-started:
-	case <-time.After(2 * time.Second):
-		t.Fatalf("expected peer-1 download to start; messages=%v", cs1.control.textMessages)
-	}
-
-	// Wait for peer-1 failure to release the reservation.
+	// The first one fails, which frees its place.
+	client.release <- struct{}{}
+	require.Equal(t, "transfer failed", reply(t, first, "a"))
 	require.Eventually(t, func() bool {
-		return session.CanDownload() && session.Snapshot().Downloads == 0
-	}, 2*time.Second, 5*time.Millisecond)
-
-	// peer-2 can now download and complete.
-	cs2.control.deliver(req)
-	select {
-	case <-started:
-	case <-time.After(2 * time.Second):
-		t.Fatalf("expected peer-2 download to start; messages=%v", cs2.control.textMessages)
-	}
+		session.mu.Lock()
+		defer session.mu.Unlock()
+		return session.inFlightDownloads == 0
+	}, time.Second, time.Millisecond)
+	close(client.release)
+	requestDownload(second, "c")
+	require.Equal(t, "sent", reply(t, second, "c"))
 	require.Eventually(t, func() bool {
 		st.mu.Lock()
 		defer st.mu.Unlock()
-		return session.Snapshot().Downloads == 1 && st.downloads[session.Code] == 1
+		return st.downloads[session.Code] == 1
 	}, 2*time.Second, 5*time.Millisecond)
+
+	requestDownload(first, "d")
+	require.Equal(t, "share has reached its download limit", reply(t, first, "d"))
+	require.Eventually(t, func() bool { return expiredFor(sig, "peer-1") }, time.Second, time.Millisecond)
+	require.Equal(t, 1, session.Snapshot().Downloads)
 }
 
 func TestImmichSessionRestore_PreservesAndEnforcesMaxDownloads(t *testing.T) {
@@ -327,43 +197,15 @@ func TestImmichSessionRestore_PreservesAndEnforcesMaxDownloads(t *testing.T) {
 	require.Equal(t, 2, stored.MaxDownloads)
 	require.Equal(t, 1, stored.Downloads)
 
-	// Wire a transfer manager on the restored session and verify the restored
-	// MaxDownloads (2) with 1 prior download allows exactly 1 more download.
-	started := make(chan struct{}, 2)
-	session.immichClient = &mockQuotaGalleryClient{started: started}
-
-	cs := newQuotaTestChannelSet()
-	d.activateTransferSession(session, "peer-1", traffic.Direct, cs)
-
-	req, _ := json.Marshal(map[string]string{
-		"type":       "asset_request",
-		"id":         "asset-1",
-		"quality":    "original",
-		"request_id": "dl-restored-1",
-	})
-
-	cs.control.deliver(req)
-	select {
-	case <-started:
-	case <-time.After(2 * time.Second):
-		t.Fatalf("expected restored session download to start; messages=%v", cs.control.textMessages)
-	}
-	require.Eventually(t, func() bool {
-		return session.Snapshot().Downloads == 2
-	}, 2*time.Second, 5*time.Millisecond)
-
-	// Next request must be rejected because restored MaxDownloads (2) is now exhausted.
-	cs.control.deliver(req)
-	require.True(t, cs.control.hasText("share has reached its download limit"))
-	sig.mu.Lock()
-	var expired bool
-	for _, msg := range sig.sendMessages {
-		if msg["type"] == "session_expired" && msg["peer_id"] == "peer-1" {
-			expired = true
-		}
-	}
-	sig.mu.Unlock()
-	require.True(t, expired)
+	// With a limit of 2 and 1 prior download, exactly 1 more is allowed.
+	session.immichClient = &mockQuotaGalleryClient{}
+	page := visit(t, d, session, "peer-1")
+	requestDownload(page, "a")
+	require.Equal(t, "sent", reply(t, page, "a"))
+	require.Eventually(t, func() bool { return session.Snapshot().Downloads == 2 }, 2*time.Second, 5*time.Millisecond)
+	requestDownload(page, "b")
+	require.Equal(t, "share has reached its download limit", reply(t, page, "b"))
+	require.Eventually(t, func() bool { return expiredFor(sig, "peer-1") }, time.Second, time.Millisecond)
 }
 
 func TestExpiredActiveGallerySessionRejectsNewRequests(t *testing.T) {
@@ -378,28 +220,10 @@ func TestExpiredActiveGallerySessionRejectsNewRequests(t *testing.T) {
 	}
 	d.addSession(session, false)
 
-	require.False(t, session.CanDownload())
 	require.False(t, session.ReserveDownload())
 
-	cs := newQuotaTestChannelSet()
-	d.activateTransferSession(session, "peer-exp", traffic.Direct, cs)
-
-	req, _ := json.Marshal(map[string]string{
-		"type":       "asset_request",
-		"id":         "asset-1",
-		"quality":    "original",
-		"request_id": "dl-after-exp",
-	})
-	cs.control.deliver(req)
-
-	require.True(t, cs.control.hasText("share has expired"))
-	sig.mu.Lock()
-	var expired bool
-	for _, msg := range sig.sendMessages {
-		if msg["type"] == "session_expired" && msg["peer_id"] == "peer-exp" {
-			expired = true
-		}
-	}
-	sig.mu.Unlock()
-	require.True(t, expired)
+	page := visit(t, d, session, "peer-exp")
+	requestDownload(page, "a")
+	require.Equal(t, "share has expired", reply(t, page, "a"))
+	require.Eventually(t, func() bool { return expiredFor(sig, "peer-exp") }, time.Second, time.Millisecond)
 }

@@ -1,39 +1,27 @@
 package transfer
 
 import (
-	"context"
-	"encoding/binary"
 	"io"
 	"sync"
-
-	"sharebridge/agent/internal/multilane"
 )
 
-// chunkPipe is an io.Pipe that hands the reader ready-framed chunks. The reader
-// takes everything already buffered (up to chunkSize) and blocks only while
-// nothing is, so a fast backend yields full chunks while a stalled one never
-// holds back bytes it has already produced.
+// chunkPipe is an io.Pipe that hands the reader whole chunks. The reader takes
+// everything already buffered (up to chunkSize) and blocks only while nothing is,
+// so a fast backend yields full chunks while a stalled one never holds back bytes
+// it has already produced.
 type chunkPipe struct {
 	mu     sync.Mutex
 	cond   sync.Cond
-	frame  []byte // envelope + buffered payload, filled by the writer
-	spare  []byte // frame last returned by Next; reused on the following Next
+	chunk  []byte // filled by the writer
+	spare  []byte // last returned by Next, reused on the following Next
 	err    error  // writer's terminal error; io.EOF on success
 	closed bool   // reader gone
 }
 
-func newChunkPipe(operationID uint64) *chunkPipe {
-	p := &chunkPipe{frame: newChunkFrameBuffer(operationID), spare: newChunkFrameBuffer(operationID)}
+func newChunkPipe() *chunkPipe {
+	p := &chunkPipe{chunk: make([]byte, 0, chunkSize), spare: make([]byte, 0, chunkSize)}
 	p.cond.L = &p.mu
 	return p
-}
-
-func newChunkFrameBuffer(operationID uint64) []byte {
-	frame := make([]byte, chunkEnvelopeSize, chunkEnvelopeSize+chunkSize)
-	frame[0] = binaryFrameFileChunk
-	frame[1] = chunkEnvelopeVersion
-	binary.BigEndian.PutUint64(frame[2:10], operationID)
-	return frame
 }
 
 func (p *chunkPipe) Write(b []byte) (int, error) {
@@ -41,14 +29,14 @@ func (p *chunkPipe) Write(b []byte) (int, error) {
 	defer p.mu.Unlock()
 	written := 0
 	for len(b) > 0 {
-		for len(p.frame) == cap(p.frame) && !p.closed {
+		for len(p.chunk) == cap(p.chunk) && !p.closed {
 			p.cond.Wait()
 		}
 		if p.closed {
 			return written, io.ErrClosedPipe
 		}
-		n := copy(p.frame[len(p.frame):cap(p.frame)], b)
-		p.frame = p.frame[:len(p.frame)+n]
+		n := copy(p.chunk[len(p.chunk):cap(p.chunk)], b)
+		p.chunk = p.chunk[:len(p.chunk)+n]
 		b = b[n:]
 		written += n
 		p.cond.Broadcast()
@@ -77,50 +65,19 @@ func (p *chunkPipe) Close() {
 	p.mu.Unlock()
 }
 
-// Next returns the buffered frame, valid until the next call, or the writer's
+// Next returns the buffered chunk, valid until the next call, or the writer's
 // terminal error once all buffered bytes have been returned.
 func (p *chunkPipe) Next() ([]byte, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for len(p.frame) == chunkEnvelopeSize && p.err == nil {
+	for len(p.chunk) == 0 && p.err == nil {
 		p.cond.Wait()
 	}
-	if len(p.frame) == chunkEnvelopeSize {
+	if len(p.chunk) == 0 {
 		return nil, p.err
 	}
-	out := p.frame
-	p.frame, p.spare = p.spare[:chunkEnvelopeSize], out
+	out := p.chunk
+	p.chunk, p.spare = p.spare[:0], out
 	p.cond.Broadcast()
 	return out, nil
-}
-
-// pumpBulk streams produce's output over the fastest available bulk transport:
-//  1. Striped multi-PC WebRTC -> returns totalChunks >= 0.
-//  2. Legacy 0x10 / relay -> returns totalChunks = -1.
-//
-// sendFailed reports that err came from the transport rather than from produce.
-func (m *Manager) pumpBulk(ctx context.Context, operationID uint64, produce func(io.Writer) error) (total int64, totalChunks int64, sendFailed bool, err error) {
-	if m.isStripedEnabled() {
-		return m.pumpBulkStriped(ctx, operationID, produce)
-	}
-	pipe := newChunkPipe(operationID)
-	defer pipe.Close()
-	// A stalled backend must not hide a disconnect.
-	stop := context.AfterFunc(ctx, func() { pipe.CloseWithError(ctx.Err()) })
-	defer stop()
-	go func() { pipe.CloseWithError(produce(pipe)) }()
-	for {
-		frame, readErr := pipe.Next()
-		if readErr != nil {
-			if readErr == io.EOF {
-				return total, -1, false, nil
-			}
-			return total, -1, false, readErr
-		}
-		total += int64(len(frame) - chunkEnvelopeSize)
-		if sendErr := m.sendWithBackpressure(ctx, m.bulk, multilane.ClassBulk, frame); sendErr != nil {
-			return total, -1, true, sendErr
-		}
-		m.bulkPayloadSent(len(frame) - chunkEnvelopeSize)
-	}
 }

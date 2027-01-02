@@ -76,7 +76,8 @@ func NewUDPPacer(cfg PacerConfig) *UDPPacer {
 
 // Activate engages adaptive pacing for a bulk transfer on a path with estimated rtt.
 // On very low-RTT LAN paths (<10ms), rate starts unlimited so loopback/LAN is never capped.
-func (p *UDPPacer) Activate(rtt time.Duration) {
+// ackedBytes is the acknowledged total so far.
+func (p *UDPPacer) Activate(rtt time.Duration, ackedBytes int64) {
 	if p == nil {
 		return
 	}
@@ -92,7 +93,7 @@ func (p *UDPPacer) Activate(rtt time.Duration) {
 	p.mu.Unlock()
 
 	p.estMu.Lock()
-	p.lastAckBytes = 0
+	p.lastAckBytes = ackedBytes
 	p.lastAckTime = now
 	p.rttEst = rtt
 	p.samples = nil
@@ -103,6 +104,17 @@ func (p *UDPPacer) Activate(rtt time.Duration) {
 	p.startupWindows = 0
 	p.estMu.Unlock()
 
+	p.active.Store(true)
+}
+
+// Resume continues after a short pause with the rate found before it.
+func (p *UDPPacer) Resume(ackedBytes int64, now time.Time) {
+	if p == nil {
+		return
+	}
+	p.estMu.Lock()
+	p.lastAckBytes, p.lastAckTime = ackedBytes, now
+	p.estMu.Unlock()
 	p.active.Store(true)
 }
 

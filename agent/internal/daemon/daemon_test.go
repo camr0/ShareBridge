@@ -23,6 +23,7 @@ import (
 	"sharebridge/agent/internal/config"
 	"sharebridge/agent/internal/immich"
 	"sharebridge/agent/internal/multilane"
+	"sharebridge/agent/internal/multilane/pagetest"
 	"sharebridge/agent/internal/peer"
 	"sharebridge/agent/internal/relaychannel"
 	"sharebridge/agent/internal/signaling"
@@ -726,94 +727,19 @@ func TestDaemonGetsRelayStaticKey(t *testing.T) {
 	require.Equal(t, pubHex, receivedRelayPub)
 }
 
-// mockRelayChannel implements relayTransferChannel for testing.
+// mockRelayChannel is a real channel set joined to a page in memory.
 type mockRelayChannel struct {
-	startFn      func(context.Context) error
-	closeFn      func() error
-	onOpen       func()
-	onClose      func()
-	mu           sync.Mutex
-	endpoints    map[multilane.Lane]*mockRelayEndpoint
-	endpointHits map[multilane.Lane]int
-	closeCalls   int
+	*multilane.Set
+	page    *pagetest.Page
+	startFn func(context.Context) error
 }
 
-type mockRelayEndpoint struct {
-	mu         sync.Mutex
-	onMessage  func([]byte)
-	sentText   []string
-	sentClass  []multilane.TrafficClass
-	sendTextFn func(string) error
-}
-
-func (m *mockRelayEndpoint) SendBinary([]byte) error { return nil }
-func (m *mockRelayEndpoint) SendText(text string) error {
-	m.mu.Lock()
-	m.sentText = append(m.sentText, text)
-	sendTextFn := m.sendTextFn
-	m.mu.Unlock()
-	if sendTextFn != nil {
-		return sendTextFn(text)
-	}
-	return nil
-}
-func (m *mockRelayEndpoint) SendBinaryClass(class multilane.TrafficClass, _ []byte) error {
-	m.mu.Lock()
-	m.sentClass = append(m.sentClass, class)
-	m.mu.Unlock()
-	return nil
-}
-func (m *mockRelayEndpoint) BufferedAmount() uint64 { return 0 }
-func (m *mockRelayEndpoint) SetOnMessage(handler func([]byte)) {
-	m.mu.Lock()
-	m.onMessage = handler
-	m.mu.Unlock()
-}
-func (m *mockRelayEndpoint) deliver(text string) {
-	m.mu.Lock()
-	handler := m.onMessage
-	m.mu.Unlock()
-	if handler != nil {
-		handler([]byte(text))
-	}
-}
-func (m *mockRelayEndpoint) texts() []string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return append([]string(nil), m.sentText...)
-}
-
-func (m *mockRelayChannel) ensureEndpoints() {
-	if m.endpoints != nil {
-		return
-	}
-	m.endpoints = map[multilane.Lane]*mockRelayEndpoint{
-		multilane.LaneControl: {},
-		multilane.LaneMedia:   {},
-		multilane.LaneBulk:    {},
-	}
-	m.endpointHits = make(map[multilane.Lane]int)
-}
-
-func (m *mockRelayChannel) Endpoint(lane multilane.Lane) multilane.Endpoint {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.ensureEndpoints()
-	m.endpointHits[lane]++
-	return m.endpoints[lane]
-}
-
-func (m *mockRelayChannel) endpoint(lane multilane.Lane) *mockRelayEndpoint {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.ensureEndpoints()
-	return m.endpoints[lane]
-}
-
-func (m *mockRelayChannel) hits(lane multilane.Lane) int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.endpointHits[lane]
+func newMockRelayChannel(t testing.TB) *mockRelayChannel {
+	page := pagetest.New(t)
+	set := multilane.NewSet(page)
+	page.Send = set.Receive
+	t.Cleanup(func() { _ = set.Close() })
+	return &mockRelayChannel{Set: set, page: page}
 }
 
 func (m *mockRelayChannel) Start(ctx context.Context) error {
@@ -823,23 +749,7 @@ func (m *mockRelayChannel) Start(ctx context.Context) error {
 	return nil
 }
 
-func (m *mockRelayChannel) Close() error {
-	m.mu.Lock()
-	m.closeCalls++
-	m.mu.Unlock()
-	if m.closeFn != nil {
-		return m.closeFn()
-	}
-	return nil
-}
-
-func (m *mockRelayChannel) SetOnOpen(handler func()) {
-	m.onOpen = handler
-}
-
-func (m *mockRelayChannel) SetOnClose(handler func()) {
-	m.onClose = handler
-}
+func (m *mockRelayChannel) isClosed() bool { return m.Context().Err() != nil }
 
 // hasSentMessage checks if a message was sent with the given type and fields.
 func hasSentMessage(messages []map[string]any, msgType string, expectedFields map[string]any) bool {
@@ -1072,7 +982,6 @@ func TestSyncImmichSharesRemovedShareNotifiesRelayChannelBeforeClose(t *testing.
 		return &fakeImmichPoller{}, nil
 	}
 
-	var events []string
 	session := &Session{
 		Code:          "IMMICHOLD1",
 		ShareType:     "immich",
@@ -1080,27 +989,17 @@ func TestSyncImmichSharesRemovedShareNotifiesRelayChannelBeforeClose(t *testing.
 		peers:         map[string]*peer.Peer{},
 		relayChannels: map[string]relayTransferChannel{},
 	}
-	channel := &mockRelayChannel{
-		closeFn: func() error {
-			events = append(events, "close")
-			return nil
-		},
-	}
-	channel.endpoint(multilane.LaneControl).sendTextFn = func(text string) error {
-		events = append(events, "send:"+text)
-		return nil
-	}
+	channel := newMockRelayChannel(t)
 	session.relayChannels["sid-1"] = channel
 	d.sessions["IMMICHOLD1"] = session
 
 	require.NoError(t, d.syncImmichShares(context.Background()))
 
 	require.True(t, sig.unregisteredCode("IMMICHOLD1"))
-	require.Len(t, events, 2)
-	require.Equal(t, "close", events[1])
-	require.Contains(t, events[0], `"type":"error"`)
-	require.Contains(t, events[0], `"scope":"connection"`)
-	require.Contains(t, events[0], `"message":"share has been removed"`)
+	require.True(t, channel.isClosed())
+	told := channel.page.Next(multilane.Internal).Fields()
+	require.Equal(t, "error", told["type"])
+	require.Equal(t, "share has been removed", told["message"])
 }
 
 func TestSessionResourceCloseCallbacksCanReenterDaemonAndSessionLocks(t *testing.T) {
@@ -1120,22 +1019,22 @@ func TestSessionResourceCloseCallbacksCanReenterDaemonAndSessionLocks(t *testing
 				Code: "SHARE123", ExpiresAt: time.Now().Add(-time.Minute), CreatedAt: time.Now(),
 				peers: make(map[string]*peer.Peer), relayChannels: make(map[string]relayTransferChannel),
 			}
-			channel := &mockRelayChannel{}
-			channel.closeFn = func() error {
-				// Real channel close callbacks synchronously reenter session cleanup;
-				// also touch the daemon lock to catch broad-lock closure.
+			channel := newMockRelayChannel(t)
+			reentered := make(chan struct{})
+			channel.AddOnClose(func() {
 				d.mu.RLock()
-				d.mu.RUnlock()
+				defer d.mu.RUnlock()
 				session.mu.Lock()
-				session.mu.Unlock()
-				return nil
-			}
+				defer session.mu.Unlock()
+				close(reentered)
+			})
 			session.relayChannels["sid-123"] = channel
 			d.sessions[session.Code] = session
 
 			done := make(chan struct{})
 			go func() {
 				test.run(d, session)
+				<-reentered
 				close(done)
 			}()
 			select {
@@ -1298,12 +1197,12 @@ func TestHandleRelayPrepare_StartsRelayTransferChannel(t *testing.T) {
 	t.Cleanup(func() { d.closeSessionResources(session) })
 	started := make(chan struct{}, 1)
 	d.newRelayChannel = func(cfg relayChannelConfig) (relayTransferChannel, error) {
-		return &mockRelayChannel{
-			startFn: func(context.Context) error {
-				started <- struct{}{}
-				return nil
-			},
-		}, nil
+		channel := newMockRelayChannel(t)
+		channel.startFn = func(context.Context) error {
+			started <- struct{}{}
+			return nil
+		}
+		return channel, nil
 	}
 
 	d.nonces["guest"] = nonceEntry{code: session.Code, nonce: "abc", expiresAt: time.Now().Add(time.Minute)}
@@ -1333,77 +1232,27 @@ func TestHandleRelayPrepare_StartsRelayTransferChannel(t *testing.T) {
 	}
 }
 
-func TestHandleRelayPrepare_RelayLaneManagerWaitsForTransportV2Handshake(t *testing.T) {
+func TestTransfersStartOnlyAfterTheHandshake(t *testing.T) {
 	d, _ := newTestDaemon(t)
-	session := &Session{
-		Code:          "SHARE123",
-		ShareType:     "immich",
-		immichClient:  &fakeGallery{},
-		CreatedAt:     time.Now(),
-		peers:         make(map[string]*peer.Peer),
-		relayChannels: make(map[string]relayTransferChannel),
-	}
+	session := &Session{Code: "SHARE123", ShareType: "immich", immichClient: &fakeGallery{}, CreatedAt: time.Now()}
 	d.sessions[session.Code] = session
-
-	channel := &mockRelayChannel{}
-	d.newRelayChannel = func(relayChannelConfig) (relayTransferChannel, error) {
-		return channel, nil
-	}
+	channel := newMockRelayChannel(t)
+	d.newRelayChannel = func(relayChannelConfig) (relayTransferChannel, error) { return channel, nil }
 
 	d.handleRelayPrepare(admittedRelay(session))
+	require.Zero(t, session.Snapshot().Views)
+	require.Zero(t, channel.page.Waiting(multilane.Control))
 
-	// The responder may claim the control lane, but application construction must
-	// not touch media or bulk until transport_hello version 2 succeeds.
-	require.Equal(t, 1, channel.hits(multilane.LaneControl))
-	require.Zero(t, channel.hits(multilane.LaneMedia))
-	require.Zero(t, channel.hits(multilane.LaneBulk))
-	require.Empty(t, channel.endpoint(multilane.LaneControl).texts())
+	channel.page.Hello()
+	require.Equal(t, "thumbnail_list", channel.page.Next(multilane.Control).Fields()["type"])
+	require.Equal(t, 1, session.Snapshot().Views)
 
-	channel.endpoint(multilane.LaneControl).deliver(`{"type":"transport_hello","version":2}`)
-
-	require.Equal(t, 1, channel.hits(multilane.LaneMedia))
-	require.Equal(t, 1, channel.hits(multilane.LaneBulk))
-	controlText := strings.Join(channel.endpoint(multilane.LaneControl).texts(), "\n")
-	require.Contains(t, controlText, `"type":"transport_ready"`)
+	_ = channel.Close()
 	require.Eventually(t, func() bool {
-		return strings.Contains(strings.Join(channel.endpoint(multilane.LaneControl).texts(), "\n"), `"type":"thumbnail_list"`)
-	}, 2*time.Second, 5*time.Millisecond)
-}
-
-func TestDirectLaneManagerCreatedOnlyAfterChannelSetReady(t *testing.T) {
-	d, _ := newTestDaemon(t)
-	session := &Session{Code: "SHARE123", ShareType: "immich", immichClient: &fakeGallery{}, CreatedAt: time.Now()}
-	channels := &mockRelayChannel{}
-
-	d.wireDirectTransferSession(session, "peer-123", channels, func() bool { return true })
-
-	require.Zero(t, channels.hits(multilane.LaneControl))
-	require.Zero(t, channels.hits(multilane.LaneMedia))
-	require.Zero(t, channels.hits(multilane.LaneBulk))
-	require.NotNil(t, channels.onOpen)
-
-	channels.onOpen()
-
-	require.Equal(t, 1, channels.hits(multilane.LaneControl))
-	require.Equal(t, 1, channels.hits(multilane.LaneMedia))
-	require.Equal(t, 1, channels.hits(multilane.LaneBulk))
-	require.Eventually(t, func() bool {
-		return strings.Contains(strings.Join(channels.endpoint(multilane.LaneControl).texts(), "\n"), `"type":"thumbnail_list"`)
-	}, 2*time.Second, 5*time.Millisecond)
-}
-
-func TestDirectStaleReadyDoesNotActivateTransferManager(t *testing.T) {
-	d, _ := newTestDaemon(t)
-	session := &Session{Code: "SHARE123", ShareType: "immich", immichClient: &fakeGallery{}, CreatedAt: time.Now()}
-	channels := &mockRelayChannel{}
-	d.wireDirectTransferSession(session, "peer-123", channels, func() bool { return false })
-
-	channels.onOpen()
-	channels.onOpen()
-
-	require.Zero(t, channels.hits(multilane.LaneControl))
-	require.Zero(t, channels.hits(multilane.LaneMedia))
-	require.Zero(t, channels.hits(multilane.LaneBulk))
+		session.mu.Lock()
+		defer session.mu.Unlock()
+		return len(session.relayChannels) == 0
+	}, time.Second, time.Millisecond)
 }
 
 func TestCreatePeerAbandonsNewPeerWhenSessionRemovedDuringCreation(t *testing.T) {
@@ -1487,7 +1336,7 @@ func TestRelayPrepareAbandonsChannelWhenSessionRemovedDuringCreation(t *testing.
 		relayChannels: make(map[string]relayTransferChannel),
 	}
 	d.sessions[session.Code] = session
-	channel := &mockRelayChannel{}
+	channel := newMockRelayChannel(t)
 	creationStarted := make(chan struct{})
 	releaseCreation := make(chan struct{})
 	d.newRelayChannel = func(relayChannelConfig) (relayTransferChannel, error) {
@@ -1510,9 +1359,7 @@ func TestRelayPrepareAbandonsChannelWhenSessionRemovedDuringCreation(t *testing.
 	session.mu.Lock()
 	require.Empty(t, session.relayChannels)
 	session.mu.Unlock()
-	channel.mu.Lock()
-	require.Equal(t, 1, channel.closeCalls)
-	channel.mu.Unlock()
+	require.True(t, channel.isClosed())
 }
 
 func TestNewTransportsAreRejectedAfterSessionResourcesBeginClosing(t *testing.T) {
@@ -1543,7 +1390,7 @@ func TestNewTransportsAreRejectedAfterSessionResourcesBeginClosing(t *testing.T)
 			}
 			d.sessions[session.Code] = session
 			d.closeSessionResources(session)
-			channel := &mockRelayChannel{}
+			channel := newMockRelayChannel(t)
 
 			test.run(d, session, channel)
 
@@ -1553,40 +1400,10 @@ func TestNewTransportsAreRejectedAfterSessionResourcesBeginClosing(t *testing.T)
 			session.mu.Unlock()
 			require.False(t, sig.sentContains(`"type":"offer"`))
 			if test.name == "relay" {
-				channel.mu.Lock()
-				require.Equal(t, 1, channel.closeCalls)
-				channel.mu.Unlock()
+				require.True(t, channel.isClosed())
 			}
 		})
 	}
-}
-
-func TestRelayRequiredLaneCloseTearsSessionDownOnce(t *testing.T) {
-	d, _ := newTestDaemon(t)
-	session := &Session{
-		Code: "SHARE123", CreatedAt: time.Now(), peers: make(map[string]*peer.Peer),
-		relayChannels: make(map[string]relayTransferChannel),
-	}
-	d.sessions[session.Code] = session
-	channel := &mockRelayChannel{}
-	d.newRelayChannel = func(relayChannelConfig) (relayTransferChannel, error) { return channel, nil }
-	d.handleRelayPrepare(admittedRelay(session))
-
-	require.NotNil(t, channel.onClose)
-	channel.onClose()
-	session.mu.Lock()
-	_, exists := session.relayChannels["sid-123"]
-	session.relayChannels["sid-123"] = channel
-	session.mu.Unlock()
-	require.False(t, exists)
-
-	// A transport may surface the same terminal close from multiple required
-	// lanes. The daemon session teardown remains single-shot.
-	channel.onClose()
-	session.mu.Lock()
-	_, exists = session.relayChannels["sid-123"]
-	session.mu.Unlock()
-	require.True(t, exists)
 }
 
 func TestRelayStaleCloseDoesNotDeleteReplacementWithSameSID(t *testing.T) {
@@ -1596,8 +1413,8 @@ func TestRelayStaleCloseDoesNotDeleteReplacementWithSameSID(t *testing.T) {
 		relayChannels: make(map[string]relayTransferChannel),
 	}
 	d.sessions[session.Code] = session
-	oldChannel := &mockRelayChannel{}
-	newChannel := &mockRelayChannel{}
+	oldChannel := newMockRelayChannel(t)
+	newChannel := newMockRelayChannel(t)
 	channels := []relayTransferChannel{oldChannel, newChannel}
 	d.newRelayChannel = func(relayChannelConfig) (relayTransferChannel, error) {
 		channel := channels[0]
@@ -1608,7 +1425,8 @@ func TestRelayStaleCloseDoesNotDeleteReplacementWithSameSID(t *testing.T) {
 	d.handleRelayPrepare(admittedRelay(session))
 	d.handleRelayPrepare(admittedRelay(session))
 
-	oldChannel.onClose()
+	require.True(t, oldChannel.isClosed())
+	time.Sleep(20 * time.Millisecond) // its close handler runs on its own
 
 	session.mu.Lock()
 	got := session.relayChannels["sid-123"]
@@ -1625,12 +1443,13 @@ func TestRelayStaleFailedStartDoesNotDeleteReplacementWithSameSID(t *testing.T) 
 	d.sessions[session.Code] = session
 	startEntered := make(chan struct{})
 	releaseStart := make(chan struct{})
-	oldChannel := &mockRelayChannel{startFn: func(context.Context) error {
+	oldChannel := newMockRelayChannel(t)
+	oldChannel.startFn = func(context.Context) error {
 		close(startEntered)
 		<-releaseStart
 		return errors.New("stale start failed")
-	}}
-	newChannel := &mockRelayChannel{}
+	}
+	newChannel := newMockRelayChannel(t)
 	var factoryMu sync.Mutex
 	channels := []relayTransferChannel{oldChannel, newChannel}
 	d.newRelayChannel = func(relayChannelConfig) (relayTransferChannel, error) {
@@ -1665,8 +1484,9 @@ func TestRelayStaleHandshakeDoesNotActivateReplacementOrRemovedSession(t *testin
 		{
 			name: "replaced",
 			stale: func(_ *Daemon, session *Session, _ *mockRelayChannel) {
+				replacement := newMockRelayChannel(t)
 				session.mu.Lock()
-				session.relayChannels["sid-123"] = &mockRelayChannel{}
+				session.relayChannels["sid-123"] = replacement
 				session.mu.Unlock()
 			},
 		},
@@ -1682,20 +1502,19 @@ func TestRelayStaleHandshakeDoesNotActivateReplacementOrRemovedSession(t *testin
 		t.Run(test.name, func(t *testing.T) {
 			d, _ := newTestDaemon(t)
 			session := &Session{
-				Code: "SHARE123", CreatedAt: time.Now(), peers: make(map[string]*peer.Peer),
+				Code: "SHARE123", ShareType: "immich", immichClient: &fakeGallery{}, CreatedAt: time.Now(), peers: make(map[string]*peer.Peer),
 				relayChannels: make(map[string]relayTransferChannel),
 			}
 			d.sessions[session.Code] = session
-			channel := &mockRelayChannel{}
+			channel := newMockRelayChannel(t)
 			d.newRelayChannel = func(relayChannelConfig) (relayTransferChannel, error) { return channel, nil }
 			d.handleRelayPrepare(admittedRelay(session))
 			test.stale(d, session, channel)
 
-			channel.endpoint(multilane.LaneControl).deliver(`{"type":"transport_hello","version":2}`)
-
-			require.Zero(t, channel.hits(multilane.LaneMedia))
-			require.Zero(t, channel.hits(multilane.LaneBulk))
-			require.NotContains(t, strings.Join(channel.endpoint(multilane.LaneControl).texts(), "\n"), `"type":"hello"`)
+			channel.page.Hello()
+			time.Sleep(20 * time.Millisecond)
+			require.Zero(t, channel.page.Waiting(multilane.Control))
+			require.Zero(t, session.Snapshot().Views)
 		})
 	}
 }
@@ -1727,11 +1546,7 @@ func TestHandleRelayPrepare_RelayOnlySessionDoesNotCreateDirectPeer(t *testing.T
 	relayChannelCreated := make(chan struct{}, 1)
 	d.newRelayChannel = func(cfg relayChannelConfig) (relayTransferChannel, error) {
 		relayChannelCreated <- struct{}{}
-		return &mockRelayChannel{
-			startFn: func(context.Context) error {
-				return nil
-			},
-		}, nil
+		return newMockRelayChannel(t), nil
 	}
 
 	session.allowRelay("guest")
@@ -1949,7 +1764,7 @@ func TestSetRelayOnlyChangesNewConnectionsOnly(t *testing.T) {
 	expires := time.Now().Add(time.Hour).UTC()
 	d, sig, _ := newImmichSyncTest(t, immich.SharedLink{Key: code, Type: "ALBUM", Password: "********", ExpiresAt: expires})
 	session := d.GetSession(code)
-	open := &mockRelayChannel{closeFn: func() error { t.Error("an open connection was closed"); return nil }}
+	open := newMockRelayChannel(t)
 	session.relayChannels["open"] = open
 
 	require.NoError(t, d.SetRelayOnly(t.Context(), code, false))
@@ -1962,6 +1777,7 @@ func TestSetRelayOnlyChangesNewConnectionsOnly(t *testing.T) {
 	want.RelayOnly = false
 	require.Equal(t, want, registered[1], "the server replaces every field on registration")
 	require.Empty(t, sig.unregistered)
+	require.False(t, open.isClosed())
 }
 
 func TestSetRelayOnlyFailureKeepsModeAndCorrectsServer(t *testing.T) {
