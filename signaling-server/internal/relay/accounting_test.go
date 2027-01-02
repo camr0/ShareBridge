@@ -50,7 +50,7 @@ func TestApplyRelayBytes_IncrementsCurrentPeriodUsage(t *testing.T) {
 	require.NoError(t, err)
 
 	now := time.Now().UTC()
-	if err := relay.ApplyRelayBytes(app, user.Id, 5_000_000, now); err != nil {
+	if _, _, err := relay.ApplyRelayBytes(app, user.Id, 5_000_000, now); err != nil {
 		t.Fatal(err)
 	}
 
@@ -75,7 +75,7 @@ func TestApplyRelayBytes_RollsExpiredPeriodAndArchivesOldUsage(t *testing.T) {
 	require.NoError(t, app.Save(user))
 
 	// Apply bytes - should trigger rollover
-	if err := relay.ApplyRelayBytes(app, user.Id, 1_000_000_000, time.Now().UTC()); err != nil {
+	if _, _, err := relay.ApplyRelayBytes(app, user.Id, 1_000_000_000, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -109,7 +109,7 @@ func TestApplyRelayBytes_NoRolloverWhenPeriodActive(t *testing.T) {
 	require.NoError(t, err)
 
 	now := time.Now().UTC()
-	if err := relay.ApplyRelayBytes(app, user.Id, 500_000_000, now); err != nil {
+	if _, _, err := relay.ApplyRelayBytes(app, user.Id, 500_000_000, now); err != nil {
 		t.Fatal(err)
 	}
 
@@ -138,13 +138,13 @@ func TestApplyRelayBytes_AccumulatesMultipleCalls(t *testing.T) {
 
 	now := time.Now().UTC()
 	// Apply bytes multiple times
-	if err := relay.ApplyRelayBytes(app, user.Id, 100_000_000, now); err != nil {
+	if _, _, err := relay.ApplyRelayBytes(app, user.Id, 100_000_000, now); err != nil {
 		t.Fatal(err)
 	}
-	if err := relay.ApplyRelayBytes(app, user.Id, 200_000_000, now); err != nil {
+	if _, _, err := relay.ApplyRelayBytes(app, user.Id, 200_000_000, now); err != nil {
 		t.Fatal(err)
 	}
-	if err := relay.ApplyRelayBytes(app, user.Id, 300_000_000, now); err != nil {
+	if _, _, err := relay.ApplyRelayBytes(app, user.Id, 300_000_000, now); err != nil {
 		t.Fatal(err)
 	}
 
@@ -189,7 +189,8 @@ func TestApplyRelayBytes_StaleRolloverDoesNotOverwriteConcurrentPasswordChange(t
 		return e.Next()
 	})
 
-	require.NoError(t, relay.ApplyRelayBytes(app, user.Id, 1_000_000_000, time.Now().UTC()))
+	_, _, err = relay.ApplyRelayBytes(app, user.Id, 1_000_000_000, time.Now().UTC())
+	require.NoError(t, err)
 	require.True(t, changed)
 	require.NotEmpty(t, tokenKeyAfterChange)
 
@@ -219,7 +220,7 @@ func TestApplyRelayBytes_ConcurrentIncrements(t *testing.T) {
 	for i := 0; i < numGoroutines; i++ {
 		go func() {
 			defer wg.Done()
-			if err := relay.ApplyRelayBytes(app, user.Id, bytesPerCall, now); err != nil {
+			if _, _, err := relay.ApplyRelayBytes(app, user.Id, bytesPerCall, now); err != nil {
 				t.Errorf("ApplyRelayBytes failed: %v", err)
 			}
 		}()
@@ -235,4 +236,96 @@ func TestApplyRelayBytes_ConcurrentIncrements(t *testing.T) {
 	if usage < expected-0.0001 || usage > expected+0.0001 {
 		t.Errorf("usage = %v, expected ~%v (lost updates detected)", usage, expected)
 	}
+}
+
+func TestEnsureCurrentQuotaPeriod_RollsExpiredPeriod(t *testing.T) {
+	app, cleanup := setupRelayTestApp(t)
+	defer cleanup()
+
+	user, err := createRelayTestAccountWithQuota(app, "ensure-roll@example.com", 50.0, 50.0)
+	require.NoError(t, err)
+	now := time.Now().UTC().Truncate(time.Second)
+	user.Set("quota_period_start", now.Add(-30*24*time.Hour))
+	user.Set("quota_period_end", now)
+	require.NoError(t, app.Save(user))
+
+	record, err := relay.EnsureCurrentQuotaPeriod(app, user.Id, now)
+	require.NoError(t, err)
+	require.Equal(t, 0.0, record.GetFloat("current_period_usage_gb"))
+	require.True(t, record.GetDateTime("quota_period_end").Time().After(now))
+
+	bw, err := app.FindRecordsByFilter("bandwidth_usage", "account_id = {:id}", "", 10, 0, map[string]any{"id": user.Id})
+	require.NoError(t, err)
+	require.Len(t, bw, 1)
+	require.Equal(t, int64(50_000_000_000), int64(bw[0].GetFloat("bytes_transferred")))
+}
+
+func TestEnsureCurrentQuotaPeriod_ZeroUsageExpiredPeriodSucceedsWithoutArchive(t *testing.T) {
+	app, cleanup := setupRelayTestApp(t)
+	defer cleanup()
+
+	user, err := createRelayTestAccountWithQuota(app, "ensure-zero@example.com", 50.0, 0.0)
+	require.NoError(t, err)
+	now := time.Now().UTC().Truncate(time.Second)
+	user.Set("quota_period_start", now.Add(-31*24*time.Hour))
+	user.Set("quota_period_end", now.Add(-time.Hour))
+	require.NoError(t, app.Save(user))
+
+	record, err := relay.EnsureCurrentQuotaPeriod(app, user.Id, now)
+	require.NoError(t, err)
+	require.Equal(t, 0.0, record.GetFloat("current_period_usage_gb"))
+	require.Equal(t, now.Add(relay.QuotaPeriodDays*24*time.Hour), record.GetDateTime("quota_period_end").Time())
+
+	bw, err := app.FindRecordsByFilter("bandwidth_usage", "account_id = {:id}", "", 10, 0, map[string]any{"id": user.Id})
+	require.NoError(t, err)
+	require.Empty(t, bw)
+}
+
+func TestEnsureCurrentQuotaPeriod_ConcurrentRolloverIsAtomic(t *testing.T) {
+	app, cleanup := setupRelayTestApp(t)
+	defer cleanup()
+
+	user, err := createRelayTestAccountWithQuota(app, "ensure-concurrent@example.com", 50.0, 5.0)
+	require.NoError(t, err)
+	baseNow := time.Now().UTC().Truncate(time.Second)
+	user.Set("quota_period_start", baseNow.Add(-31*24*time.Hour))
+	user.Set("quota_period_end", baseNow.Add(-time.Hour))
+	require.NoError(t, app.Save(user))
+
+	const numGoroutines = 20
+	periodEnds := make([]time.Time, numGoroutines)
+	errs := make([]error, numGoroutines)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(numGoroutines)
+	for i := 0; i < numGoroutines; i++ {
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			rec, callErr := relay.EnsureCurrentQuotaPeriod(app, user.Id, baseNow.Add(time.Duration(idx)*time.Second))
+			errs[idx] = callErr
+			if rec != nil {
+				periodEnds[idx] = rec.GetDateTime("quota_period_end").Time()
+			}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for i, callErr := range errs {
+		require.NoError(t, callErr, "goroutine %d failed", i)
+	}
+
+	stored, err := app.FindRecordById("users", user.Id)
+	require.NoError(t, err)
+	storedPeriodEnd := stored.GetDateTime("quota_period_end").Time()
+	require.True(t, storedPeriodEnd.After(baseNow))
+	for i, observed := range periodEnds {
+		require.Equal(t, storedPeriodEnd, observed, "goroutine %d observed stale or newer periodEnd", i)
+	}
+
+	bw, err := app.FindRecordsByFilter("bandwidth_usage", "account_id = {:id}", "", 10, 0, map[string]any{"id": user.Id})
+	require.NoError(t, err)
+	require.Len(t, bw, 1)
+	require.Equal(t, int64(5_000_000_000), int64(bw[0].GetFloat("bytes_transferred")))
 }

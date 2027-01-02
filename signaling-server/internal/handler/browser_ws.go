@@ -14,6 +14,7 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 	"sharebridge/server/internal/config"
 	"sharebridge/server/internal/hub"
+	"sharebridge/server/internal/relay"
 )
 
 type browserMsg struct {
@@ -67,6 +68,13 @@ func BrowserWS(app core.App, sessionHub *hub.Hub, cfg *config.Config) http.Handl
 		accountRecord, err := lookupAccountForAPIKey(app, apiKeyID)
 		if err != nil {
 			log.Printf("browser_ws: %v", err)
+			closeWSError(ctx, sessionHub, browserConn, websocket.StatusInternalError, "internal error", "internal error")
+			return
+		}
+		accountID := accountRecord.Id
+		accountRecord, err = relay.EnsureCurrentQuotaPeriod(app, accountID, time.Now().UTC())
+		if err != nil {
+			log.Printf("browser_ws: quota rollover failed for account %s: %v", accountID, err)
 			closeWSError(ctx, sessionHub, browserConn, websocket.StatusInternalError, "internal error", "internal error")
 			return
 		}

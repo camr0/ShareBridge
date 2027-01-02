@@ -26,11 +26,16 @@ Users behind symmetric NAT (typically corporate/ISP firewalls) will automaticall
 | `GOOGLE_CLIENT_SECRET` | Google OAuth client secret | (optional) |
 | `GITHUB_CLIENT_ID` | GitHub OAuth client ID | (optional) |
 | `GITHUB_CLIENT_SECRET` | GitHub OAuth client secret | (optional) |
+| `ALLOW_QUERY_API_KEY` | Allow legacy `?api_key=` query-string auth (`v0.11.0` and older agents; `v0.12.0+` use Bearer headers) | `false` |
 
 Auth methods are environment-driven at startup: the users collection's password
 toggle and Google/GitHub OAuth providers are applied from the variables above when
 the server serves. In each provider's console, register the OAuth callback URL
 `https://<host>/oauth2/callback`.
+
+Accounts need a verified email to sign in, manage API keys, or connect an agent.
+Google and GitHub accounts are verified at sign-in. Password accounts need working
+SMTP. Without it, mark each user as verified in the PocketBase dashboard at `/_/`.
 
 **Important:** Generate a secure `RELAY_JWT_SECRET` for production:
 

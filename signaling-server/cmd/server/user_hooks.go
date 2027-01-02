@@ -27,6 +27,27 @@ func bindPasswordSetHooks(app core.App) {
 	app.OnRecordAfterUpdateSuccess("users").BindFunc(rememberSavedUser)
 }
 
+var protectedQuotaFields = []string{
+	"relay_quota_gb",
+	"current_period_usage_gb",
+	"quota_period_start",
+	"quota_period_end",
+	"turn_baseline_bytes",
+}
+
+// Non-superuser HTTP updates must not rewrite server-managed quota fields.
+func bindQuotaFieldLockHooks(app core.App) {
+	app.OnRecordUpdateRequest("users").BindFunc(func(e *core.RecordRequestEvent) error {
+		if !e.HasSuperuserAuth() {
+			original := e.Record.Original()
+			for _, field := range protectedQuotaFields {
+				e.Record.SetRaw(field, original.GetRaw(field))
+			}
+		}
+		return e.Next()
+	})
+}
+
 // PostScan refreshes Original() for repeated saves but snapshots the password's
 // cleared plain value. Keep its hash separately in private, record-local metadata.
 // The unexported field is neither a database column nor part of the JSON response.

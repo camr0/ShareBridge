@@ -44,6 +44,9 @@ func CreateAPIKey(app core.App) func(*core.RequestEvent) error {
 		if e.Auth == nil {
 			return jsonErr(e, http.StatusUnauthorized, "authentication required")
 		}
+		if !e.Auth.Verified() {
+			return jsonErr(e, http.StatusForbidden, "email verification required")
+		}
 		var req struct {
 			Label string `json:"label"`
 		}
@@ -85,6 +88,9 @@ func RotateAPIKey(app core.App, sessionHub *hub.Hub) func(*core.RequestEvent) er
 	return func(e *core.RequestEvent) error {
 		if e.Auth == nil {
 			return jsonErr(e, http.StatusUnauthorized, "authentication required")
+		}
+		if !e.Auth.Verified() {
+			return jsonErr(e, http.StatusForbidden, "email verification required")
 		}
 		oldKeyID := e.Request.PathValue("id")
 		if oldKeyID == "" {

@@ -268,3 +268,45 @@ func TestRotateAPIKey_ConcurrentRotationsDoNotExceedCap(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(maxActiveAPIKeys), activeCount)
 }
+
+func TestAPIKeyMutations_RequireVerifiedEmail(t *testing.T) {
+	app, cleanup := setupAgentTestApp(t)
+	defer cleanup()
+
+	user, err := createTestUser(app, "unverified-keys@example.com")
+	require.NoError(t, err)
+	user.SetVerified(false)
+	require.NoError(t, app.Save(user))
+
+	existingKey, err := createTestAPIKey(app, user.Id, "existing-secret")
+	require.NoError(t, err)
+
+	t.Run("create denied", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/keys", bytes.NewBufferString(`{"label":"new"}`))
+		rec := httptest.NewRecorder()
+		ev := &core.RequestEvent{App: app, Request: req, Response: rec, Auth: user}
+
+		require.NoError(t, CreateAPIKey(app)(ev))
+		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), "email verification required")
+
+		count, err := app.CountRecords("api_keys", dbx.HashExp{"account_id": user.Id})
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), count)
+	})
+
+	t.Run("rotate denied", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/keys/"+existingKey.Id+"/rotate", nil)
+		req.SetPathValue("id", existingKey.Id)
+		rec := httptest.NewRecorder()
+		ev := &core.RequestEvent{App: app, Request: req, Response: rec, Auth: user}
+
+		require.NoError(t, RotateAPIKey(app, hub.New())(ev))
+		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), "email verification required")
+
+		reloaded, err := app.FindRecordById("api_keys", existingKey.Id)
+		require.NoError(t, err)
+		assert.True(t, reloaded.GetBool("is_active"))
+	})
+}
