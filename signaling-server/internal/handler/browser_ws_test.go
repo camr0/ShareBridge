@@ -91,6 +91,7 @@ func createTestAccountWithQuota(app core.App, email string, quotaGB float64, usa
 	user := core.NewRecord(usersCol)
 	user.SetEmail(email)
 	user.SetPassword("testpassword123")
+	user.SetVerified(true)
 	user.Set("relay_quota_gb", quotaGB)
 	user.Set("current_period_usage_gb", usageGB)
 	user.Set("quota_period_start", now)

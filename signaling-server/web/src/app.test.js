@@ -2,6 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
+import { readFileSync } from 'node:fs'
 import {
   decodeBulkAck,
   encodeChunkEnvelope,
@@ -21,6 +22,7 @@ import {
   handleBrowserSignalingClose,
   __test,
 } from './app.js'
+import { SecureRelayChannel } from './secureRelayChannel.js'
 import { takeSignInDestination } from './shareReturn.js'
 
 function fakeLaneSet() {
@@ -38,6 +40,144 @@ function deferred() {
 test('detectPathMode returns gallery mode for /i links and file mode for /s links', () => {
   assert.deepEqual(__test.detectPathMode('/i/ffSw63qn'), { mode: 'gallery', code: 'ffSw63qn' })
   assert.deepEqual(__test.detectPathMode('/s/a3f9k2xp'), { mode: 'files', code: 'a3f9k2xp' })
+})
+
+test('the initial page opens share links before the module loads and keeps manual entry on /', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8')
+  const script = html.match(/<form id="join-section"[\s\S]*?<script>([\s\S]*?)<\/script>/)[1]
+  for (const [pathname, view] of [['/i/album', 'link-loading'], ['/s/files', 'link-loading'], ['/', 'manual'], ['/s/', 'manual']]) {
+    const fields = { 'join-section': { dataset: {} }, status: {}, code: { disabled: false } }
+    vm.runInNewContext(script, { location: { pathname }, document: { getElementById: id => fields[id] } })
+    assert.equal(fields['join-section'].dataset.view, view)
+    assert.equal(fields.code.disabled, view === 'link-loading')
+  }
+})
+
+// Opens a share link against fake signaling, WebRTC and relay connections.
+function openShareLink(t) {
+  const { field } = installPasswordFieldStub(t)
+  const previous = { WebSocket: globalThis.WebSocket, RTCPeerConnection: globalThis.RTCPeerConnection, location: globalThis.location }
+  t.after(() => Object.assign(globalThis, previous))
+  const relay = deferred()
+  const relayOpening = deferred()
+  const link = {
+    field,
+    relay,
+    relayOpening: relayOpening.promise,
+    section: field('join-section'),
+    receive: msg => link.socket.onmessage({ data: JSON.stringify(msg) }),
+    async connect() {
+      await link.receive({ type: 'ice_config' })
+      link.attempt = link.receive({ type: 'relay_policy', relay_allowed: true })
+    },
+    failPeer() {
+      link.peer.connectionState = 'failed'
+      link.peer.onconnectionstatechange()
+    },
+  }
+  link.relayStart = t.mock.method(SecureRelayChannel.prototype, 'start', () => {
+    relayOpening.resolve()
+    return relay.promise
+  })
+  link.relayClose = t.mock.method(SecureRelayChannel.prototype, 'close', () => {})
+  globalThis.location = { protocol: 'https:', host: 'example.test' }
+  globalThis.WebSocket = class {
+    constructor() { link.socket = this }
+    send() {}
+  }
+  globalThis.RTCPeerConnection = class {
+    constructor() { link.peer = this }
+    async setRemoteDescription() {}
+    async createAnswer() { return { sdp: 'answer' } }
+    async setLocalDescription() {}
+    close() { this.signalingState = 'closed' }
+  }
+  link.section.dataset.view = 'link-loading'
+  field('code').value = 'abc123'
+  __test.join()
+  return link
+}
+
+for (const [name, message, status, failedStep] of [
+  ['the server message', { type: 'error', message: 'Agent offline' }, 'Error: Agent offline', 0],
+  ['a closed socket', { type: 'nonce', has_password: true }, 'Connection closed', 1],
+]) {
+  test(`a link that fails before connecting shows ${name} and the failed step`, async t => {
+    const { field, section, receive, socket } = openShareLink(t)
+    await receive(message)
+    socket.onclose({ code: 1006 })
+    assert.equal(section.dataset.view, 'link-error')
+    assert.equal(field('status').textContent, status)
+    assert.equal(field('step-' + failedStep).dataset.phase, 'miss')
+  })
+}
+
+test('an in-flight offer cannot replace relay fallback or its terminal error', async t => {
+  const link = openShareLink(t)
+  const { field, section } = link
+  await link.connect()
+  const offer = deferred()
+  link.peer.setRemoteDescription = () => offer.promise
+  const pendingOffer = link.receive({ type: 'offer', sdp: 'offer' })
+  link.failPeer()
+  await link.relayOpening
+  offer.reject(new Error('Peer closed'))
+  await pendingOffer
+  assert.equal(section.dataset.view, 'link-loading')
+  assert.equal(section.dataset.phase, 'falling-back-to-relay')
+  link.relay.reject(new Error('Relay unreachable'))
+  await link.attempt
+  assert.equal(section.dataset.view, 'link-error')
+  assert.equal(field('step-3').lastElementChild.textContent, 'Relay unavailable')
+  assert.equal(field('status').textContent, 'Relay unreachable')
+})
+
+test('a rejected candidate keeps the direct attempt, and a rejected offer falls back to relay', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.mock.method(console, 'warn', () => {})
+  const link = openShareLink(t)
+  await link.connect()
+  link.peer.addIceCandidate = async () => { throw new Error('bad candidate') }
+  await link.receive({ type: 'ice_candidate', candidate: {} })
+  await link.receive({ type: 'offer', sdp: 'offer' })
+  await link.receive({ type: 'ice_candidate', candidate: {} })
+  assert.equal(link.section.dataset.view, 'link-loading')
+  assert.equal(link.section.dataset.phase, 'connecting-direct')
+  link.peer.setRemoteDescription = async () => { throw new Error('bad offer') }
+  await link.receive({ type: 'offer', sdp: 'offer' })
+  await link.relayOpening
+  assert.equal(link.section.dataset.phase, 'falling-back-to-relay')
+})
+
+for (const stage of ['direct', 'relay']) {
+  test(`expiry during the ${stage} attempt ends it for good`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const link = openShareLink(t)
+    await link.connect()
+    if (stage === 'relay') {
+      t.mock.timers.tick(10000)
+      await link.relayOpening
+    }
+    await link.receive({ type: 'error', message: 'This link has expired. Ask the sender for a new link.' })
+    link.socket.onclose({ code: 1000 })
+    assert.equal(link.peer.signalingState, 'closed')
+    t.mock.timers.tick(10000)
+    link.relay.resolve()
+    await link.attempt
+    assert.equal(link.relayStart.mock.callCount(), link.relayClose.mock.callCount())
+    assert.equal(link.relayStart.mock.callCount(), stage === 'relay' ? 1 : 0)
+    assert.equal(link.section.dataset.view, 'link-expired')
+    assert.equal(link.field('status').textContent, 'Ask the sender for a new link.')
+  })
+}
+
+test('losing an established connection is not shown as a failed attempt', async t => {
+  const link = openShareLink(t)
+  await link.receive({ type: 'ice_config' })
+  __test.showLinkPhase('connected-direct')
+  link.failPeer()
+  assert.equal(link.section.dataset.view, 'link-lost')
+  assert.equal(link.field('link-title').textContent, 'Connection lost')
 })
 
 test('initFromURL disables and blurs the share code input when the URL contains a share code', () => {
@@ -113,6 +253,46 @@ test('relay_policy immediately initializes an already-open transfer channel with
   assert.equal(statuses.at(-1), 'badge:relay')
   assert.equal(sends[0], JSON.stringify({ type: 'list_request', path: '' }))
 })
+
+for (const [route, statuses] of [
+  ['direct', [
+    ['connecting-direct', 'done done active hidden', 'Connecting directly…'],
+    ['connected-direct', 'done done done hidden', 'Connected directly'],
+  ]],
+  ['relay-only', [
+    ['connecting-relay', 'done done active hidden', 'Connecting via relay…'],
+    ['connected-relay', 'done done done hidden', 'Connected via relay'],
+  ]],
+  ['fallback', [
+    ['connecting-direct', 'done done active hidden', 'Connecting directly…'],
+    ['falling-back-to-relay', 'done done miss active', 'Connecting via relay…'],
+    ['connected-relay', 'done done miss done', 'Connected via relay'],
+  ]],
+]) {
+  test(`the bridge and checklist follow the ${route} connection`, async t => {
+    const { field } = installPasswordFieldStub(t)
+    field('join-section').dataset.view = 'link-loading'
+    const phases = prefix => [0, 1, 2, 3].map(i => field(prefix + i).dataset.phase).join(' ')
+    const controller = installSessionMessageHandler({
+      onPhase: __test.showLinkPhase,
+      updateStatus() {},
+      connectTransferChannel: async ({ onStatusChange }) => {
+        for (const [status, expected, label] of statuses) {
+          onStatusChange(status)
+          assert.equal(phases('deck-'), expected)
+          assert.equal(phases('step-'), expected)
+          assert.equal(field(route === 'fallback' && status !== 'connecting-direct' ? 'step-3' : 'step-2').lastElementChild.textContent, label)
+        }
+        return { mode: route === 'direct' ? 'direct' : 'relay', channel: fakeLaneSet() }
+      },
+      requestFileList() {},
+      applyConnectionBadge() {},
+      decodeRelayPolicyToken: () => ({}),
+      hideSection() {},
+    })
+    await controller.handleMessage({ type: 'relay_policy', relay_allowed: true, relay_only: route === 'relay-only' })
+  })
+}
 
 test('relay_policy with relay_allowed false preserves the quota-exceeded user message on direct failure', async () => {
   const statuses = []
@@ -499,7 +679,7 @@ function installFakeLocalStorage(t) {
 function installPasswordFieldStub(t) {
   const originalDocument = globalThis.document
   const fields = {}
-  const field = id => fields[id] ??= { value: '', focus() {}, classList: { add() {}, remove() {} } }
+  const field = id => fields[id] ??= { dataset: {}, firstElementChild: {}, lastElementChild: {}, value: '', focus() {}, classList: { add() {}, remove() {} } }
   globalThis.document = { getElementById: field, querySelectorAll: () => [] }
   t.after(() => {
     globalThis.document = originalDocument
