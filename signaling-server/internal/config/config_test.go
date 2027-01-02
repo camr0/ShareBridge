@@ -54,3 +54,10 @@ func TestLoadAuthSignInConfig(t *testing.T) {
 		t.Error("provider configuration was not loaded")
 	}
 }
+
+func TestLoad_BlankRelaySecretDisablesRelay(t *testing.T) {
+	t.Setenv("RELAY_JWT_SECRET", " \t ")
+	if got := Load().RelayJWTSecret; got != "" {
+		t.Errorf("RelayJWTSecret = %q, want empty", got)
+	}
+}

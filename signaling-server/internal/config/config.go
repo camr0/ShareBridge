@@ -42,7 +42,7 @@ func Load() *Config {
 		STUNURL: getEnv("STUN_URL", "stun:stun.cloudflare.com:3478"),
 		DataDir: getEnv("DATA_DIR", "./pb_data"),
 
-		RelayJWTSecret:         getEnv("RELAY_JWT_SECRET", ""),
+		RelayJWTSecret:         strings.TrimSpace(getEnv("RELAY_JWT_SECRET", "")),
 		RelayPendingWaitWindow: getEnvDuration("RELAY_PENDING_WAIT_WINDOW", 45*time.Second),
 
 		SMTPHost:     getEnv("SMTP_HOST", ""),
