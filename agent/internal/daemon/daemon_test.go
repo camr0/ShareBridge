@@ -24,6 +24,7 @@ import (
 	"sharebridge/agent/internal/immich"
 	"sharebridge/agent/internal/multilane"
 	"sharebridge/agent/internal/peer"
+	"sharebridge/agent/internal/relaychannel"
 	"sharebridge/agent/internal/signaling"
 	"sharebridge/agent/internal/store"
 )
@@ -2063,4 +2064,8 @@ func TestPasswordAddedInImmichApplies(t *testing.T) {
 	got := d.GetSession(code).Snapshot()
 	require.True(t, got.IsPasswordProtected)
 	require.Equal(t, 7, got.Downloads)
+}
+
+func TestRelayStartTimeoutExceedsDefaultHandshakeTimeout(t *testing.T) {
+	require.Greater(t, relayStartTimeout, relaychannel.DefaultHandshakeTimeout)
 }

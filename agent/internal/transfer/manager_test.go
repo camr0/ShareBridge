@@ -2616,3 +2616,43 @@ func TestDownloadInterrupted(t *testing.T) {
 		})
 	}
 }
+
+func TestThumbnailRequestIDBounds(t *testing.T) {
+	channels := newMockChannelSet()
+	gallery := &mockGalleryClient{gallery: Gallery{Items: []GalleryItem{{ID: "a", Name: "a.jpg"}}}}
+	m := NewGalleryManager(channels, gallery, 0)
+	m.galleryItems = gallery.gallery.Items
+	m.thumbnailMode = thumbnailModePull
+	m.thumbnailSeenRequestIDs = make(map[string]struct{}, maxThumbnailSeenRequestIDs)
+
+	// Oversized request ID is rejected without being recorded.
+	m.handleThumbnailBatchRequest(0, 1, strings.Repeat("x", maxThumbnailRequestIDLen+1))
+	require.Empty(t, m.thumbnailSeenRequestIDs)
+	require.True(t, channels.control.hasErrorContaining("thumbnail batch request_id invalid"))
+
+	// Fill seen map to the cap; next distinct ID must be rejected.
+	for i := range maxThumbnailSeenRequestIDs {
+		m.thumbnailSeenRequestIDs[fmt.Sprintf("r-%d", i)] = struct{}{}
+	}
+	m.handleThumbnailBatchRequest(0, 1, "r-overflow")
+	require.Len(t, m.thumbnailSeenRequestIDs, maxThumbnailSeenRequestIDs)
+	require.True(t, channels.control.hasErrorContaining("thumbnail batch request limit reached"))
+}
+
+func TestManagerRejectsRequestsWhenSessionExpired(t *testing.T) {
+	channels := newMockChannelSet()
+	gallery := &mockGalleryClient{gallery: Gallery{Items: []GalleryItem{{ID: "a", Name: "a.jpg"}}}}
+	m := NewGalleryManager(channels, gallery, 0)
+	var expiredCalls int
+	m.IsSessionExpired = func() bool { return true }
+	m.OnSessionExpired = func() { expiredCalls++ }
+
+	m.handleAssetRequest("a", "original", "req-asset")
+	m.handleAlbumDownloadRequest("req-album")
+	m.handleThumbnailBatchRequest(0, 1, "req-thumb")
+	m.handleAssetPreviewRequest("a", "preview", 1, "req-prev")
+	m.handleListRequest("", "req-list")
+
+	require.Equal(t, 5, expiredCalls)
+	require.True(t, channels.control.hasErrorContaining("share has expired"))
+}

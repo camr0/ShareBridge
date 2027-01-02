@@ -384,3 +384,87 @@ func TestHedgerCancelsUnacknowledgedTail(t *testing.T) {
 	}
 	tr.wg.Wait()
 }
+
+func TestStripedAckRejectsUnissuedFrontierAndBytes(t *testing.T) {
+	cs := &mockStripeChannelSet{control: &stripeTestEndpoint{}, primary: &mockBulkStripe{open: true}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tr := &stripedTransfer{
+		operationID: 7,
+		host:        cs,
+		ctx:         ctx,
+		cancel:      cancel,
+		ackWakeCh:   make(chan struct{}, 1),
+		doneCh:      make(chan struct{}),
+		inflight:    map[int64]*inflightChunk{0: {owner: 0}},
+	}
+	tr.totalChunks.Store(2)
+	tr.issuedIdx.Store(2)
+	tr.dispatchedIdx.Store(1)
+	tr.dispatchedBytes.Store(1024)
+
+	now := time.Now()
+	// Spoofed ACK jumping past dispatched chunk count must be ignored.
+	tr.onAck(2, 1024, now)
+	require.Zero(t, tr.ackedIdx.Load())
+	require.Zero(t, tr.ackedBytes.Load())
+	select {
+	case <-tr.doneCh:
+		t.Fatal("spoofed frontier ACK prematurely completed transfer")
+	default:
+	}
+
+	// Spoofed ACK claiming more bytes than dispatched must be ignored.
+	tr.onAck(1, 2048, now)
+	require.Zero(t, tr.ackedIdx.Load())
+	require.Zero(t, tr.ackedBytes.Load())
+	require.Zero(t, cs.pacerAcks.Load())
+
+	// Negative values must be ignored.
+	tr.onAck(-1, 512, now)
+	tr.onAck(1, -1, now)
+	require.Zero(t, tr.ackedIdx.Load())
+	require.Zero(t, tr.ackedBytes.Load())
+
+	// Valid ACK within dispatched bounds advances frontier and pacer.
+	tr.onAck(1, 1024, now)
+	require.EqualValues(t, 1, tr.ackedIdx.Load())
+	require.EqualValues(t, 1024, tr.ackedBytes.Load())
+	require.EqualValues(t, 1024, cs.pacerAcks.Load())
+
+	// Now dispatch chunk 1; valid completion ACK finishes transfer.
+	tr.dispatchedIdx.Store(2)
+	tr.dispatchedBytes.Store(2048)
+	tr.onAck(2, 2048, now)
+	select {
+	case <-tr.doneCh:
+	default:
+		t.Fatal("valid completion ACK did not finish transfer")
+	}
+}
+
+func TestHandleBulkAckMessageRejectsOverflow(t *testing.T) {
+	cs := &mockStripeChannelSet{control: &stripeTestEndpoint{}, primary: &mockBulkStripe{open: true}}
+	m := NewManager(cs, nil, 0)
+	tr := &stripedTransfer{
+		operationID: 9,
+		host:        cs,
+		ackWakeCh:   make(chan struct{}, 1),
+		doneCh:      make(chan struct{}),
+		inflight:    make(map[int64]*inflightChunk),
+	}
+	tr.totalChunks.Store(1)
+	tr.dispatchedIdx.Store(1)
+	tr.dispatchedBytes.Store(512)
+	m.stripes.activeTransfer = tr
+
+	frame := make([]byte, bulkAckFrameSize)
+	frame[0] = binaryFrameBulkAck
+	frame[1] = chunkEnvelopeVersion
+	binary.BigEndian.PutUint64(frame[2:10], 9)
+	binary.BigEndian.PutUint64(frame[10:18], ^uint64(0))
+	binary.BigEndian.PutUint64(frame[18:26], 100)
+	m.handleBulkAckMessage(frame)
+	require.Zero(t, tr.ackedIdx.Load())
+	require.Zero(t, tr.ackedBytes.Load())
+}

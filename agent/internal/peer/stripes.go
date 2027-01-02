@@ -28,17 +28,23 @@ type NewOptions struct {
 	OnAuxAnswer func(stripeID int, sdp string) (string, error)
 }
 
+const (
+	maxPendingStripeICE      = 64
+	maxPendingStripeICEBytes = 64 * 1024
+)
+
 type auxStripe struct {
-	id         int
-	pc         *webrtc.PeerConnection
-	dc         *webrtc.DataChannel
-	open       atomic.Bool
-	closed     atomic.Bool
-	mu         sync.Mutex
-	onMessage  func([]byte)
-	onClose    func()
-	pendingICE []webrtc.ICECandidateInit
-	remoteSet  bool
+	id              int
+	pc              *webrtc.PeerConnection
+	dc              *webrtc.DataChannel
+	open            atomic.Bool
+	closed          atomic.Bool
+	mu              sync.Mutex
+	onMessage       func([]byte)
+	onClose         func()
+	pendingICE      []webrtc.ICECandidateInit
+	pendingICEBytes int
+	remoteSet       bool
 }
 
 func (s *auxStripe) StripeID() int { return s.id }
@@ -354,6 +360,7 @@ func (p *Peer) HandleStripeAnswer(stripeID int, sdp string) error {
 	st.remoteSet = true
 	pending := st.pendingICE
 	st.pendingICE = nil
+	st.pendingICEBytes = 0
 	st.mu.Unlock()
 	for _, init := range pending {
 		_ = st.pc.AddICECandidate(init)
@@ -374,7 +381,12 @@ func (p *Peer) HandleStripeICE(stripeID int, candidateJSON []byte) error {
 	}
 	st.mu.Lock()
 	if !st.remoteSet {
+		if len(st.pendingICE) >= maxPendingStripeICE || st.pendingICEBytes+len(candidateJSON) > maxPendingStripeICEBytes {
+			st.mu.Unlock()
+			return fmt.Errorf("aux stripe %d pending ICE queue full", stripeID)
+		}
 		st.pendingICE = append(st.pendingICE, init)
+		st.pendingICEBytes += len(candidateJSON)
 		st.mu.Unlock()
 		return nil
 	}

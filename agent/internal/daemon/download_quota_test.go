@@ -365,3 +365,41 @@ func TestImmichSessionRestore_PreservesAndEnforcesMaxDownloads(t *testing.T) {
 	sig.mu.Unlock()
 	require.True(t, expired)
 }
+
+func TestExpiredActiveGallerySessionRejectsNewRequests(t *testing.T) {
+	d, sig := newTestDaemon(t)
+
+	session := &Session{
+		Code:         "exp-gal",
+		ShareType:    "immich",
+		ExpiresAt:    time.Now().Add(-time.Second),
+		MaxDownloads: 5,
+		immichClient: &mockQuotaGalleryClient{started: make(chan struct{}, 1)},
+	}
+	d.addSession(session, false)
+
+	require.False(t, session.CanDownload())
+	require.False(t, session.ReserveDownload())
+
+	cs := newQuotaTestChannelSet()
+	d.activateTransferSession(session, "peer-exp", traffic.Direct, cs)
+
+	req, _ := json.Marshal(map[string]string{
+		"type":       "asset_request",
+		"id":         "asset-1",
+		"quality":    "original",
+		"request_id": "dl-after-exp",
+	})
+	cs.control.deliver(req)
+
+	require.True(t, cs.control.hasText("share has expired"))
+	sig.mu.Lock()
+	var expired bool
+	for _, msg := range sig.sendMessages {
+		if msg["type"] == "session_expired" && msg["peer_id"] == "peer-exp" {
+			expired = true
+		}
+	}
+	sig.mu.Unlock()
+	require.True(t, expired)
+}
