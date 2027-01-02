@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Setup · ShareBridge Agent</title>
+    <link rel="icon" href="/static/favicon.svg">
+    <link rel="stylesheet" href="/static/setup.css">
+    <script defer src="/static/setup.js"></script>
+</head>
+<body>
+<main>
+    <header><svg viewBox="0 0 100 100"><path d="M6 54A18 18 0 0 1 24 31C32 3 71 8 76 31A18 18 0 0 1 94 54" fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="round"/>
+  <path fill="currentColor" stroke="none" fill-rule="evenodd" d="M4 67Q18 60 21 42H32Q50 65 68 42H79Q82 60 96 67V77H79V88H68V77H32V88H21V77H4ZM32 56V68H68V56Q50 73 32 56Z"/>
+</svg>
+ShareBridge <span>Agent</span>
+        <button class="push" id="skip">Set up later</button>
+    </header>
+    <svg class="bridge" aria-hidden="true" viewBox="0 0 460 162" fill="none">
+        <defs>
+          <linearGradient id="c">
+            <stop stop-color="#76dcf9"/>
+            <stop offset=".5" stop-color="#af9aff"/>
+            <stop offset="1" stop-color="#72e5cd"/>
+          </linearGradient>
+          <radialGradient id="glow">
+            <stop stop-color="#91cbff" stop-opacity=".7"/>
+            <stop offset="1" stop-color="#759fff" stop-opacity="0"/>
+          </radialGradient>
+          <linearGradient id="fade">
+            <stop stop-color="currentColor" stop-opacity="0"/>
+            <stop offset=".5" stop-color="currentColor"/>
+            <stop offset="1" stop-color="currentColor" stop-opacity="0"/>
+          </linearGradient>
+        </defs>
+        <g class="stars" stroke="#d5e6ff" stroke-linecap="round">
+          <path stroke-width="1.3" opacity="0.25" d="M150 60h0M275 34h0M400 21h0M240 34h0M365 60h0M80 8h0"/>
+          <path stroke-width="1.3" opacity="0.38" d="M132 21h0M257 21h0M382 34h0M222 8h0M347 60h0M62 34h0M312 21h0"/>
+          <path stroke-width="1.3" opacity="0.51" d="M239 60h0M364 8h0M204 34h0M329 21h0M44 21h0M294 60h0M419 8h0"/>
+          <path stroke-width="1.3" opacity="0.64" d="M346 34h0M186 21h0M311 34h0M26 60h0M276 60h0M401 34h0"/>
+          <path stroke-width="1.3" opacity="0.77" d="M168 60h0M293 8h0M418 60h0M258 21h0M383 21h0M98 34h0"/>
+          <path stroke-width="2.2" opacity="0.25" d="M25 8h0M115 21h0M205 60h0"/>
+          <path stroke-width="2.2" opacity="0.38" d="M97 60h0M187 21h0"/>
+          <path stroke-width="2.2" opacity="0.51" d="M79 60h0M169 34h0"/>
+          <path stroke-width="2.2" opacity="0.64" d="M61 21h0M151 8h0"/>
+          <path stroke-width="2.2" opacity="0.77" d="M43 34h0M133 34h0"/>
+        </g>
+        <circle cx="230" cy="89" r="56" fill="url(#glow)" opacity=".35"/>
+        <circle cx="230" cy="89" r="38" fill="url(#c)" opacity=".24"/>
+        <path class="ridge" fill="#192947" d="M15 128L75 91 111 110 162 88 201 114 268 109 308 91 341 103 389 79 445 128Z"/>
+        <g stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <path d="M140 133V46m180 0v87M60 112Q121 105 140 51Q230 145 320 51Q339 105 400 112"/>
+          <path stroke-width="1" opacity=".6" d="M150 60.9V117M160 69.6V117M170 77.1V117M180 83.5V117M190 88.7V117M200 92.8V117M210 95.7V117M220 97.4V117M230 98V117M240 97.4V117M250 95.7V117M260 92.8V117M270 88.7V117M280 83.5V117M290 77.1V117M300 69.6V117M310 60.9V117"/>
+          <path d="M136 133h8m172 0h8"/>
+        </g>
+        <path stroke="url(#fade)" d="M0 134H460M64 140H396M108 146H352M127 152H333M155 158H305" opacity=".47"/>
+        <g fill="#8ceadb">
+          <circle cx="140" cy="46" r="3"/>
+          <circle cx="320" cy="46" r="3"/>
+        </g>
+
+        {{define "segment"}}
+        <g class="segment" transform="translate({{.}} 117)">
+            <rect width="132" height="7" rx="3.5"/>
+            <g class="moving">
+                <animateTransform attributeName="transform" type="translate" values="4 3.5;128 3.5;4 3.5" dur="5s" repeatCount="indefinite"/>
+                <circle r="18" fill="url(#glow)"/>
+                <circle r="4" fill="white"/>
+            </g>
+        </g>
+        {{end}}
+        {{template "segment" 26}}
+        {{template "segment" 164}}
+        {{template "segment" 302}}
+    </svg>
+    <nav aria-label="Setup steps">
+        <button data-step="0">Integrations</button>
+        <button data-step="1">Connection</button>
+        <button data-step="2">Review</button>
+    </nav>
+    <form novalidate method="post" autocomplete="off">
+        <section>
+            <h1 tabindex="-1">Connect your apps</h1>
+            <p>Check an app to enable it and open its settings.</p>
+            {{range .Integrations}}
+            <div class="app">
+                <label class="row">
+                    {{if eq .ID "immich"}}<svg class="flower" aria-hidden="true" viewBox="-20 -20 40 40">
+                        <path transform="rotate(0)" fill="#f54b51" d="M0 -2Q-13 -18 2 -18Q12 -16 0 -2"/>
+                        <path transform="rotate(72)" fill="#ffb525" d="M0 -2Q-13 -18 2 -18Q12 -16 0 -2"/>
+                        <path transform="rotate(144)" fill="#35c681" d="M0 -2Q-13 -18 2 -18Q12 -16 0 -2"/>
+                        <path transform="rotate(216)" fill="#4485ff" d="M0 -2Q-13 -18 2 -18Q12 -16 0 -2"/>
+                        <path transform="rotate(288)" fill="#ab62fa" d="M0 -2Q-13 -18 2 -18Q12 -16 0 -2"/>
+                    </svg>{{end}}
+                    <span><strong>{{.Name}}</strong><small>{{.Description}}</small></span>
+                    <input type="checkbox" name="{{.Switch}}" aria-label="Enable {{.Name}}" aria-controls="fields-{{.ID}}" {{if .Enabled}}checked{{end}}>
+                </label>
+                <div class="fold" id="fields-{{.ID}}" {{if not .Enabled}}inert{{end}}><div>
+                    <div class="fields">
+                        {{range .Fields}}
+                        <label>{{.Label}}
+                            <input name="{{.Key}}" placeholder="{{.Placeholder}}"
+                                {{if .Secret}}type="password" autocomplete="new-password"{{else}}type="{{if .PairedKey}}url{{else}}text{{end}}" value="{{.Value}}"{{end}}
+                                {{if .EnvVar}}disabled{{else if not .HasValue}}required{{end}} spellcheck="false">
+                            {{with .EnvVar}}<small>Set by {{.}}</small>{{end}}
+                        </label>
+                        {{end}}
+                    </div>
+                    {{with .TestURL}}
+                    <div class="row">
+                        <small role="status"></small>
+                        <button type="button" class="check push" data-test-url="{{.}}">Test connection</button>
+                    </div>
+                    {{end}}
+                </div></div>
+            </div>
+            {{end}}
+            <footer>
+                <small id="count" aria-live="polite"></small>
+                <button type="button" class="primary" data-step="1">Continue</button>
+            </footer>
+        </section>
+        <section hidden>
+            <h1 tabindex="-1">Choose how links connect</h1>
+            <p>You can change this default for individual shares.</p>
+            <label class="option">
+                <input type="radio" name="default_relay_only" value="false" {{if not .Config.DefaultRelayOnly}}checked{{end}}>
+                <span>Direct · Recommended<small>Try a direct connection first. Use the relay if it fails.</small></span>
+            </label>
+            <label class="option">
+                <input type="radio" name="default_relay_only" value="true" {{if .Config.DefaultRelayOnly}}checked{{end}}>
+                <span>Relay only<small>Always use the relay. Transfers count toward your quota.</small></span>
+            </label>
+            <footer>
+                <button type="button" data-step="0">← Back</button>
+                <button type="button" class="primary" data-step="2">Continue</button>
+            </footer>
+        </section>
+        <section hidden>
+            <h1 tabindex="-1">Review your setup</h1>
+            <div class="line">Integrations<b id="apps"></b></div>
+            <div class="line">New shares<b id="mode"></b></div>
+            <footer>
+                <button type="button" data-step="1">← Back</button>
+                <button type="submit" class="primary">Finish setup</button>
+            </footer>
+        </section>
+    </form>
+    <div role="alert"></div>
+</main>
+</body>
+</html>

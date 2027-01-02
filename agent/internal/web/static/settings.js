@@ -47,8 +47,10 @@
     }
   };
 
-  const PAIR_KEY = { signaling_url: 'api_key', immich_url: 'immich_api_key' };
-  const PAIR_URL = { api_key: 'signaling_url', immich_api_key: 'immich_url' };
+  const pairedURLs = new Map();
+  for (const form of document.querySelectorAll('[data-paired-key]')) {
+    pairedURLs.set(form.dataset.pairedKey, form.querySelector('[name]').name);
+  }
   const bindings = new Map();
 
   const dialog = document.getElementById('confirm-dialog');
@@ -82,32 +84,34 @@
   };
   setInterval(() => { if (!document.hidden) refreshIntegrations(); }, 5000);
 
-  const test = document.getElementById('test-immich');
-  const testBox = test.parentElement;
-  test.addEventListener('click', async () => {
-    if (document.querySelector('#immich .setting-actions:not([hidden])')) {
-      say(testBox, 'Save your changes before testing.', 'error');
-      return;
-    }
-    const fields = document.querySelectorAll('#immich .setting input:not([disabled])');
-    fields.forEach(field => { field.disabled = true; });
-    test.disabled = true;
-    say(testBox, 'Testing…');
-    try {
-      const response = await fetch('/api/settings/immich/test', {
-        method: 'POST',
-        headers: { 'X-Requested-With': 'XMLHttpRequest' },
-        signal: AbortSignal.timeout(10000),
-      });
-      if (response.ok) say(testBox, 'Connection successful');
-      else say(testBox, await response.text(), 'error');
-    } catch {
-      say(testBox, 'The agent did not respond.', 'error');
-    }
-    fields.forEach(field => { field.disabled = false; });
-    test.disabled = false;
-  });
-  document.getElementById('immich').addEventListener('input', () => say(testBox, ''));
+  for (const test of document.querySelectorAll('[data-test-url]')) {
+    const integration = test.closest('.integration');
+    const testBox = test.parentElement;
+    test.addEventListener('click', async () => {
+      if (integration.querySelector('.setting-actions:not([hidden])')) {
+        say(testBox, 'Save your changes before testing.', 'error');
+        return;
+      }
+      const fields = integration.querySelectorAll('.setting input:not([disabled])');
+      fields.forEach(field => { field.disabled = true; });
+      test.disabled = true;
+      say(testBox, 'Testing…');
+      try {
+        const response = await fetch(test.dataset.testUrl, {
+          method: 'POST',
+          headers: { 'X-Requested-With': 'XMLHttpRequest' },
+          signal: AbortSignal.timeout(10000),
+        });
+        if (response.ok) say(testBox, 'Connection successful');
+        else say(testBox, await response.text(), 'error');
+      } catch {
+        say(testBox, 'The agent did not respond.', 'error');
+      }
+      fields.forEach(field => { field.disabled = false; });
+      test.disabled = false;
+    });
+    integration.addEventListener('input', () => say(testBox, ''));
+  }
 
   const bind = form => {
     const control = form.querySelector('[name]');
@@ -133,7 +137,7 @@
       actions.hidden = hide;
     };
 
-    const isSecret = control.name === 'api_key' || control.name === 'immich_api_key';
+    const isSecret = control.type === 'password';
 
     const markSecretSaved = () => {
       saved = '';
@@ -191,7 +195,7 @@
       wanted = read();
       if (busy || wanted === saved) return;
 
-      const keyName = PAIR_KEY[control.name];
+      const keyName = form.dataset.pairedKey;
       if (keyName) {
         const keyBinding = bindings.get(keyName);
         if (keyBinding) {
@@ -208,7 +212,7 @@
         }
       }
 
-      const urlName = PAIR_URL[control.name];
+      const urlName = pairedURLs.get(control.name);
       if (urlName) {
         const urlBinding = bindings.get(urlName);
         if (urlBinding && urlBinding.isDirty()) {

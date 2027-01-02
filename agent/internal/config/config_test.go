@@ -269,7 +269,7 @@ func TestLoad_PartialFileWithEnvFill(t *testing.T) {
 	}
 }
 
-func TestNewManager_DefaultRelayOnly(t *testing.T) {
+func TestNewManager_InstallDefaults(t *testing.T) {
 	for name, tc := range map[string]struct {
 		saved    string
 		sessions bool
@@ -305,6 +305,9 @@ func TestNewManager_DefaultRelayOnly(t *testing.T) {
 				mgr, err := NewManager()
 				if err != nil {
 					t.Fatal(err)
+				}
+				if want := tc.saved == "" && !tc.sessions; mgr.Get().SetupPending != want {
+					t.Fatalf("start %d: SetupPending = %v, want %v", start+1, mgr.Get().SetupPending, want)
 				}
 				if got := mgr.Get().DefaultRelayOnly; got != tc.want {
 					t.Fatalf("start %d: DefaultRelayOnly = %v, want %v", start+1, got, tc.want)
