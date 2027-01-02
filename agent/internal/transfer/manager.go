@@ -1231,7 +1231,9 @@ func (m *Manager) handleAssetPreviewSeek(id, quality string, startOffset int64, 
 	startTimer := time.AfterFunc(m.seekStartTimeout, func() { _ = pr.Close() })
 	firstByte := make([]byte, 1)
 	_, readErr := io.ReadFull(pr, firstByte)
-	startTimer.Stop()
+	if !startTimer.Stop() && readErr == nil {
+		readErr = context.DeadlineExceeded // the timer already closed the pipe
+	}
 	if readErr != nil {
 		log.Printf("transfer: seek validation failed id=%s start_offset=%d: %v", id, startOffset, readErr)
 		if seekCtx.Err() == nil {
