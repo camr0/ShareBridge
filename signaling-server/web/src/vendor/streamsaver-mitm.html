@@ -32,7 +32,10 @@ let keepAlive = () => {
 // but since we need to wait for the Service Worker registration, we store the
 // message for later
 let messages = []
-window.onmessage = evt => messages.push(evt)
+window.onmessage = evt => {
+  if (evt.origin !== self.location.origin) return
+  messages.push(evt)
+}
 
 let sw = null
 let scope = ''
@@ -59,6 +62,7 @@ function registerWorker() {
 
 // Now that we have the Service Worker registered we can process messages
 function onMessage (event) {
+  if (event.origin !== self.location.origin) return
   let { data, ports, origin } = event
 
   // It's important to have a messageChannel, don't want to interfere

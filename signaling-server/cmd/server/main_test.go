@@ -354,11 +354,7 @@ func TestOAuthCallbackSecurityHeaders(t *testing.T) {
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		require.Equal(t, "same-origin", rec.Header().Get("Cross-Origin-Opener-Policy"), path)
-		if path == "/oauth2/callback" {
-			require.Equal(t, "no-referrer", rec.Header().Get("Referrer-Policy"), path)
-		} else {
-			require.Empty(t, rec.Header().Get("Referrer-Policy"), path)
-		}
+		require.Equal(t, "no-referrer", rec.Header().Get("Referrer-Policy"), path)
 	}
 }
 
