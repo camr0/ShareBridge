@@ -20,6 +20,7 @@ const (
 // Config holds all agent configuration settings.
 // JSON tags use snake_case for file persistence.
 type Config struct {
+	SetupPending       bool   `json:"setup_pending,omitempty"`
 	ConfigVersion      int    `json:"config_version"`
 	SignalingURL       string `json:"signaling_url"`
 	APIKey             string `json:"api_key,omitempty"`
@@ -109,9 +110,7 @@ func NewManager() (*Manager, error) {
 		dataDir := getEnv("SHAREBRIDGE_DATA_DIR", configDir)
 		_, statErr = os.Stat(filepath.Join(dataDir, "sessions.json"))
 		cfg.DefaultRelayOnly = statErr == nil
-	}
-
-	if needsSave {
+		cfg.SetupPending = os.IsNotExist(statErr)
 		if err := m.save(*m.config); err != nil {
 			log.Printf("warning: could not persist updated agent config: %v", err)
 		}

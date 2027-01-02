@@ -384,7 +384,9 @@ func (ws *WebServer) registerRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(ws.staticFS)))
 	mux.HandleFunc("GET /health", ws.healthHandler)
 
-	mux.HandleFunc("GET /", ws.pageHandler("Dashboard", "dashboard", "dashboard.html"))
+	mux.HandleFunc("GET /", ws.dashboardHandler)
+	mux.HandleFunc("GET /setup", ws.setupHandler)
+	mux.Handle("PUT /api/setup", http.NewCrossOriginProtection().Handler(ws.csrfMiddleware(ws.saveSetupHandler)))
 	mux.HandleFunc("GET /settings", ws.settingsHandler)
 	mux.HandleFunc("GET /history", ws.historyHandler)
 	mux.HandleFunc("GET /api/recent-downloads", ws.recentDownloadsHandler)

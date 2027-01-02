@@ -34,7 +34,8 @@ type pageData struct {
 // textSetting is a typed-in setting with its own Save button.
 type textSetting struct {
 	Key, Label, Value, Placeholder, Help string
-	NeedsRestart                         bool
+	Secret, NeedsRestart                 bool
+	PairedKey                            string
 	HasValue                             bool
 }
 
@@ -76,10 +77,13 @@ func (ws *WebServer) renderPage(w http.ResponseWriter, name string, data pageDat
 	}
 }
 
-func (ws *WebServer) pageHandler(title, activePage, tmpl string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		ws.renderPage(w, tmpl, pageData{Title: title, ActivePage: activePage})
+func (ws *WebServer) dashboardHandler(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/" && ws.daemon != nil && ws.daemon.GetConfig().SetupPending {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Redirect(w, r, "/setup", http.StatusSeeOther)
+		return
 	}
+	ws.renderPage(w, "dashboard.html", pageData{Title: "Dashboard", ActivePage: "dashboard"})
 }
 
 func (ws *WebServer) settingsHandler(w http.ResponseWriter, r *http.Request) {
@@ -103,11 +107,11 @@ func (ws *WebServer) settingsHandler(w http.ResponseWriter, r *http.Request) {
 		ImmichIntervalEnv: os.Getenv("IMMICH_POLL_INTERVAL") != "",
 
 		ServerURL: textSetting{
-			Key: "signaling_url", Label: "Server URL", Value: cfg.SignalingURL, NeedsRestart: true,
+			Key: "signaling_url", PairedKey: "api_key", Label: "Server URL", Value: cfg.SignalingURL, NeedsRestart: true,
 			Placeholder: "wss://share.example.com",
 		},
 		APIKey: textSetting{
-			Key: "api_key", Label: "API key", NeedsRestart: true,
+			Key: "api_key", Secret: true, Label: "API key", NeedsRestart: true,
 			HasValue:    cfg.APIKey != "",
 			Placeholder: secretPlaceholder(cfg.APIKey, "ocs_..."),
 			Help:        "Create a key on the Account page of your ShareBridge signaling server. It is shown only once.",
@@ -159,8 +163,11 @@ func derivePublicURL(signalingURL, code, shareType string) string {
 
 type integrationRow struct {
 	config.Integration
-	Status string
-	Fields []textSetting `json:"-"`
+	Status      string
+	Description string        `json:"-"`
+	Switch      string        `json:"-"`
+	TestURL     string        `json:"-"`
+	Fields      []textSetting `json:"-"`
 }
 
 func (ws *WebServer) integrationRows(cfg *config.Config) []integrationRow {
@@ -171,10 +178,16 @@ func (ws *WebServer) integrationRows(cfg *config.Config) []integrationRow {
 		}
 	}
 	rows := []integrationRow{
-		{Integration: cfg.Integration("immich"), Fields: []textSetting{
-			{Key: "immich_url", Label: "Server URL", Value: cfg.ImmichURL, Placeholder: "https://photos.example.com"},
-			{Key: "immich_api_key", Label: "API key", HasValue: cfg.ImmichAPIKey != "", Placeholder: secretPlaceholder(cfg.ImmichAPIKey, "Immich API key")},
-		}},
+		{
+			Integration: cfg.Integration("immich"),
+			Description: "Shared photo and video albums",
+			Switch:      "immich_enabled",
+			TestURL:     "/api/settings/immich/test",
+			Fields: []textSetting{
+				{Key: "immich_url", PairedKey: "immich_api_key", Label: "Server URL", Value: cfg.ImmichURL, Placeholder: "https://photos.example.com"},
+				{Key: "immich_api_key", Secret: true, Label: "API key", HasValue: cfg.ImmichAPIKey != "", Placeholder: secretPlaceholder(cfg.ImmichAPIKey, "Immich API key")},
+			},
+		},
 	}
 	for index := range rows {
 		row := &rows[index]

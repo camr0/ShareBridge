@@ -251,26 +251,38 @@ func (ws *WebServer) saveSettingsHandler(w http.ResponseWriter, r *http.Request)
 
 	ws.settingsMu.Lock()
 	defer ws.settingsMu.Unlock()
-	orig := *ws.daemon.GetConfig()
+	cfg, err := settingsDraft(*ws.daemon.GetConfig(), r.PostForm)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	ws.saveDraft(w, cfg)
+}
+
+func settingsDraft(orig config.Config, form url.Values) (config.Config, error) {
 	cfg := orig
-	for key := range r.PostForm {
-		if err := applySetting(&cfg, key, r.PostForm.Get(key)); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
+	for key, values := range form {
+		if len(values) != 1 {
+			return orig, errors.New("Submit each setting once.")
+		}
+		if err := applySetting(&cfg, key, values[0]); err != nil {
+			return orig, err
 		}
 	}
-	if orig.APIKey != "" && !sameOrigin(orig.SignalingURL, cfg.SignalingURL) && !r.PostForm.Has("api_key") {
-		http.Error(w, "Enter a new API key when changing the signaling server URL.", http.StatusBadRequest)
-		return
+	if orig.APIKey != "" && !sameOrigin(orig.SignalingURL, cfg.SignalingURL) && !form.Has("api_key") {
+		return orig, errors.New("Enter a new API key when changing the signaling server URL.")
 	}
-	if orig.ImmichAPIKey != "" && !sameOrigin(orig.ImmichURL, cfg.ImmichURL) && !r.PostForm.Has("immich_api_key") {
-		http.Error(w, "Enter a new Immich API key when changing the Immich server URL.", http.StatusBadRequest)
-		return
+	if orig.ImmichAPIKey != "" && !sameOrigin(orig.ImmichURL, cfg.ImmichURL) && !form.Has("immich_api_key") {
+		return orig, errors.New("Enter a new Immich API key when changing the Immich server URL.")
 	}
+	return cfg, nil
+}
+
+func (ws *WebServer) saveDraft(w http.ResponseWriter, cfg config.Config) {
 	// A registration already in progress can take ten seconds.
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(14 * time.Second))
 	if err := ws.daemon.SaveConfig(&cfg); err != nil {
-		http.Error(w, fmt.Sprintf("save config: %v", err), http.StatusInternalServerError)
+		http.Error(w, "Could not save settings.", http.StatusInternalServerError)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -390,9 +402,23 @@ func (ws *WebServer) testImmichHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Agent unavailable.", http.StatusServiceUnavailable)
 		return
 	}
-	cfg := ws.daemon.GetConfig()
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Invalid connection details.", http.StatusBadRequest)
+		return
+	}
+	for key := range r.PostForm {
+		if key != "immich_url" && key != "immich_api_key" {
+			http.Error(w, "Invalid connection details.", http.StatusBadRequest)
+			return
+		}
+	}
+	cfg, err := settingsDraft(*ws.daemon.GetConfig(), r.PostForm)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	if !cfg.Integration("immich").Configured {
-		http.Error(w, "Save the Immich URL and API key first.", http.StatusBadRequest)
+		http.Error(w, "Enter the Immich URL and API key first.", http.StatusBadRequest)
 		return
 	}
 	client, err := immich.New(immich.Config{BaseURL: cfg.ImmichURL, AllowedHost: cfg.ImmichAllowedHost, APIKey: cfg.ImmichAPIKey})
