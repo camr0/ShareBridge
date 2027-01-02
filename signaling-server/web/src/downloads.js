@@ -3,8 +3,8 @@ import { createDownloadPipeline } from './downloadPipeline.js'
 // Runs one download at a time over the bulk channel. Everything about it arrives
 // there in order: a header, the bytes, an end, and for an album the next part.
 //
-// The agent holds a place under the share's download limit until this sends
-// download_done or cancel, so every download ends with exactly one of them.
+// A download that ends early sends cancel, which frees its place under the share's
+// download limit. The agent counts it by itself once all of it was sent.
 export function createDownloads({ send, nextRequestId, getSupport, createSink, view, createPipeline = createDownloadPipeline }) {
   let current = null // { requestId, isAlbum, header, pipeline }
   let receiving = null // the pipeline that gets the next bytes, null to drop them
@@ -89,7 +89,7 @@ export function createDownloads({ send, nextRequestId, getSupport, createSink, v
       return
     }
     current = null
-    send({ type: result.ok && isLast ? 'download_done' : 'cancel', request_id: download.requestId })
+    if (!result.ok || !isLast) send({ type: 'cancel', request_id: download.requestId })
     view.ended(header, result.ok && !isLast ? { ...result, ok: false } : result, { isAlbum, isLast })
   }
 

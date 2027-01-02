@@ -27,6 +27,7 @@ import (
 //	missing         fails at once
 //	anything else   its own ID
 type album struct {
+	stingy bool
 	Gallery
 	parts [][]string
 	open  atomic.Int32 // running backend calls
@@ -143,7 +144,11 @@ func start(t *testing.T, a *album, change ...func(*Config)) *session {
 	for _, apply := range change {
 		apply(&cfg)
 	}
-	Start(set, cfg)
+	if a.stingy {
+		Start(stingy{set}, cfg)
+	} else {
+		Start(set, cfg)
+	}
 	t.Cleanup(func() {
 		_ = set.Close()
 		// Whatever the test did, nothing may keep running or reserved.
@@ -201,24 +206,31 @@ func (s *session) settled(reserved, complete int) {
 	require.Eventually(s.t, func() bool { return s.quota.counts() == [2]int{reserved, complete} }, 5*time.Second, time.Millisecond, "%v", s.quota.counts())
 }
 
-func TestDownloadCountsWhenThePageConfirmsIt(t *testing.T) {
-	for name, tc := range map[string]struct {
-		act      func(s *session)
-		complete int
-		result   string
-	}{
-		"confirmed":           {func(s *session) { s.ask("download_done", "a"); s.ask("download_done", "a") }, 1, "sent"},
-		"cancelled after end": {func(s *session) { s.ask("cancel", "a"); s.ask("download_done", "a") }, 0, "cancelled"},
-		"disconnected":        {func(s *session) { _ = s.set.Close() }, 0, "failed"},
+// stingy is a page that gives no credit for the end of a download.
+type stingy struct{ *multilane.Set }
+
+func (c stingy) Send(ctx context.Context, channel multilane.Channel, kind multilane.Kind, payload []byte) error {
+	if kind == multilane.Text && bytes.Contains(payload, []byte(`"type":"end"`)) {
+		<-c.Context().Done()
+		return multilane.ErrClosed
+	}
+	return c.Set.Send(ctx, channel, kind, payload)
+}
+
+// A page that has every byte must not get it for free by what it does next.
+func TestDownloadCountsOnceSentInFull(t *testing.T) {
+	for name, act := range map[string]func(s *session){
+		"saves it":              func(s *session) { s.download("a", "photo") },
+		"cancels":               func(s *session) { s.download("a", "photo"); s.ask("cancel", "a") },
+		"disconnects":           func(s *session) { s.download("a", "photo"); _ = s.set.Close() },
+		"never accepts the end": func(s *session) { s.ask("asset_request", "a", "id", "photo") },
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := start(t, &album{})
-			s.download("a", "photo")
-			s.settled(1, 0)
-			tc.act(s)
-			s.settled(0, tc.complete)
+			s := start(t, &album{stingy: name == "never accepts the end"})
+			act(s)
+			s.settled(0, 1)
 			result := <-s.results
-			require.Equal(t, Download{ItemName: "photo.jpg", ItemType: "file", Result: tc.result, Bytes: 5},
+			require.Equal(t, Download{ItemName: "photo.jpg", ItemType: "file", Result: "sent", Bytes: 5},
 				Download{ItemName: result.ItemName, ItemType: result.ItemType, Result: result.Result, Bytes: result.Bytes})
 			require.Empty(t, s.results)
 		})
@@ -301,9 +313,7 @@ func TestAlbumPartsCountAsOneDownload(t *testing.T) {
 		data, end := s.body(multilane.Bulk)
 		require.Equal(t, content, string(data))
 		require.EqualValues(t, len(content), end["bytes_sent"])
-		s.settled(1, 0)
 	}
-	s.ask("download_done", "a")
 	s.settled(0, 1)
 	require.EqualValues(t, len("firstsecond"), (<-s.results).Bytes)
 }

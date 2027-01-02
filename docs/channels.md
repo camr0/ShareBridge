@@ -38,13 +38,12 @@ A transfer uses one channel for everything: header, chunks, then end or error. C
 | `asset_preview_seek` | Replaces an older seek. The running stream continues until the backend answers. A refused seek leaves it running. |
 | `thumbnail_batch_request` | Queued on thumbs. |
 | `cancel {request_id}` | Ends that request in any state, including before its header. |
-| `download_done {request_id}` | The page finished the download. |
 
 The page ignores bytes that follow a header it did not ask for or has cancelled, and credits them as consumed.
 
-A download counts against the share's limit when the page sends `download_done`. Failure, cancel and disconnect release the reservation. Consumed bytes cannot stand in for this message, because the page also consumes bytes it throws away.
+A download counts against the share's limit once its last byte has gone out on the channel, before the end message. A failure, cancel or disconnect before that releases the reservation. Nothing the page sends or withholds afterwards matters, so a changed page cannot take a whole download for free. The cost is that a recipient whose connection drops while the last window (32 MiB) is still on its way, or whose browser then fails to save the file, has used up a download.
 
-A changed page could withhold `download_done`. That was already possible by withholding the album or stripe acknowledgement, and it gains nothing, because that recipient already has the file.
+A changed page can still stop crediting just before the end and keep everything except the last chunk. Counting earlier would charge honest recipients for broken transfers.
 
 On the agent, the control handler only records and cancels. It never sends and never calls a backend. One worker per channel does that, so a full channel cannot block its own credit or cancel. No lock is held during `Send`.
 

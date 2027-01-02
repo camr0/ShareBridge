@@ -42,7 +42,7 @@ type Config struct {
 	OnExpired func()
 	// OnDownloadEnded gets every download that started, whatever its result.
 	OnDownloadEnded func(Download)
-	// OnDownloadComplete runs when the recipient confirms it saved a download.
+	// OnDownloadComplete runs when a download was sent in full.
 	OnDownloadComplete func(bytesTransferred int64)
 	// OnPayloadSent runs on the send path, so it must not block.
 	OnPayloadSent func(n int)
@@ -69,7 +69,6 @@ type manager struct {
 	downloads *queue
 	thumbs    *queue
 	media     mediaChannel
-	saved     unconfirmed
 	items     chan []GalleryItem // holds the gallery once it is loaded
 }
 
@@ -80,7 +79,6 @@ func Start(channels Channels, cfg Config) {
 	go m.downloads.work(m.download)
 	go m.sendGallery()
 	go m.thumbs.work(m.sendThumbnails)
-	context.AfterFunc(m.ctx, m.saved.close)
 	channels.OnControl(m.handleControl)
 }
 
@@ -106,9 +104,6 @@ func (m *manager) handleControl(data []byte) {
 		m.downloads.cancel(req.RequestID)
 		m.thumbs.cancel(req.RequestID)
 		m.media.cancel(req.RequestID)
-		m.saved.end(req.RequestID, "cancelled")
-	case "download_done":
-		m.saved.end(req.RequestID, "sent")
 	default:
 		log.Printf("transfer: unknown request type %q", req.Type)
 	}

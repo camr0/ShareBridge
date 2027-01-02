@@ -28,7 +28,7 @@ func requestDownload(page *pagetest.Page, requestID string) {
 	page.Request(map[string]string{"type": "asset_request", "id": "asset-1", "request_id": requestID})
 }
 
-// reply skips to the message that ends the request, and confirms a download.
+// reply skips to the message that ends the request.
 func reply(t *testing.T, page *pagetest.Page, requestID string) string {
 	t.Helper()
 	for {
@@ -38,7 +38,6 @@ func reply(t *testing.T, page *pagetest.Page, requestID string) string {
 			continue
 		}
 		if fields["type"] == "end" {
-			page.Request(map[string]string{"type": "download_done", "request_id": requestID})
 			return "sent"
 		}
 		return fields["message"].(string)

@@ -42,9 +42,9 @@ function setup({ support = { mode: 'blob' }, sink = {} } = {}) {
   return { downloads, sent, events, files, aborted, json, header, bytes, end }
 }
 
-const replies = (sent) => sent.filter(({ type }) => type === 'download_done' || type === 'cancel')
+const cancels = (sent) => sent.filter(({ type }) => type === 'cancel')
 
-test('a download is confirmed once it is saved, and only one runs at a time', async () => {
+test('a download is saved when it ends, and only one runs at a time', async () => {
   const { downloads, sent, events, files, header, bytes, end } = setup()
   assert.equal(downloads.request({ type: 'asset_request', id: 'a' }), true)
   assert.equal(downloads.request({ type: 'asset_request', id: 'b' }), false)
@@ -55,21 +55,20 @@ test('a download is confirmed once it is saved, and only one runs at a time', as
   await end('r1', 3)
   assert.deepEqual(files, [['r1.bin', 1, 2, 3]])
   assert.deepEqual(events, [['started', 'r1.bin'], ['ended', 'r1.bin', true, 'done', true]])
-  assert.deepEqual(sent, [{ type: 'asset_request', id: 'a', request_id: 'r1' }, { type: 'download_done', request_id: 'r1' }])
+  assert.deepEqual(sent, [{ type: 'asset_request', id: 'a', request_id: 'r1' }])
   assert.equal(downloads.busy, false)
 })
 
-test('an album is confirmed once, after its last part is saved', async () => {
+test('an album ends after its last part is saved', async () => {
   const { downloads, sent, events, files, header, bytes, end } = setup()
   downloads.request({ type: 'album_download_request' }, { isAlbum: true })
   for (const part of [1, 2]) {
     await header('r1', { name: `${part}.zip`, size: 0, estimated_size: 9, part_index: part, part_count: 2 })
     await bytes(part, part)
-    assert.deepEqual(replies(sent), [])
     await end('r1', 2)
   }
   assert.deepEqual(files, [['1.zip', 1, 1], ['2.zip', 2, 2]])
-  assert.deepEqual(replies(sent), [{ type: 'download_done', request_id: 'r1' }])
+  assert.deepEqual(cancels(sent), [])
   assert.deepEqual(events.filter(([type]) => type === 'ended'), [['ended', '1.zip', true, 'done', false], ['ended', '2.zip', true, 'done', true]])
 })
 
@@ -93,7 +92,7 @@ for (const [name, { support, sink, size = 3, error, aborts }] of Object.entries(
     await bytes(9, 9, 9)
     if (error) await json({ type: 'error', request_id: 'r1', message: 'transfer failed' })
     else await end('r1', 3)
-    assert.deepEqual(replies(sent), [{ type: 'cancel', request_id: 'r1' }])
+    assert.deepEqual(cancels(sent), [{ type: 'cancel', request_id: 'r1' }])
     assert.equal(events.at(-1)[2], false)
     await tick()
     if (aborts) assert.deepEqual(aborted, [aborts])
@@ -107,7 +106,7 @@ for (const [name, { support, sink, size = 3, error, aborts }] of Object.entries(
     await bytes(1, 2, 3)
     await end('r2', 3)
     assert.deepEqual(files, [['r2.bin', 1, 2, 3]])
-    assert.deepEqual(replies(sent).slice(1), [{ type: 'download_done', request_id: 'r2' }])
+    assert.equal(cancels(sent).length, 1)
   })
 }
 

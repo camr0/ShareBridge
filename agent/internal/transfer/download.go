@@ -46,12 +46,11 @@ func (m *manager) download(j *job) {
 		}
 		return
 	}
-	d := &openDownload{manager: m, requestID: j.RequestID, Download: Download{Start: time.Now()}}
+	d := &openDownload{manager: m, Download: Download{Start: time.Now()}}
 
 	err := m.stream(j, d)
 	switch {
 	case err == nil:
-		return // ends when the page confirms or cancels it
 	case m.ctx.Err() == nil && j.ctx.Err() != nil:
 		d.finish("cancelled")
 	default:
@@ -84,8 +83,9 @@ func (m *manager) stream(j *job, d *openDownload) error {
 			return err
 		}
 		if i == len(files)-1 {
-			// The page may answer the end before Send returns.
-			m.saved.add(d)
+			// The page has it all now. What it says or withholds from here on must
+			// not decide whether this counts.
+			d.finish("sent")
 		}
 		if err := m.sendEnd(j.ctx, multilane.Bulk, j.RequestID, sent); err != nil {
 			return err
@@ -225,9 +225,8 @@ func (m *manager) list(j *job) {
 // openDownload holds a place under the share's download limit until it finishes.
 type openDownload struct {
 	Download
-	manager   *manager
-	requestID string
-	once      sync.Once
+	manager *manager
+	once    sync.Once
 }
 
 // finish settles the download once; the first result counts.
@@ -250,50 +249,4 @@ func (d *openDownload) finish(result string) {
 			}
 		}()
 	})
-}
-
-// unconfirmed is the downloads that were sent in full and that the page has not
-// yet reported as saved.
-type unconfirmed struct {
-	mu     sync.Mutex
-	closed bool
-	open   map[string]*openDownload
-}
-
-func (u *unconfirmed) add(d *openDownload) {
-	u.mu.Lock()
-	previous := u.open[d.requestID]
-	if u.closed {
-		previous = d
-	} else {
-		if u.open == nil {
-			u.open = make(map[string]*openDownload)
-		}
-		u.open[d.requestID] = d
-	}
-	u.mu.Unlock()
-	if previous != nil {
-		previous.finish("failed")
-	}
-}
-
-func (u *unconfirmed) end(requestID, result string) {
-	u.mu.Lock()
-	d := u.open[requestID]
-	delete(u.open, requestID)
-	u.mu.Unlock()
-	if d != nil {
-		d.finish(result)
-	}
-}
-
-// close fails what the page can no longer confirm.
-func (u *unconfirmed) close() {
-	u.mu.Lock()
-	open := u.open
-	u.open, u.closed = nil, true
-	u.mu.Unlock()
-	for _, d := range open {
-		d.finish("failed")
-	}
 }

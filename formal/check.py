@@ -18,11 +18,11 @@ BULK = '{"bulk"}'
 MODELS = {
     'Transfers': dict(
         constants=dict(
-            Chan='{"bulk","media"}', Confirmed=BULK, Wire='"shared"', Window=3, CreditStep=1,
+            Chan='{"bulk","media"}', Limited=BULK, Wire='"shared"', Window=3, CreditStep=1,
             ChunkCost=2, Chunks=2, MaxReq=2, Stuck='{}', ReadLoop='"demux"', Busy='"queue"',
-            CancelSettles='TRUE', HeaderOn='"channel"', CountOn='"page confirms"', FailSays='"cancel"'),
-        invariants=['NoProtocolError', 'Bounded', 'CreditSane', 'CountedFinished'],
-        properties=['Progress', 'Frees', 'AllCounted']),
+            CancelSettles='TRUE', HeaderOn='"channel"', CountOn='"last byte sent"'),
+        invariants=['NoProtocolError', 'Bounded', 'CreditSane', 'NoFreeCopy'],
+        properties=['Progress', 'Frees']),
     'Seek': dict(
         constants=dict(MaxReq=4, Chunks=2, WaitOld='TRUE', KeepOld='TRUE', OneSeek='TRUE'),
         invariants=['NoProtocolError'], properties=['Answered', 'Keeps']),
@@ -55,10 +55,10 @@ RUNS = [
      dict(Chan=BULK, Stuck=BULK, CancelSettles='FALSE'), LIVENESS),
     ('MISTAKE largest message plus credit step exceeds the window', 'Transfers',
      dict(Chan=BULK, CreditStep=3, Chunks=3), LIVENESS),
-    ('MISTAKE count a download when its last byte is sent', 'Transfers',
-     dict(Chan=BULK, CountOn='"last byte sent"'), 'CountedFinished'),
-    ('MISTAKE a failed save is not reported', 'Transfers',
-     dict(Chan=BULK, FailSays='"nothing"'), LIVENESS),
+    ('MISTAKE count a download when the page confirms it', 'Transfers',
+     dict(Chan=BULK, CountOn='"page confirms"'), 'NoFreeCopy'),
+    ('MISTAKE count a download after its end message', 'Transfers',
+     dict(Chan=BULK, CountOn='"end sent"'), 'NoFreeCopy'),
     ('MISTAKE new stream starts before the old one stops', 'Seek', dict(WaitOld='FALSE'), 'NoProtocolError'),
     ('MISTAKE a seek drops the running stream at once', 'Seek', dict(KeepOld='FALSE'), LIVENESS),
     ('MISTAKE the page seeks again before the last seek is answered', 'Seek', dict(MaxReq=3, OneSeek='FALSE'), LIVENESS),
