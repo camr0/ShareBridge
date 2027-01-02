@@ -9,13 +9,13 @@
 // restart the agent's stream there (media_range_request).
 //
 // Page messages:
-//   {mediaId, freshPreview, generation, startOffset, size}  new preview
-//   {mediaId, generation, startOffset}                      agent stream moved
-//   {mediaId, generation, chunk}                            next bytes of that stream
-//   {mediaId, generation, chunk: null}                      that stream reached EOF
-//   {mediaId, seekFailed: true}                             the requested restart failed
-//   {mediaId, closed: true}                                 preview closed
-//   {mediaId, generation, reset: true}                      seek coming, from tabs older than v0.14.1
+//   {mediaId, freshPreview, startOffset, size}  new preview
+//   {mediaId, startOffset}                      agent stream moved
+//   {mediaId, chunk}                            next bytes of that stream
+//   {mediaId, chunk: null}                      that stream reached EOF
+//   {mediaId, seekFailed: true}                 the requested restart failed
+//   {mediaId, closed: true}                     preview closed
+// They come in order and only for the stream the page follows.
 
 self.addEventListener('install', () => {
   self.skipWaiting()
@@ -26,8 +26,9 @@ self.addEventListener('activate', event => {
 })
 
 // A response this close behind the agent's stream waits for it. The agent can
-// have this much queued already, so restarting it would not be faster.
-const READ_AHEAD_BYTES = 5 * 1024 * 1024
+// have this much on its way already (the media window in src/channelSet.js), so
+// restarting it would not be faster.
+const READ_AHEAD_BYTES = 4 * 1024 * 1024
 // How long the agent's stream may serve nobody before a waiting response takes it over.
 const IDLE_SOURCE_MS = 500
 
@@ -45,14 +46,10 @@ function newEntry(clientId, mediaId) {
     streams: new Set(),
     chunks: [],         // {start, data}, sorted by start, never overlapping
     totalSize: 0,       // 0 until known
-    generation: 0,
     writeOffset: 0,     // where the agent's next byte goes
     ended: false,       // the agent's current stream reached EOF
     requestedOffset: null, // seek asked for but not started yet
     servedAt: 0,
-    oldPage: false, // opened before v0.14.1: takes one offset after each reset
-    seekAnnounced: false,
-    seekTimer: null,
     debug: false,
   }
 }
@@ -105,7 +102,6 @@ function reportDebug(stage, entry, extra = {}) {
   postToPage(entry, {
     type: 'media_debug',
     stage,
-    generation: entry.generation,
     ended: entry.ended,
     writeOffset: entry.writeOffset,
     requestedOffset: entry.requestedOffset,
@@ -173,16 +169,9 @@ function atSourceEnd(entry, stream) {
 function requestSource(entry, offset) {
   // Without a total size the agent cannot seek, so wait for the sequential stream.
   if (!entry.totalSize || sourceWillReach(entry, offset)) return
-  if (entry.oldPage) {
-    if (!entry.seekAnnounced || entry.seekTimer) return
-    entry.seekAnnounced = false
-  }
   entry.requestedOffset = offset
   entry.servedAt = Date.now()
-  // Tabs opened before this worker version only accept their current generation.
-  postToPage(entry, {
-    type: 'media_range_request', mediaId: entry.mediaId, generation: entry.generation, startOffset: offset,
-  })
+  postToPage(entry, { type: 'media_range_request', mediaId: entry.mediaId, startOffset: offset })
 }
 
 function waitingStreams(entry) {
@@ -316,7 +305,7 @@ self.addEventListener('fetch', event => {
 self.addEventListener('message', event => {
   if (event.data === 'ping') return
 
-  const { mediaId, chunk, size, generation, startOffset, freshPreview, reset, seekFailed, closed, debug } = event.data
+  const { mediaId, chunk, size, startOffset, freshPreview, seekFailed, closed, debug } = event.data
   if (!mediaId) return
   const clientId = event.source?.id
 
@@ -338,7 +327,6 @@ self.addEventListener('message', event => {
     Object.assign(entry, newEntry(clientId, mediaId), {
       debug: entry.debug,
       totalSize: size > 0 ? size : 0,
-      generation: generation ?? 0,
       writeOffset: startOffset ?? 0,
     })
     event.waitUntil?.(pruneStaleClientEntries(clientId))
@@ -350,40 +338,17 @@ self.addEventListener('message', event => {
     return
   }
 
-  // Tabs opened before this worker version send the size on its own.
-  if (size > 0 && !entry.totalSize) {
-    entry.totalSize = size
-    entry.oldPage = true
-    return
-  }
-
-  // Those tabs announce each seek and drop the running stream. The seek's own fetch
-  // can follow, so give it a moment. At 300 ms the page seeks to an estimate instead.
-  if (reset) {
-    if (generation <= entry.generation) return
-    Object.assign(entry, { generation, writeOffset: Infinity, ended: false, requestedOffset: null, seekAnnounced: true })
-    clearTimeout(entry.seekTimer)
-    entry.seekTimer = setTimeout(() => {
-      entry.seekTimer = null
-      serveWaitingStreams(entry)
-    }, 150)
-    return
-  }
-
   if (startOffset !== undefined) {
-    if (generation < entry.generation) return
-    entry.generation = generation
     entry.writeOffset = startOffset
     entry.ended = false
-    if (entry.requestedOffset === startOffset || entry.oldPage) entry.requestedOffset = null
-    entry.seekAnnounced = false
+    if (entry.requestedOffset === startOffset) entry.requestedOffset = null
     for (const stream of entry.streams) stream.seekFailed = false
     entry.servedAt = Date.now()
     reportDebug('source-moved', entry)
     return
   }
 
-  if (chunk === undefined || (generation ?? 0) !== entry.generation) return
+  if (chunk === undefined) return
 
   if (chunk === null) {
     entry.ended = true

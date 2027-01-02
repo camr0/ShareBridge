@@ -80,7 +80,7 @@ async function readChunk(reader) {
 }
 
 const MiB = 1024 * 1024
-const rangeRequests = (sw) => sw.clientMessages.map(({ type, mediaId, generation, startOffset }) => ({ type, mediaId, generation, startOffset }))
+const rangeRequests = (sw) => sw.clientMessages.map(({ type, mediaId, startOffset }) => ({ type, mediaId, startOffset }))
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 test('asks the page for a new agent stream only when the current one will not reach the range', async (t) => {
@@ -95,15 +95,15 @@ test('asks the page for a new agent stream only when the current one will not re
   for (const { name, start, ended, asks } of cases) {
     await t.test(name, async () => {
       const sw = await loadServiceWorker()
-      sw.dispatchMessage({ mediaId: 'video', freshPreview: true, generation: 0, startOffset: 10 * MiB, size: 100 * MiB })
-      sw.dispatchMessage({ mediaId: 'video', generation: 0, chunk: new Uint8Array([1, 2, 3, 4]) })
-      if (ended) sw.dispatchMessage({ mediaId: 'video', generation: 0, chunk: null })
+      sw.dispatchMessage({ mediaId: 'video', freshPreview: true, startOffset: 10 * MiB, size: 100 * MiB })
+      sw.dispatchMessage({ mediaId: 'video', chunk: new Uint8Array([1, 2, 3, 4]) })
+      if (ended) sw.dispatchMessage({ mediaId: 'video', chunk: null })
 
       await sw.dispatchFetch('/media/video', { range: `bytes=${start}-` })
       await settle()
 
       assert.deepEqual(rangeRequests(sw), asks
-        ? [{ type: 'media_range_request', mediaId: 'video', generation: 0, startOffset: start }]
+        ? [{ type: 'media_range_request', mediaId: 'video', startOffset: start }]
         : [])
     })
   }
@@ -111,29 +111,29 @@ test('asks the page for a new agent stream only when the current one will not re
 
 test('a response keeps its own offset however the agent stream moves', async () => {
   const sw = await loadServiceWorker()
-  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, generation: 0, startOffset: 0, size: 1000 })
+  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, startOffset: 0, size: 1000 })
   const response = await sw.dispatchFetch('/media/video', { range: 'bytes=100-' })
   const read = readChunk(response.body.getReader())
 
-  for (const [generation, startOffset, bytes] of [[1, 500, [5, 5]], [2, 97, [7, 8, 9, 1, 2]]]) {
-    sw.dispatchMessage({ mediaId: 'video', generation, startOffset })
+  for (const [startOffset, bytes] of [[500, [5, 5]], [97, [7, 8, 9, 1, 2]]]) {
+    sw.dispatchMessage({ mediaId: 'video', startOffset })
     // One byte at a time: chunks that hold nothing for this response must not end its wait.
     for (const byte of bytes) {
-      sw.dispatchMessage({ mediaId: 'video', generation, chunk: new Uint8Array([byte]) })
+      sw.dispatchMessage({ mediaId: 'video', chunk: new Uint8Array([byte]) })
       await settle()
     }
   }
-  sw.dispatchMessage({ mediaId: 'video', generation: 1, chunk: new Uint8Array([6]) })
+  sw.dispatchMessage({ mediaId: 'video', chunk: new Uint8Array([6]) })
 
   assert.deepEqual(await read, { done: false, value: [1] })
 })
 
 test('overlapping agent streams are stored once and read back in order', async () => {
   const sw = await loadServiceWorker()
-  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, generation: 0, startOffset: 0, size: 8 })
-  for (const [generation, startOffset, bytes] of [[0, 0, [0, 1]], [1, 5, [5, 6]], [2, 1, [1, 2, 3, 4, 5, 6, 7]]]) {
-    if (generation) sw.dispatchMessage({ mediaId: 'video', generation, startOffset })
-    sw.dispatchMessage({ mediaId: 'video', generation, chunk: new Uint8Array(bytes) })
+  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, startOffset: 0, size: 8 })
+  for (const [startOffset, bytes] of [[0, [0, 1]], [5, [5, 6]], [1, [1, 2, 3, 4, 5, 6, 7]]]) {
+    if (startOffset) sw.dispatchMessage({ mediaId: 'video', startOffset })
+    sw.dispatchMessage({ mediaId: 'video', chunk: new Uint8Array(bytes) })
   }
 
   const response = await sw.dispatchFetch('/media/video', { range: 'bytes=0-' })
@@ -142,7 +142,7 @@ test('overlapping agent streams are stored once and read back in order', async (
 
 test('a response left waiting gets the agent stream once the newer one is done', async () => {
   const sw = await loadServiceWorker()
-  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, generation: 0, startOffset: 0, size: 100 * MiB })
+  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, startOffset: 0, size: 100 * MiB })
   await sw.dispatchFetch('/media/video', { range: `bytes=${50 * MiB}-` })
   const newer = await sw.dispatchFetch('/media/video', { range: `bytes=${20 * MiB}-` })
   await settle()
@@ -152,47 +152,9 @@ test('a response left waiting gets the agent stream once the newer one is done',
   assert.deepEqual(rangeRequests(sw).map(({ startOffset }) => startOffset / MiB), [50, 20, 50])
 })
 
-test('asks a tab opened before this version once per seek, for the newest position', async (t) => {
-  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-  // Each case ends with a response waiting at 40 MiB. Older ones wait at 1 and 61 MiB.
-  const cases = {
-    'fetch before reset': async ({ open, reset }) => { const target = await open(40); reset(1); return target },
-    'fetch after reset': async ({ open, reset }) => { reset(1); await wait(60); return open(40) },
-    'second seek before the first is sent': async ({ open, reset }) => {
-      reset(1); await wait(100); reset(2); await wait(100); return open(40)
-    },
-    'older response cancelled after reset': async ({ open, reset, older }) => {
-      reset(1); await older.cancel(); await wait(60); return open(40)
-    },
-  }
-  for (const [name, seek] of Object.entries(cases)) {
-    await t.test(name, async () => {
-      const sw = await loadServiceWorker()
-      let generation = 0
-      const open = async (offset) =>
-        (await sw.dispatchFetch('/media/video', { range: `bytes=${offset * MiB}-` })).body.getReader()
-      const reset = (next) => sw.dispatchMessage({ mediaId: 'video', reset: true, generation: generation = next })
-      sw.dispatchMessage({ mediaId: 'video', freshPreview: true, generation, startOffset: 0 })
-      sw.dispatchMessage({ mediaId: 'video', size: 100 * MiB })
-      const older = await open(1)
-      await open(61)
-      await settle()
-      assert.deepEqual(rangeRequests(sw), [])
-
-      const target = await seek({ open, reset, older })
-      await wait(200)
-      assert.deepEqual(rangeRequests(sw), [{ type: 'media_range_request', mediaId: 'video', generation, startOffset: 40 * MiB }])
-
-      sw.dispatchMessage({ mediaId: 'video', generation, startOffset: 40 * MiB })
-      sw.dispatchMessage({ mediaId: 'video', generation, chunk: new Uint8Array([1, 2]) })
-      assert.deepEqual(await readChunk(target), { done: false, value: [1, 2] })
-    })
-  }
-})
-
 test('a failed seek fails only the responses the running stream will not reach', async () => {
   const sw = await loadServiceWorker()
-  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, generation: 0, startOffset: 20 * MiB, size: 100 * MiB })
+  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, startOffset: 20 * MiB, size: 100 * MiB })
   const open = async (start) =>
     (await sw.dispatchFetch('/media/video', { range: `bytes=${start}-` })).body.getReader()
   const behind = await open(10 * MiB)
@@ -203,15 +165,15 @@ test('a failed seek fails only the responses the running stream will not reach',
 
   const asked = rangeRequests(sw).length
   for (let sent = 0; sent <= 10; sent += 1) {
-    sw.dispatchMessage({ mediaId: 'video', generation: 0, chunk: new Uint8Array(MiB).fill(sent) })
+    sw.dispatchMessage({ mediaId: 'video', chunk: new Uint8Array(MiB).fill(sent) })
   }
   assert.equal((await ahead.read()).value[0], 10)
   assert.equal(rangeRequests(sw).length, asked)
 })
 
-test('backward seek within buffered range is served from buffered chunks without a reset', async () => {
+test('backward seek within buffered range is served from buffered chunks without a seek', async () => {
   const sw = await loadServiceWorker()
-  sw.dispatchMessage({ mediaId: 'video', size: 1000 })
+  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, startOffset: 0, size: 1000 })
 
   const response = await sw.dispatchFetch('/media/video')
   const reader = response.body.getReader()
@@ -227,7 +189,7 @@ test('backward seek within buffered range is served from buffered chunks without
 
 test('normal sequential playback streams chunks in order until EOF', async () => {
   const sw = await loadServiceWorker()
-  sw.dispatchMessage({ mediaId: 'video', size: 1000 })
+  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, startOffset: 0, size: 1000 })
 
   const response = await sw.dispatchFetch('/media/video')
   const reader = response.body.getReader()
@@ -243,7 +205,7 @@ test('normal sequential playback streams chunks in order until EOF', async () =>
 
 test('a completed initial stream retains bytes for Chrome\'s later range request', async () => {
   const sw = await loadServiceWorker()
-  sw.dispatchMessage({ mediaId: 'video', size: 4 })
+  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, startOffset: 0, size: 4 })
 
   const initialResponse = await sw.dispatchFetch('/media/video')
   const initialReader = initialResponse.body.getReader()
@@ -270,7 +232,7 @@ test('a completed initial stream retains bytes for Chrome\'s later range request
 
 test('a fresh preview clears a completed Service Worker entry from a previous page load', async () => {
   const sw = await loadServiceWorker()
-  sw.dispatchMessage({ mediaId: 'video', size: 1000 })
+  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, startOffset: 0, size: 1000 })
 
   const firstResponse = await sw.dispatchFetch('/media/video')
   const firstReader = firstResponse.body.getReader()
@@ -282,7 +244,7 @@ test('a fresh preview clears a completed Service Worker entry from a previous pa
   // in the long-lived worker with stale chunks and no reader to delete it.
   sw.dispatchMessage({ mediaId: 'video', chunk: null })
 
-  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, generation: 0, startOffset: 0, size: 1000 })
+  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, startOffset: 0, size: 1000 })
   const secondResponse = await sw.dispatchFetch('/media/video')
   const secondReader = secondResponse.body.getReader()
   sw.dispatchMessage({ mediaId: 'video', chunk: new Uint8Array([9, 8]) })
@@ -290,23 +252,9 @@ test('a fresh preview clears a completed Service Worker entry from a previous pa
   assert.deepEqual(await readChunk(secondReader), { done: false, value: [9, 8] })
 })
 
-test('a reopened preview can freshly reset the worker with a nonzero generation', async () => {
-  const sw = await loadServiceWorker()
-  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, generation: 0, startOffset: 0, size: 1000 })
-  sw.dispatchMessage({ mediaId: 'video', chunk: new Uint8Array([1, 2]) })
-  sw.dispatchMessage({ mediaId: 'video', chunk: null })
-
-  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, generation: 4, startOffset: 0, size: 1000 })
-  const response = await sw.dispatchFetch('/media/video?play=2')
-  const reader = response.body.getReader()
-  sw.dispatchMessage({ mediaId: 'video', generation: 4, chunk: new Uint8Array([9, 8]) })
-
-  assert.deepEqual(await readChunk(reader), { done: false, value: [9, 8] })
-})
-
 test('bounded Safari probe Range: bytes=0-1 returns 206 with exact Content-Range, Content-Length, and 2 bytes', async () => {
   const sw = await loadServiceWorker()
-  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, generation: 0, startOffset: 0, size: 1000 })
+  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, startOffset: 0, size: 1000 })
   sw.dispatchMessage({ mediaId: 'video', chunk: new Uint8Array([10, 20, 30, 40, 50]) })
 
   const probe = await sw.dispatchFetch('/media/video?play=1', { range: 'bytes=0-1' })
@@ -330,7 +278,7 @@ test('bounded Safari probe Range: bytes=0-1 returns 206 with exact Content-Range
 
 test('open-ended 206 Range includes Content-Length and out-of-bounds Range returns 416', async () => {
   const sw = await loadServiceWorker()
-  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, generation: 0, startOffset: 0, size: 100 })
+  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, startOffset: 0, size: 100 })
 
   const openEnded = await sw.dispatchFetch('/media/video', { range: 'bytes=25-' })
   assert.equal(openEnded.status, 206)
@@ -344,15 +292,15 @@ test('open-ended 206 Range includes Content-Length and out-of-bounds Range retur
 
 test('isolates media entries between different clients sharing the same mediaId', async () => {
   const sw = await loadServiceWorker()
-  sw.dispatchMessage({ mediaId: 'shared', freshPreview: true, generation: 0, startOffset: 0, size: 3 }, 'client-a')
-  sw.dispatchMessage({ mediaId: 'shared', chunk: new Uint8Array([1, 2, 3]), generation: 0 }, 'client-a')
+  sw.dispatchMessage({ mediaId: 'shared', freshPreview: true, startOffset: 0, size: 3 }, 'client-a')
+  sw.dispatchMessage({ mediaId: 'shared', chunk: new Uint8Array([1, 2, 3]) }, 'client-a')
   sw.dispatchMessage({ mediaId: 'shared', chunk: null }, 'client-a')
 
   const responseB = await sw.dispatchFetch('/media/shared', {}, 'client-b')
   const readerB = responseB.body.getReader()
   assert.equal(responseB.headers.get('content-length'), null)
 
-  sw.dispatchMessage({ mediaId: 'shared', chunk: new Uint8Array([9, 8]), generation: 0 }, 'client-b')
+  sw.dispatchMessage({ mediaId: 'shared', chunk: new Uint8Array([9, 8]) }, 'client-b')
   assert.deepEqual(await readChunk(readerB), { done: false, value: [9, 8] })
 
   const responseA = await sw.dispatchFetch('/media/shared', {}, 'client-a')
@@ -371,12 +319,12 @@ test('prunes stale closed-client entries on freshPreview while keeping live and 
     },
   })
 
-  sw.dispatchMessage({ mediaId: 'video', size: 1000 }, 'closed-client')
+  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, startOffset: 0, size: 1000 }, 'closed-client')
   sw.dispatchMessage({ mediaId: 'video', chunk: new Uint8Array([1, 2, 3]) }, 'closed-client')
-  sw.dispatchMessage({ mediaId: 'video', size: 2000 }, 'live-client')
-  sw.dispatchMessage({ mediaId: 'video', size: 3000 }, '')
+  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, startOffset: 0, size: 2000 }, 'live-client')
+  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, startOffset: 0, size: 3000 }, '')
 
-  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, generation: 0, startOffset: 0, size: 500 }, 'reloaded-client')
+  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, startOffset: 0, size: 500 }, 'reloaded-client')
   await sw.flushWaitUntil()
 
   assert.deepEqual(JSON.parse(JSON.stringify(matchAllOptions)), { includeUncontrolled: true })

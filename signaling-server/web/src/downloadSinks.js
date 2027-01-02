@@ -10,8 +10,6 @@ export async function createStreamingSink({
   expectedSize,
   createWriter,
   createHasher,
-  deferCloseSettlement = false,
-  onDeferredCloseError,
 }) {
   const writer = await createWriter(fileName, mimeType)
   const hasher = await createHasher()
@@ -55,16 +53,7 @@ export async function createStreamingSink({
       if (tail.length > 0) {
         await writer.write(tail)
       }
-      const closeResult = writer.close()
-      if (deferCloseSettlement) {
-        void Promise.resolve(closeResult).then(undefined, (error) => {
-          try {
-            onDeferredCloseError?.(error)
-          } catch (_callbackError) {}
-        })
-      } else {
-        await closeResult
-      }
+      await writer.close()
 
       return {
         ok: true,
@@ -194,7 +183,6 @@ export async function createPreferredSha1({ createWorker = createWorkerSha1, cre
 // therefore always withheld until the checksum verifies, as in the original.
 export async function createStreamingSinkFixed({
   fileName, mimeType, tailBytes, expectedSize, createWriter, createHasher,
-  deferCloseSettlement = false, onDeferredCloseError,
 }) {
   const writer = await createWriter(fileName, mimeType)
   const hasher = await createHasher()
@@ -257,14 +245,7 @@ export async function createStreamingSinkFixed({
           return { ok: false, code: 'checksum-mismatch', computedSha1 }
         }
         if (bufferLength > 0) await writer.write(buffer.slice(0, bufferLength))
-        const closeResult = writer.close()
-        if (deferCloseSettlement) {
-          void Promise.resolve(closeResult).then(undefined, (error) => {
-            try { onDeferredCloseError?.(error) } catch (_callbackError) {}
-          })
-        } else {
-          await closeResult
-        }
+        await writer.close()
         return { ok: true, code: normalizedExpectedSha1 ? 'intact' : 'done', computedSha1 }
       } finally {
         release()
