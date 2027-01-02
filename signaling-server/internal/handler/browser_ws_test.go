@@ -443,6 +443,37 @@ func TestBrowserWS_ImmichAuthFailClosesAfterFiveAttempts(t *testing.T) {
 	}
 }
 
+func TestBrowserWS_RejectsForeignOrigin(t *testing.T) {
+	app, serverURL, cleanup := setupBrowserWSTest(t)
+	defer cleanup()
+
+	user, err := createTestAccountWithQuota(app, "origincheck@example.com", 50.0, 0.0)
+	require.NoError(t, err)
+	apiKey, err := createTestAPIKeyForUser(app, user.Id, "originsecret")
+	require.NoError(t, err)
+	_, err = createTestSessionWithAPIKey(app, apiKey.Id, "agent-origin", "ORIGINCHK1")
+	require.NoError(t, err)
+
+	wsURL := "ws" + strings.TrimPrefix(serverURL, "http") + "/ws/client?session=ORIGINCHK1"
+
+	// Foreign origin must be rejected with 403 Forbidden.
+	headers := make(http.Header)
+	headers.Set("Origin", "https://evil.example")
+	conn, resp, err := websocket.Dial(context.Background(), wsURL, &websocket.DialOptions{HTTPHeader: headers})
+	require.Error(t, err)
+	require.Nil(t, conn)
+	require.NotNil(t, resp)
+	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+
+	// Same-origin connection must be accepted.
+	sameOrigin := make(http.Header)
+	sameOrigin.Set("Origin", serverURL)
+	conn, resp, err = websocket.Dial(context.Background(), wsURL, &websocket.DialOptions{HTTPHeader: sameOrigin})
+	require.NoError(t, err)
+	defer conn.CloseNow()
+	assert.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
+}
+
 func TestBrowserWS_UnauthenticatedAuthTimeoutClosesConn(t *testing.T) {
 	prev := defaultBrowserAuthTimeout
 	defaultBrowserAuthTimeout = 80 * time.Millisecond

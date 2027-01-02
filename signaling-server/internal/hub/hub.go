@@ -39,6 +39,8 @@ type browserOwner struct {
 	authenticated bool
 }
 
+const wsWriteTimeout = 10 * time.Second
+
 type Hub struct {
 	mu                 sync.RWMutex
 	nowFn              func() time.Time
@@ -46,17 +48,18 @@ type Hub struct {
 	shareAuthBudget    map[string]time.Time
 	sharePenaltyBudget map[string]time.Time
 	agents             map[string]*websocket.Conn // apiKey → conn
-	codes            map[string]string          // code → apiKey
-	pairs            map[string]*pair           // sessionID → pair
-	connBrowsers     map[string]*websocket.Conn // connID → browser conn
-	browserOwners    map[string]browserOwner
-	pendingByShare   map[string]int
-	pendingOrder     map[string][]string
-	connFails        map[string]int        // connID → HMAC auth failure count
-	connImmichFails  map[string]int        // connID → Immich password failure count
-	shareFails       map[string]failWindow // sessionID → HMAC auth failure window
-	shareImmichFails map[string]failWindow // sessionID → Immich password failure window
-	connWrites       map[*websocket.Conn]*sync.Mutex
+	codes              map[string]string          // code → apiKey
+	pairs              map[string]*pair           // sessionID → pair
+	connBrowsers       map[string]*websocket.Conn // connID → browser conn
+	browserOwners      map[string]browserOwner
+	pendingByShare     map[string]int
+	pendingOrder       map[string][]string
+	connFails          map[string]int        // connID → HMAC auth failure count
+	connImmichFails    map[string]int        // connID → Immich password failure count
+	shareFails         map[string]failWindow // sessionID → HMAC auth failure window
+	shareImmichFails   map[string]failWindow // sessionID → Immich password failure window
+	connWrites         map[*websocket.Conn]*sync.Mutex
+	writeTimeout       time.Duration
 }
 
 func New() *Hub {
@@ -66,17 +69,18 @@ func New() *Hub {
 		shareAuthBudget:    make(map[string]time.Time),
 		sharePenaltyBudget: make(map[string]time.Time),
 		agents:             make(map[string]*websocket.Conn),
-		codes:            make(map[string]string),
-		pairs:            make(map[string]*pair),
-		connBrowsers:     make(map[string]*websocket.Conn),
-		browserOwners:    make(map[string]browserOwner),
-		pendingByShare:   make(map[string]int),
-		pendingOrder:     make(map[string][]string),
-		connFails:        make(map[string]int),
-		connImmichFails:  make(map[string]int),
-		shareFails:       make(map[string]failWindow),
-		shareImmichFails: make(map[string]failWindow),
-		connWrites:       make(map[*websocket.Conn]*sync.Mutex),
+		codes:              make(map[string]string),
+		pairs:              make(map[string]*pair),
+		connBrowsers:       make(map[string]*websocket.Conn),
+		browserOwners:      make(map[string]browserOwner),
+		pendingByShare:     make(map[string]int),
+		pendingOrder:       make(map[string][]string),
+		connFails:          make(map[string]int),
+		connImmichFails:    make(map[string]int),
+		shareFails:         make(map[string]failWindow),
+		shareImmichFails:   make(map[string]failWindow),
+		connWrites:         make(map[*websocket.Conn]*sync.Mutex),
+		writeTimeout:       wsWriteTimeout,
 	}
 }
 
@@ -248,10 +252,12 @@ func (h *Hub) send(ctx context.Context, conn *websocket.Conn, msg any) error {
 	if err != nil {
 		return err
 	}
-	mu := h.writeMu(conn)
+	mu, timeout := h.writeState(conn)
+	writeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	mu.Lock()
 	defer mu.Unlock()
-	return conn.Write(ctx, websocket.MessageText, data)
+	return conn.Write(writeCtx, websocket.MessageText, data)
 }
 
 func (h *Hub) ensureWriteMuLocked(conn *websocket.Conn) {
@@ -260,14 +266,18 @@ func (h *Hub) ensureWriteMuLocked(conn *websocket.Conn) {
 	}
 }
 
-func (h *Hub) writeMu(conn *websocket.Conn) *sync.Mutex {
-	if conn == nil {
-		return &sync.Mutex{}
-	}
+func (h *Hub) writeState(conn *websocket.Conn) (*sync.Mutex, time.Duration) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	timeout := h.writeTimeout
+	if timeout <= 0 {
+		timeout = wsWriteTimeout
+	}
+	if conn == nil {
+		return &sync.Mutex{}, timeout
+	}
 	h.ensureWriteMuLocked(conn)
-	return h.connWrites[conn]
+	return h.connWrites[conn], timeout
 }
 
 // CloseAgent disconnects the agent for apiKeyID and purges its codes and pairs.
