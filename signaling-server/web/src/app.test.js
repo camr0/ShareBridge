@@ -2256,6 +2256,40 @@ test('a video closed while it waits for a photo is not requested', async () => {
   })
 })
 
+test('a photo dropped from the queue can be asked for again, and the one on screen is kept', async () => {
+  await withMinimalDocument(async () => {
+    const forgotten = []
+    __test.setTransferSession({ channel: { send() {} }, mode: 'relay' })
+    __test.setGalleryController({ state: { activePreviewID: 'shown' }, forgetPreview: (id) => forgotten.push(id) })
+    __test.requestGalleryPreview('loading')
+    for (const id of ['shown', 'old', 'new']) __test.requestGalleryPreview(id, { priority: 'preload' })
+    for (const id of ['first', 'second']) __test.requestGalleryPreview(id)
+    assert.deepEqual(forgotten, ['old', 'first'])
+    __test.setGalleryController(null)
+    await __test.handleTransferMessage({ data: JSON.stringify({ type: 'error', message: 'over' }) }) // empties the queues
+    __test.setTransferSession({ channel: null, mode: null })
+  })
+})
+
+test('closing a video loads the photos that waited for it, after one asked for meanwhile', async () => {
+  await withMinimalDocument(async () => {
+    for (const [meanwhile, want] of [[null, ['video', 'next']], ['other', ['video', 'other']]]) {
+      const sends = []
+      __test.setTransferSession({ channel: { send: (text) => sends.push(JSON.parse(text)) }, mode: 'relay' })
+      __test.setGalleryController({ handlePreviewData() {} })
+      __test.requestGalleryPreview('video', { mimeType: 'video/mp4' })
+      __test.requestGalleryPreview('next', { priority: 'preload' })
+      __test.handleGalleryPreviewClose('video')
+      if (meanwhile) __test.requestGalleryPreview(meanwhile)
+      await null
+      assert.deepEqual(sends.filter(({ type }) => type === 'asset_preview_request').map(({ id }) => id), want)
+      await __test.handleTransferMessage({ data: JSON.stringify({ type: 'error', message: 'over' }) }) // empties the queues
+      __test.setGalleryController(null)
+      __test.setTransferSession({ channel: null, mode: null })
+    }
+  })
+})
+
 test('requestGalleryPreview prioritizes active previews over queued preloads', async () => {
   await withMinimalDocument(async () => {
     const sends = []

@@ -2237,8 +2237,11 @@ function requestThumbnailBatch(request) {
 
 function requestGalleryPreview(id, { priority = 'active', mimeType = '' } = {}) {
   if (galleryPreviewRequestPending) {
-    if (priority === 'active') queuedGalleryPreview = { id, mimeType }
-    else queueGalleryPreload(id)
+    if (priority === 'active') {
+      // The gallery must ask again for what is dropped here.
+      if (queuedGalleryPreview) galleryController?.forgetPreview?.(queuedGalleryPreview.id)
+      queuedGalleryPreview = { id, mimeType }
+    } else queueGalleryPreload(id)
     return
   }
   const control = controlEndpoint()
@@ -2281,7 +2284,9 @@ function requestGalleryPreview(id, { priority = 'active', mimeType = '' } = {}) 
 function queueGalleryPreload(id) {
   if (!id || id === currentPreview?.id || id === queuedGalleryPreview?.id || queuedGalleryPreloadIDs.includes(id)) return
   queuedGalleryPreloadIDs.push(id)
-  if (queuedGalleryPreloadIDs.length > 2) queuedGalleryPreloadIDs = queuedGalleryPreloadIDs.slice(-2)
+  if (queuedGalleryPreloadIDs.length <= 2) return
+  const dropped = queuedGalleryPreloadIDs.findIndex((queued) => queued !== galleryController?.state?.activePreviewID)
+  galleryController?.forgetPreview?.(queuedGalleryPreloadIDs.splice(dropped, 1)[0])
 }
 
 function requestGalleryAsset(id) {
@@ -2355,6 +2360,8 @@ function startVideoPreview(header) {
 
 function handleGalleryPreviewClose(id) {
   if (queuedGalleryPreview?.id === id) queuedGalleryPreview = null
+  // Photos wait while a video is open. The one on screen may ask first.
+  queueMicrotask(requestQueuedGalleryPreview)
   if (!currentVideoPreview || currentVideoPreview.id !== id) return
   globalGeneration = Math.max(globalGeneration, currentVideoPreview.generation || 0) + 1
   cleanupCurrentVideoPreview()
@@ -2438,6 +2445,11 @@ function completeGalleryPreview(msg) {
     offset += chunk.byteLength
   }
   galleryController?.handlePreviewData?.(msg.id || preview.id, merged, preview.mimeType)
+  requestQueuedGalleryPreview()
+}
+
+function requestQueuedGalleryPreview() {
+  if (galleryPreviewRequestPending || currentVideoPreview) return
   const next = queuedGalleryPreview ?? { id: queuedGalleryPreloadIDs.shift() }
   queuedGalleryPreview = null
   if (next.id) requestGalleryPreview(next.id, { mimeType: next.mimeType })
