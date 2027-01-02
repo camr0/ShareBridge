@@ -58,6 +58,13 @@ test('photos load one at a time, the one on screen first', async (t) => {
   assert.deepEqual(brief(sent).at(-1), ['request', 'b', 'r4'])
 })
 
+test('swiping through many photos leaves only a few to load behind them', (t) => {
+  const { previews, sent, end } = setup(t)
+  for (let photo = 1; photo <= 10; photo += 1) previews.request(`p${photo}`, {})
+  for (let request = 10; request <= 20; request += 1) end(`r${request}`)
+  assert.deepEqual(brief(sent).slice(9).map(([, id]) => id), ['p10', 'p9', 'p8'])
+})
+
 test('a video waits for the media worker, and is not requested if closed meanwhile', async (t) => {
   let ready
   const { previews, sent } = setup(t, { workerReady: () => new Promise((resolve) => { ready = resolve }) })

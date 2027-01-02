@@ -132,6 +132,13 @@ test('broken frames and failing handlers close the connection once', async () =>
   }
 })
 
+test('a link that cannot send closes the connection', () => {
+  const { set, link, closedWith } = openSet()
+  link.send = () => { throw new Error('buffer full') }
+  set.control.send('{}')
+  assert.match(closedWith[0].message, /buffer full/)
+})
+
 test('the reason the agent gives for closing reaches the application', () => {
   const { set, closedWith } = openSet()
   set.receive(internal({ type: 'error', message: 'share has been paused' }))

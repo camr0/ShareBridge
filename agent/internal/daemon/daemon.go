@@ -561,8 +561,13 @@ func (d *Daemon) finalizeRemovedSession(session *Session) {
 	}
 }
 
+// signalTimeout keeps a stalled server from collecting senders that wait.
+const signalTimeout = 15 * time.Second
+
 func (d *Daemon) sendSignal(msg any) {
-	_ = d.signaling.Send(context.Background(), msg)
+	ctx, cancel := context.WithTimeout(context.Background(), signalTimeout)
+	defer cancel()
+	_ = d.signaling.Send(ctx, msg)
 }
 
 func (d *Daemon) handleSignalingMessage(msg signaling.Message) {
@@ -728,7 +733,9 @@ func (d *Daemon) activateTransferSession(session *Session, peerID string, route 
 			if _, err := d.store.IncrementDownloads(session.Code); err != nil {
 				log.Printf("warning: could not persist download count: %v", err)
 			}
-			_ = d.signaling.DownloadComplete(context.Background(), session.Code, bytesTransferred)
+			ctx, cancel := context.WithTimeout(context.Background(), signalTimeout)
+			defer cancel()
+			_ = d.signaling.DownloadComplete(ctx, session.Code, bytesTransferred)
 			log.Printf("download complete for session %s (count: %d)", session.Code, newCount)
 		},
 	})

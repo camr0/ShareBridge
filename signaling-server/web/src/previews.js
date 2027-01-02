@@ -31,6 +31,7 @@ export function createPreviews({ send, nextRequestId, gallery, workerReady, post
       preloads.unshift(image.id)
       gallery.forgetPreview(image.id)
       image = receive = null
+      if (preloads.length > MAX_PRELOADS) gallery.forgetPreview(preloads.pop())
     }
     closeVideo()
     if (isVideo(mimeType)) openVideo(id)

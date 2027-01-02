@@ -196,7 +196,10 @@ export async function createStreamingSinkFixed({
   let bufferLength = 0
   let appendedBytes = 0
 
+  let released = false
   const release = () => {
+    if (released) return
+    released = true
     try { hasher.terminate?.() } catch (_error) {}
   }
   const hashBytes = async (bytes) => {
@@ -240,6 +243,7 @@ export async function createStreamingSinkFixed({
         const normalizedExpectedSha1 = normalizeExpectedSha1(expectedSha1)
         if (bufferLength > 0) await hashBytes(buffer.subarray(0, bufferLength))
         const computedSha1 = normalizedExpectedSha1 ? await hasher.digest('hex') : null
+        release() // the writer below may never finish
 
         if (receivedBytes !== expectedSize) {
           discard(writer, 'size-mismatch')

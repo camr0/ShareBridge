@@ -28,7 +28,7 @@ var laneBuffers = map[multilane.Channel]uint64{
 var lanes = []multilane.Channel{multilane.Control, multilane.Media, multilane.Thumbs, multilane.Bulk}
 
 type lane struct {
-	dc     *webrtc.DataChannel
+	dc     *webrtc.DataChannel // may be read once opened
 	opened chan struct{}
 	low    chan struct{}
 }
@@ -47,9 +47,6 @@ func (l directLink) WriteFrame(ctx context.Context, channel multilane.Channel, b
 		channel = multilane.Control
 	}
 	ln := l.peer.lanes[channel]
-	if ln == nil {
-		return multilane.ErrClosed
-	}
 	select {
 	case <-ln.opened:
 	case <-ctx.Done():

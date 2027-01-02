@@ -16,7 +16,7 @@ import (
 type Peer struct {
 	*multilane.Set
 	pc         *webrtc.PeerConnection
-	lanes      map[multilane.Channel]*lane // complete before the offer, then fixed
+	lanes      map[multilane.Channel]*lane // fixed; each gets its DataChannel with the offer
 	bulk       *bulkSender
 	iceServers []webrtc.ICEServer
 	relayOnly  bool
@@ -64,6 +64,9 @@ func NewWithOptions(iceServers []webrtc.ICEServer, relayOnly bool, opts NewOptio
 		opts:       opts,
 		stripes:    make(map[int]*auxStripe),
 	}
+	for _, channel := range lanes {
+		p.lanes[channel] = &lane{opened: make(chan struct{}), low: make(chan struct{}, 1)}
+	}
 	p.Set = multilane.NewSet(directLink{p})
 	p.bulk = newBulkSender(p.Context(), pacer)
 	p.SetOnInternal(p.handleInternal)
@@ -97,7 +100,7 @@ func (p *Peer) SetOnReady(handler func()) {
 
 // CreateOffer creates the channels and generates the offer.
 func (p *Peer) CreateOffer() (string, error) {
-	if len(p.lanes) != 0 {
+	if p.lanes[multilane.Control].dc != nil {
 		return "", fmt.Errorf("create offer: data channels already created")
 	}
 	for _, channel := range lanes {
@@ -106,13 +109,15 @@ func (p *Peer) CreateOffer() (string, error) {
 			_ = p.Close()
 			return "", fmt.Errorf("create %s data channel: %w", channel, err)
 		}
-		ln := &lane{dc: dc, opened: make(chan struct{}), low: make(chan struct{}, 1)}
-		p.lanes[channel] = ln
+		ln := p.lanes[channel]
+		ln.dc = dc
 		dc.OnOpen(func() {
 			close(ln.opened)
 			if channel == multilane.Bulk {
 				p.bulk.run(0, dc, p.Context().Done())
-				_ = p.Close() // without the primary nothing may be left to carry bulk
+				if p.Context().Err() == nil {
+					_ = p.Close() // without the primary nothing may be left to carry bulk
+				}
 			}
 		})
 		dc.OnClose(func() { _ = p.Close() })

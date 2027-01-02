@@ -203,7 +203,7 @@ func (s *session) settled(reserved, complete int) {
 	require.Eventually(s.t, func() bool { return s.quota.counts() == [2]int{reserved, complete} }, 5*time.Second, time.Millisecond, "%v", s.quota.counts())
 }
 
-// slyPage is a page that holds up a Send: the one of the end of a download by
+// slyPage is a page that holds up a Send: the one of a download's end or error by
 // giving no credit, or the one of a chunk until its cancel arrived.
 type slyPage struct {
 	*multilane.Set
@@ -211,7 +211,7 @@ type slyPage struct {
 }
 
 func (c slyPage) Send(ctx context.Context, channel multilane.Channel, kind multilane.Kind, payload []byte) error {
-	if c.holds == "end" && kind == multilane.Text && bytes.Contains(payload, []byte(`"type":"end"`)) {
+	if c.holds != "" && kind == multilane.Text && bytes.Contains(payload, []byte(`"type":"`+c.holds+`"`)) {
 		<-c.Context().Done()
 		return multilane.ErrClosed
 	}
@@ -249,6 +249,13 @@ func TestDownloadCountsOnceSentInFull(t *testing.T) {
 			require.Empty(t, s.results)
 		})
 	}
+}
+
+func TestFailedDownloadFreesItsPlaceBeforeThePageHearsOfIt(t *testing.T) {
+	s := start(t, &album{behind: "error"})
+	s.ask("asset_request", "a", "id", "broken")
+	require.Equal(t, "failed", (<-s.results).Result)
+	s.settled(0, 0)
 }
 
 func TestDownloadRefusals(t *testing.T) {

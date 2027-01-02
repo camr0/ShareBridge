@@ -60,8 +60,8 @@ func (m *manager) download(j *job) {
 		if errors.As(err, &refused) {
 			text = refused.Error()
 		}
+		d.finish("failed") // first, as a page that gives no credit holds up the error
 		m.sendError(j.ctx, multilane.Bulk, j.RequestID, text)
-		d.finish("failed")
 	}
 }
 

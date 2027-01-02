@@ -207,7 +207,7 @@ export class ChannelSet {
 
   _send(channel, text) {
     if (this.closed) throw new Error('Connection closed')
-    this._link.send(channel, encodeFrame(channel, text))
+    this._sendFrame(channel, encodeFrame(channel, text))
   }
 
   _sendCredit(channel, total) {
@@ -215,6 +215,14 @@ export class ChannelSet {
     frame[0] = INTERNAL
     frame[1] = channel
     new DataView(frame.buffer).setBigUint64(2, BigInt(total))
-    this._link.send(INTERNAL, frame)
+    this._sendFrame(INTERNAL, frame)
+  }
+
+  _sendFrame(channel, frame) {
+    try {
+      this._link.send(channel, frame)
+    } catch (error) {
+      this.fail(error)
+    }
   }
 }

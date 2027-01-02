@@ -244,3 +244,15 @@ func TestBadAcknowledgementIsRefused(t *testing.T) {
 	require.Error(t, sender.acknowledge(ack(0, 1)))
 	require.Error(t, sender.acknowledge([]byte("short")))
 }
+
+// A share can be paused while its next recipient is still connecting.
+func TestClosingWhileTheOfferIsMade(t *testing.T) {
+	p, err := New(nil, false)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = p.Close() })
+	go p.CloseWithMessage("share has been paused")
+	_, _ = p.CreateOffer()
+	<-p.Context().Done()
+	// The reason finds no page, and then the connection has to close anyway.
+	require.Eventually(t, func() bool { return p.pc.ConnectionState() == webrtc.PeerConnectionStateClosed }, 10*time.Second, 10*time.Millisecond)
+}
