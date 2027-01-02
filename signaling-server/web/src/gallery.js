@@ -154,11 +154,16 @@ export function createGalleryController({
     unlockBackgroundScroll()
     const id = state.activePreviewID
     if (!isVideoItem(state.items.find((candidate) => candidate.id === id))) return
-    state.urls.delete(`preview:${id}`)
-    state.previewRequests.delete(id)
-    state._lastVideoID = ''
+    forgetPreview(id)
     state.activePreviewID = ''
     onPreviewClose?.(id)
+  }
+
+  // A video's bytes go away with its preview, so showing it again needs a new request and player.
+  function forgetPreview(id) {
+    state.urls.delete(`preview:${id}`)
+    state.previewRequests.delete(id)
+    if (state._lastVideoID === id) state._lastVideoID = ''
   }
 
   const LIGHTBOX_EVENTS = [
@@ -717,6 +722,7 @@ export function createGalleryController({
     handleThumbnailBatchComplete,
     handleThumbnailBatchError,
     handlePreviewData,
+    forgetPreview,
     setAlbumDownloadState,
     destroy,
     state,
