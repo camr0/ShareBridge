@@ -87,6 +87,7 @@ type stripeTestEndpoint struct {
 	sentTexts []string
 	queued    []byte
 	onMsg     func([]byte)
+	buffered  atomic.Uint64
 }
 
 func (e *stripeTestEndpoint) SendText(s string) error {
@@ -97,7 +98,7 @@ func (e *stripeTestEndpoint) SendText(s string) error {
 }
 func (e *stripeTestEndpoint) SendBinary([]byte) error                              { return nil }
 func (e *stripeTestEndpoint) SendBinaryClass(multilane.TrafficClass, []byte) error { return nil }
-func (e *stripeTestEndpoint) BufferedAmount() uint64                               { return 0 }
+func (e *stripeTestEndpoint) BufferedAmount() uint64                               { return e.buffered.Load() }
 func (e *stripeTestEndpoint) SetOnMessage(fn func([]byte)) {
 	e.mu.Lock()
 	e.onMsg = fn
@@ -367,6 +368,27 @@ func TestBulkCancelReleasesOnlyMatchingOperation(t *testing.T) {
 	defer m.releaseBulk(next)
 	cancel(id)
 	require.NoError(t, m.bulkContext().Err())
+}
+
+func TestStripesWaitForTheFileHeaderToArrive(t *testing.T) {
+	control := &stripeTestEndpoint{}
+	var sent atomic.Int32
+	cs := &mockStripeChannelSet{control: control, primary: &mockBulkStripe{open: true, onSend: func(int, []byte) error {
+		sent.Add(1)
+		return nil
+	}}}
+	m := NewManager(cs, &mockMemStorage{data: []byte("abc")}, 0)
+	m.handleDirectCaps(true, 1, 0)
+	id, ok := m.acquireBulk("a")
+	require.True(t, ok)
+
+	control.buffered.Store(1) // the header is still queued behind video
+	go m.streamFile("/test.bin", "a", id)
+	require.Never(t, func() bool { return sent.Load() > 0 }, 50*time.Millisecond, 5*time.Millisecond)
+
+	control.buffered.Store(0)
+	require.Eventually(t, func() bool { return sent.Load() > 0 }, time.Second, time.Millisecond)
+	m.HandleMessage([]byte(`{"type":"bulk_cancel","operation_id":"` + operationIDString(id) + `"}`))
 }
 
 func TestHedgerCancelsUnacknowledgedTail(t *testing.T) {

@@ -152,13 +152,23 @@ export function createGalleryController({
 
   const handleLightboxClose = () => {
     unlockBackgroundScroll()
+    leaveVideo()
+  }
+
+  // The app keeps loading a video, or keeps it queued, until it is closed.
+  function leaveVideo() {
     const id = state.activePreviewID
     if (!isVideoItem(state.items.find((candidate) => candidate.id === id))) return
-    state.urls.delete(`preview:${id}`)
-    state.previewRequests.delete(id)
-    state._lastVideoID = ''
+    forgetPreview(id)
     state.activePreviewID = ''
     onPreviewClose?.(id)
+  }
+
+  // A video's bytes go away with its preview, so showing it again needs a new request and player.
+  function forgetPreview(id) {
+    state.urls.delete(`preview:${id}`)
+    state.previewRequests.delete(id)
+    if (state._lastVideoID === id) state._lastVideoID = ''
   }
 
   const LIGHTBOX_EVENTS = [
@@ -597,6 +607,7 @@ export function createGalleryController({
   function requestPreviewByIndex(index) {
     const item = state.items[index]
     if (!item) return
+    if (state.activePreviewID !== item.id) leaveVideo()
     state.activePreviewID = item.id
     ensureLightboxDownloadButton()
     const existingPreviewUrl = state.urls.get(`preview:${item.id}`)
@@ -717,6 +728,7 @@ export function createGalleryController({
     handleThumbnailBatchComplete,
     handleThumbnailBatchError,
     handlePreviewData,
+    forgetPreview,
     setAlbumDownloadState,
     destroy,
     state,

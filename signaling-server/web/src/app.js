@@ -55,6 +55,8 @@ const EARLY_FRAME_MAX_BYTES = (5 * 1024 * 1024) + (64 * 1024)
 const EARLY_FRAME_COALESCE_BYTES = 64 * 1024
 const EARLY_FRAME_MAX_COUNT = 128
 const EARLY_FRAME_MAX_OPERATIONS = 128
+const VIDEO_SEEK_RETRIES = 2
+const VIDEO_SEEK_RETRY_MS = 1000
 let earlyFrameTtlMs = 5000
 const earlyFrames = { media: new Map(), bulk: new Map() }
 const retiredOperations = { media: new Set(), bulk: new Set() }
@@ -188,11 +190,12 @@ let galleryController = null
 let albumDownloadBatch = null
 let galleryAssetRequestPending = false
 let galleryPreviewRequestPending = false
-let queuedGalleryPreviewID = ''
+let queuedGalleryPreview = null // { id, mimeType }
 let queuedGalleryPreloadIDs = []
 let currentPreview = null
 let currentVideoPreview = null
-// { id, mediaId, generation, totalSize, streamStartOffset, totalBytesReceived, seekTimer, seekListener, seeking, awaitingSeekPlayback, resumePlaybackTimer }
+// { id, mediaId, generation, operationId, requestId, wireBytes, completedBytesSent, queuedSeekOffset, freshSession }
+let agentCancelsMedia = false
 
 let globalGeneration = 0  // uint32, never reset, unique across all previews
 let sessionPassword = '' // Optional per-file password from the link fragment.
@@ -935,6 +938,7 @@ async function handleControlMessage(event, { isCurrentSession = () => true } = {
       renderFileList(msg.files)
       break
     case 'thumbnail_list':
+      agentCancelsMedia = msg.media_cancel === true
       ensureGalleryController()
       galleryController?.handleThumbnailList(msg)
       if (msg.thumbnailMode === 'pull-v1') updateStatus('')
@@ -1238,12 +1242,9 @@ async function routeOrBufferFrame(lane, frame, context = {}) {
     navigator.serviceWorker?.controller?.postMessage({
       mediaId: currentVideoPreview.mediaId,
       chunk: frame.payload,
-      generation: frame.generation > 0 ? frame.generation : undefined,
+      generation: frame.generation,
     })
-    currentVideoPreview.totalBytesReceived += frame.payload.byteLength
     currentVideoPreview.wireBytes = nextWireBytes
-    currentVideoPreview.seeking = false
-    if (currentVideoPreview.awaitingSeekPlayback) scheduleSeekPlaybackRecovery(currentVideoPreview)
   } else {
     currentPreview.chunks.push(frame.payload)
     currentPreview.bytes += frame.payload.byteLength
@@ -2002,6 +2003,13 @@ async function handleError(msg) {
       updateStatus('Error: ' + message)
       return
     }
+    const seekFailed = Boolean(msg.request_id) && msg.request_id === pendingMediaRequestId &&
+      msg.operation_id === currentVideoPreview?.operationId
+    if (seekFailed) {
+      resetPendingMedia()
+      if (!flushQueuedVideoSeek(currentVideoPreview)) retryVideoSeek(currentVideoPreview)
+      return
+    }
     if (!matchesCurrentMedia(msg)) return
     retireOperation('media', msg.operation_id)
     clearCompletionTimeout('media', msg.operation_id)
@@ -2037,7 +2045,7 @@ async function handleError(msg) {
   galleryPreviewRequestPending = false
   pendingBulkRequestId = ''
   resetPendingMedia()
-  queuedGalleryPreviewID = ''
+  queuedGalleryPreview = null
   queuedGalleryPreloadIDs = []
   currentPreview = null
   cleanupCurrentVideoPreview()
@@ -2078,16 +2086,11 @@ function cleanupCurrentVideoPreview() {
     clearCompletionTimeout('media', currentVideoPreview.operationId)
     retireOperation('media', currentVideoPreview.operationId)
     discardEarlyOperation('media', currentVideoPreview.operationId)
-    clearTimeout(currentVideoPreview.seekTimer)
-    currentVideoPreview.seekTimer = null
-    clearSeekPlaybackRecovery(currentVideoPreview)
     currentVideoPreview.bufferWarningMonitor?.destroy()
     currentVideoPreview.hideBufferWarning?.()
-    if (currentVideoPreview.seekListener) {
-      document.querySelector('video.lg-video')?.removeEventListener('seeking', currentVideoPreview.seekListener)
-      currentVideoPreview.seekListener = null
-    }
-    navigator.serviceWorker?.controller?.postMessage({ mediaId: currentVideoPreview.mediaId, chunk: null })
+    clearTimeout(currentVideoPreview.seekRetryTimer)
+    navigator.serviceWorker?.controller?.postMessage({ mediaId: currentVideoPreview.mediaId, closed: true })
+    galleryController?.forgetPreview?.(currentVideoPreview.id)
   }
   currentVideoPreview = null
 }
@@ -2124,7 +2127,7 @@ function clearClosedTransferSession() {
   closeDirectStripeManager()
   galleryAssetRequestPending = false
   galleryPreviewRequestPending = false
-  queuedGalleryPreviewID = ''
+  queuedGalleryPreview = null
   queuedGalleryPreloadIDs = []
   currentPreview = null
   clearEarlyFrames()
@@ -2234,8 +2237,11 @@ function requestThumbnailBatch(request) {
 
 function requestGalleryPreview(id, { priority = 'active', mimeType = '' } = {}) {
   if (galleryPreviewRequestPending) {
-    if (priority === 'active') queuedGalleryPreviewID = id
-    else queueGalleryPreload(id)
+    if (priority === 'active') {
+      // The gallery must ask again for what is dropped here.
+      if (queuedGalleryPreview) galleryController?.forgetPreview?.(queuedGalleryPreview.id)
+      queuedGalleryPreview = { id, mimeType }
+    } else queueGalleryPreload(id)
     return
   }
   const control = controlEndpoint()
@@ -2257,16 +2263,8 @@ function requestGalleryPreview(id, { priority = 'active', mimeType = '' } = {}) 
     currentVideoPreview = {
       id,
       mediaId: id,
-      generation: globalGeneration, // 0 for initial load; seek handlers increment
-      totalSize: 0,
-      streamStartOffset: 0,
-      totalBytesReceived: 0,
-      seekTimer: null,
-      seekListener: null,
-      seeking: false,
-      seekSentGeneration: null,
-      awaitingSeekPlayback: false,
-      resumePlaybackTimer: null,
+      generation: globalGeneration, // each seek takes the next one
+      queuedSeekOffset: null,
       freshSession: true,
     }
   }
@@ -2284,9 +2282,11 @@ function requestGalleryPreview(id, { priority = 'active', mimeType = '' } = {}) 
 }
 
 function queueGalleryPreload(id) {
-  if (!id || id === currentPreview?.id || id === queuedGalleryPreviewID || queuedGalleryPreloadIDs.includes(id)) return
+  if (!id || id === currentPreview?.id || id === queuedGalleryPreview?.id || queuedGalleryPreloadIDs.includes(id)) return
   queuedGalleryPreloadIDs.push(id)
-  if (queuedGalleryPreloadIDs.length > 2) queuedGalleryPreloadIDs = queuedGalleryPreloadIDs.slice(-2)
+  if (queuedGalleryPreloadIDs.length <= 2) return
+  const dropped = queuedGalleryPreloadIDs.findIndex((queued) => queued !== galleryController?.state?.activePreviewID)
+  galleryController?.forgetPreview?.(queuedGalleryPreloadIDs.splice(dropped, 1)[0])
 }
 
 function requestGalleryAsset(id) {
@@ -2324,43 +2324,30 @@ function startVideoPreview(header) {
   const vp = currentVideoPreview
   if (!vp) return
 
-  // Even a superseded seek header advances the agent's operation lifecycle; adopt it as
-  // parent for any queued seek without rebasing the Service Worker.
-  const superseded = header.generation !== undefined && header.generation !== vp.generation
   vp.operationId = header.operation_id
   vp.requestId = header.request_id
-  vp.totalBytesReceived = 0
+  vp.generation = header.generation ?? vp.generation
   vp.wireBytes = 0n
   vp.completedBytesSent = undefined
-  if (superseded) return
 
-  if (header.size > 0) vp.totalSize = header.size
-  vp.streamStartOffset = header.byte_offset || 0
-  const freshSession = vp.freshSession ?? vp.generation === 0
-  const debugField = DEBUG ? { debug: true } : {}
-
+  // Seek headers only move the Service Worker's source. The player keeps its responses.
+  const { freshSession } = vp
   navigator.serviceWorker?.controller?.postMessage({
     mediaId: vp.mediaId,
-    startOffset: vp.streamStartOffset,
+    startOffset: header.byte_offset || 0,
     generation: vp.generation,
-    ...(freshSession ? { freshPreview: true } : {}),
-    ...debugField,
+    ...(freshSession ? { freshPreview: true, size: header.size } : {}),
+    ...(DEBUG ? { debug: true } : {}),
   })
-  if (header.size > 0) {
-    navigator.serviceWorker?.controller?.postMessage({ mediaId: vp.mediaId, size: header.size, ...debugField })
-  }
-
-  // Later seek headers only rebase the existing Service Worker stream.
   if (!freshSession) return
   vp.freshSession = false
 
   // Defer creating <video> by 100ms so SW processes size/reset before Chrome's initial Range probe.
   setTimeout(() => {
+    if (currentVideoPreview !== vp) return
     galleryController?.handlePreviewData?.(header.id, new Uint8Array(0), 'video/mp4')
     const video = document.querySelector('video.lg-video')
-    if (video && !vp.seekListener) {
-      vp.seekListener = createSeekHandler(vp)
-      video.addEventListener('seeking', vp.seekListener)
+    if (video && !vp.bufferWarningMonitor) {
       vp.hideBufferWarning = () => hideVideoBufferWarning(video)
       vp.bufferWarningMonitor = createVideoBufferWarningMonitor({
         video,
@@ -2372,78 +2359,48 @@ function startVideoPreview(header) {
 }
 
 function handleGalleryPreviewClose(id) {
+  if (queuedGalleryPreview?.id === id) queuedGalleryPreview = null
+  // Photos wait while a video is open. The one on screen may ask first.
+  queueMicrotask(requestQueuedGalleryPreview)
   if (!currentVideoPreview || currentVideoPreview.id !== id) return
   globalGeneration = Math.max(globalGeneration, currentVideoPreview.generation || 0) + 1
   cleanupCurrentVideoPreview()
   galleryPreviewRequestPending = false
+  // Older agents answer an unknown message with a connection error.
+  if (agentCancelsMedia) controlEndpoint()?.send(JSON.stringify({ type: 'media_cancel', id }))
 }
 
-function createSeekHandler(vp, { setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout } = {}) {
-  return () => {
-    const video = document.querySelector('video.lg-video')
-    if (!video || !video.duration || !vp.totalSize) return
-
-    for (let i = 0; i < (video.buffered?.length || 0); i++) {
-      if (video.currentTime >= video.buffered.start(i) && video.currentTime < video.buffered.end(i)) return
-    }
-
-    const byteOffset = Math.floor(video.currentTime / video.duration * vp.totalSize)
-    clearSeekPlaybackRecovery(vp, clearTimeoutFn)
-    vp.generation = ++globalGeneration
-    vp.seekSentGeneration = null
-    vp.totalBytesReceived = 0
-    vp.streamStartOffset = 0
-    vp.awaitingSeekPlayback = true
-    navigator.serviceWorker?.controller?.postMessage({
-      mediaId: vp.mediaId,
-      reset: true,
-      generation: vp.generation,
-      ...(DEBUG ? { debug: true } : {}),
-    })
-
-    if (vp.seekTimer) clearTimeoutFn(vp.seekTimer)
-    const generation = vp.generation
-    vp.clearSeekTimer = () => {
-      if (!vp.seekTimer) return
-      clearTimeoutFn(vp.seekTimer)
-      vp.seekTimer = null
-    }
-    vp.seekTimer = setTimeoutFn(() => {
-      vp.seekTimer = null
-      sendVideoSeek(vp, byteOffset, generation)
-    }, 300)
-  }
+// The Service Worker needs bytes the agent is not about to send.
+function handleMediaRangeRequest(message) {
+  const vp = currentVideoPreview
+  if (!vp || message?.mediaId !== vp.mediaId) return false
+  if (!Number.isInteger(message.startOffset) || message.startOffset < 0) return false
+  return sendVideoSeek(vp, message.startOffset)
 }
 
-function sendVideoSeek(vp, startOffset, generation = vp?.generation) {
-  if (!vp || generation !== vp.generation || !Number.isInteger(startOffset) || startOffset < 0) return false
+function sendVideoSeek(vp, startOffset) {
   const control = controlEndpoint()
   if (!control || !vp.operationId) return false
-
+  // Each seek names the operation it replaces, so wait for the last one and keep only the newest target.
   if (pendingMediaRequestId) {
     if (pendingMediaID !== vp.id) return false
-    if (vp.queuedSeek?.generation === generation) {
-      vp.queuedSeek.startOffset = startOffset
-      return true
-    }
-    if (pendingMediaGeneration === generation) return false
-    vp.queuedSeek = { startOffset, generation }
-    vp.seekSentGeneration = generation
+    vp.queuedSeekOffset = startOffset
     return true
   }
-  if (vp.seekSentGeneration === generation) return false
 
-  vp.seekSentGeneration = generation
-  vp.seeking = true
+  clearTimeout(vp.seekRetryTimer)
+  if (vp.seekOffset !== startOffset) vp.seekRetries = 0
+  vp.seekOffset = startOffset
+  vp.queuedSeekOffset = null
   pendingMediaRequestId = nextRequestId('media')
   pendingMediaID = vp.id
-  pendingMediaGeneration = generation
+  pendingMediaGeneration = ++globalGeneration
   control.send(JSON.stringify({
     type: 'asset_preview_seek',
     id: vp.id,
     quality: 'video',
     start_offset: startOffset,
-    generation,
+    generation: pendingMediaGeneration,
     request_id: pendingMediaRequestId,
     operation_id: vp.operationId,
   }))
@@ -2451,72 +2408,30 @@ function sendVideoSeek(vp, startOffset, generation = vp?.generation) {
 }
 
 function flushQueuedVideoSeek(vp) {
-  const queued = vp?.queuedSeek
-  if (!queued) return false
-  vp.queuedSeek = null
-  if (queued.generation !== vp.generation) return false
-  vp.seekSentGeneration = null
-  return sendVideoSeek(vp, queued.startOffset, queued.generation)
+  return vp?.queuedSeekOffset != null && sendVideoSeek(vp, vp.queuedSeekOffset)
 }
 
-function handleMediaRangeRequest(message) {
-  const vp = currentVideoPreview
-  if (!vp || message?.mediaId !== vp.mediaId || message?.generation !== vp.generation) return false
-  if (!Number.isInteger(message.startOffset) || message.startOffset <= 0) return false
-  vp.clearSeekTimer?.()
-  return sendVideoSeek(vp, message.startOffset, message.generation)
-}
-
-function clearSeekPlaybackRecovery(vp, clearTimeoutFn = clearTimeout) {
-  if (!vp?.resumePlaybackTimer) return
-  clearTimeoutFn(vp.resumePlaybackTimer)
-  vp.resumePlaybackTimer = null
-}
-
-function scheduleSeekPlaybackRecovery(
-  vp,
-  {
-    delayMs = 3000,
-    queryVideo = () => document.querySelector('video.lg-video'),
-    isCurrentPreview = () => currentVideoPreview === vp,
-    setTimeoutFn = setTimeout,
-  } = {},
-) {
-  if (!vp?.awaitingSeekPlayback || vp.resumePlaybackTimer) return
-  const generation = vp.generation
-  const playVideo = (video) => Promise.resolve(typeof video.play === 'function' ? video.play() : null).catch(() => {})
-
-  vp.resumePlaybackTimer = setTimeoutFn(() => {
-    vp.resumePlaybackTimer = null
-    if (!isCurrentPreview() || vp.generation !== generation || !vp.awaitingSeekPlayback) return
-    const video = queryVideo()
-    if (!video) return
-
-    vp.awaitingSeekPlayback = false
-    // Reloading re-attaches Chrome's Range reader if rapid seeks cancelled the parked stream at HAVE_METADATA.
-    if (video.readyState < 2 && typeof video.load === 'function') {
-      const targetTime = video.currentTime
-      let resumed = false
-      const resumeAtTarget = () => {
-        if (resumed) return
-        resumed = true
-        video.removeEventListener?.('loadedmetadata', resumeAtTarget)
-        if (Number.isFinite(targetTime) && targetTime > 0) video.currentTime = targetTime
-        playVideo(video)
-      }
-      video.addEventListener?.('loadedmetadata', resumeAtTarget, { once: true })
-      try { video.load() } catch { resumeAtTarget() }
-      return
-    }
-    if (video.paused) playVideo(video)
-  }, delayMs)
+// Chrome gives up on a video after one failed response, so retry before failing it.
+// The agent keeps its current stream meanwhile.
+function retryVideoSeek(vp) {
+  vp.seekRetries = (vp.seekRetries ?? 0) + 1
+  if (vp.seekRetries <= VIDEO_SEEK_RETRIES) {
+    vp.seekRetryTimer = setTimeout(() => sendVideoSeek(vp, vp.seekOffset), VIDEO_SEEK_RETRY_MS)
+    return
+  }
+  vp.seekRetries = 0
+  navigator.serviceWorker?.controller?.postMessage({ mediaId: vp.mediaId, seekFailed: true })
 }
 
 function completeGalleryPreview(msg) {
   if (currentVideoPreview && currentVideoPreview.id === msg.id) {
     if (msg.generation !== undefined && msg.generation !== currentVideoPreview.generation) return
     galleryPreviewRequestPending = false
-    navigator.serviceWorker?.controller?.postMessage({ mediaId: currentVideoPreview.mediaId, chunk: null })
+    navigator.serviceWorker?.controller?.postMessage({
+      mediaId: currentVideoPreview.mediaId,
+      chunk: null,
+      generation: currentVideoPreview.generation,
+    })
     return
   }
   if (!currentPreview) return
@@ -2530,9 +2445,14 @@ function completeGalleryPreview(msg) {
     offset += chunk.byteLength
   }
   galleryController?.handlePreviewData?.(msg.id || preview.id, merged, preview.mimeType)
-  const nextID = queuedGalleryPreviewID || queuedGalleryPreloadIDs.shift()
-  queuedGalleryPreviewID = ''
-  if (nextID) requestGalleryPreview(nextID)
+  requestQueuedGalleryPreview()
+}
+
+function requestQueuedGalleryPreview() {
+  if (galleryPreviewRequestPending || currentVideoPreview) return
+  const next = queuedGalleryPreview ?? { id: queuedGalleryPreloadIDs.shift() }
+  queuedGalleryPreview = null
+  if (next.id) requestGalleryPreview(next.id, { mimeType: next.mimeType })
 }
 
 function initFromURL() {
@@ -2664,8 +2584,5 @@ export const __test = {
   cleanupCurrentVideoPreview,
   applyFinalDownloadState,
   updateDownloadUI,
-  createSeekHandler,
   handleMediaRangeRequest,
-  sendVideoSeek,
-  scheduleSeekPlaybackRecovery,
 }

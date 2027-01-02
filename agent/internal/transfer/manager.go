@@ -372,6 +372,8 @@ func (m *Manager) HandleMessage(data []byte) {
 			}
 			m.bulkMu.Unlock()
 		}
+	case "media_cancel":
+		m.cancelMedia(msg.ID)
 	case "direct_caps":
 		m.handleDirectCaps(msg.StripedBulk, msg.MaxStripes, msg.TS)
 	case "direct_rtt":
@@ -754,7 +756,7 @@ func (m *Manager) sendGallery() {
 	m.galleryMu.Unlock()
 
 	if err := m.sendControl(ctrl{
-		"type": "thumbnail_list", "thumbnailMode": "pull-v1",
+		"type": "thumbnail_list", "thumbnailMode": "pull-v1", "media_cancel": true,
 		"albumName": gallery.AlbumName, "albumDescription": gallery.AlbumDescription, "items": gallery.Items,
 	}); err != nil {
 		log.Printf("transfer gallery: send thumbnail_list failed: %v", err)
@@ -1253,7 +1255,12 @@ func (m *Manager) handleAssetPreviewSeek(id, quality string, startOffset int64, 
 	if !ok {
 		return
 	}
+	// A slow upstream must not hold up the message handler, or a cancel could not reach it.
+	go m.startAssetPreviewSeek(seekCtx, pending, id, quality, startOffset, generation, requestID)
+}
 
+func (m *Manager) startAssetPreviewSeek(seekCtx context.Context, pending *pendingSeek, id, quality string, startOffset int64, generation int, requestID string) {
+	parentOperation := pending.parentOperation
 	// Single GET with first-byte validation before cancelling the old stream.
 	pr, pw := io.Pipe()
 	handedOff := false
@@ -1268,7 +1275,6 @@ func (m *Manager) handleAssetPreviewSeek(id, quality string, startOffset int64, 
 		_ = pw.CloseWithError(err)
 	}()
 
-	// This runs on the message handler, so a stalled upstream must not block it forever.
 	startTimer := time.AfterFunc(m.seekStartTimeout, func() { _ = pr.Close() })
 	firstByte := make([]byte, 1)
 	_, readErr := io.ReadFull(pr, firstByte)
@@ -1284,7 +1290,7 @@ func (m *Manager) handleAssetPreviewSeek(id, quality string, startOffset int64, 
 	}
 
 	// Accept only a strictly newer generation so delayed seeks cannot replace an active stream.
-	mediaOperation, accepted := m.acceptMediaSeek(parentOperation, id, normalizedQuality, uint32(generation), pending)
+	mediaOperation, accepted := m.acceptMediaSeek(parentOperation, id, "video", uint32(generation), pending)
 	if !accepted {
 		return
 	}
@@ -1587,6 +1593,20 @@ func (m *Manager) nextOperationID() uint64 {
 
 func operationIDString(operation uint64) string {
 	return strconv.FormatUint(operation, 10)
+}
+
+// cancelMedia stops the preview of id, such as a video the recipient closed.
+func (m *Manager) cancelMedia(id string) {
+	m.mediaMu.Lock()
+	defer m.mediaMu.Unlock()
+	if m.mediaID != id {
+		return
+	}
+	m.cancelAllPendingSeeksLocked()
+	if m.mediaCancel != nil {
+		m.mediaCancel()
+		m.mediaCancel = nil
+	}
 }
 
 func (m *Manager) finishMedia(operation uint64) {

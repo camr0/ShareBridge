@@ -30,6 +30,17 @@ patch_generic_streamsaver() {
   perl -0pi -e 's/\|\| !!global\.safari \|\| !!global\.WebKitPoint//g' "$1"
 }
 
+# Without nosniff, desktop Safari guesses the type and saves every file as .html.
+patch_generic_service_worker() {
+  perl -0pi -e "s/(    'X-XSS-Protection')/    'X-Content-Type-Options': 'nosniff',\n\$1/" "$1"
+}
+
+# The helper page starts downloads, so ignore messages from other origins.
+patch_mitm_origin_check() {
+  perl -0pi -e 's/window\.onmessage = evt => messages\.push\(evt\)/window.onmessage = evt => {\n  if (evt.origin !== self.location.origin) return\n  messages.push(evt)\n}/' "$1"
+  perl -0pi -e 's/(function onMessage \(event\) \{\n)/$1  if (event.origin !== self.location.origin) return\n/' "$1"
+}
+
 patch_streamsaver_for_esm() {
   perl -0pi -e 's/: this\[name\] = definition\(\)/: globalThis[name] = definition()/g' "$1"
   perl -0pi -e "s/const global = typeof window === 'object' \? window : this/const global = typeof window === 'object' ? window : globalThis/g" "$1"
@@ -86,10 +97,18 @@ fetch "$SAFARI_REPO" "$SAFARI_SHA" "mitm.html" "$VENDOR_DIR/streamsaver-safari-m
 fetch_direct "$HASH_WASM_REPO/$HASH_WASM_PATH" "$VENDOR_DIR/hash-wasm.js"
 
 patch_generic_streamsaver "$VENDOR_DIR/streamsaver.js"
+patch_generic_service_worker "$VENDOR_DIR/streamsaver-sw.js"
+patch_mitm_origin_check "$VENDOR_DIR/streamsaver-mitm.html"
+patch_mitm_origin_check "$VENDOR_DIR/streamsaver-safari-mitm.html"
 patch_streamsaver_for_esm "$VENDOR_DIR/streamsaver.js"
 patch_streamsaver_for_esm "$VENDOR_DIR/streamsaver-safari.js"
 
 assert_not_contains "$VENDOR_DIR/streamsaver.js" 'global\.safari|WebKitPoint'
+assert_contains "$VENDOR_DIR/streamsaver-sw.js" "'X-Content-Type-Options': 'nosniff'"
+for mitm in streamsaver-mitm.html streamsaver-safari-mitm.html; do
+  assert_contains "$VENDOR_DIR/$mitm" 'evt\.origin !== self'
+  assert_contains "$VENDOR_DIR/$mitm" 'event\.origin !== self'
+done
 assert_contains "$VENDOR_DIR/streamsaver.js" 'globalThis\[name\] = definition\(\)'
 assert_contains "$VENDOR_DIR/streamsaver-safari.js" 'globalThis\[name\] = definition\(\)'
 

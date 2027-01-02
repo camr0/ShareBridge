@@ -97,6 +97,7 @@ self.onfetch = event => {
     'Content-Security-Policy': "default-src 'none'",
     'X-Content-Security-Policy': "default-src 'none'",
     'X-WebKit-CSP': "default-src 'none'",
+    'X-Content-Type-Options': 'nosniff',
     'X-XSS-Protection': '1; mode=block',
     'Cross-Origin-Embedder-Policy': 'require-corp'
   })

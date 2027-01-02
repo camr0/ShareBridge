@@ -24,6 +24,7 @@ import {
 } from './app.js'
 import { SecureRelayChannel } from './secureRelayChannel.js'
 import { takeSignInDestination } from './shareReturn.js'
+import { createGalleryController } from './gallery.js'
 
 function fakeLaneSet() {
   const endpoint = () => ({ readyState: 'open', sent: [], send(value) { this.sent.push(value) }, close() {} })
@@ -2034,286 +2035,11 @@ test('requestGalleryPreview streams preview data into the gallery controller wit
   })
 })
 
-test('seek handler resets the SW generation without sending a page-computed byte offset', () => {
-  const sent = []
-  const swMessages = []
-  const originalDocument = globalThis.document
-  const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
-
-  globalThis.document = {
-    querySelector(selector) {
-      assert.equal(selector, 'video.lg-video')
-      return { currentTime: 20, duration: 40 }
-    },
-  }
-  Object.defineProperty(globalThis, 'navigator', {
-    configurable: true,
-    value: {
-      serviceWorker: {
-        controller: {
-          postMessage(payload) {
-            swMessages.push(payload)
-          },
-        },
-      },
-    },
-  })
-
-  try {
-    __test.setTransferSession({
-      channel: { send: (payload) => sent.push(JSON.parse(payload)) },
-      mode: 'relay',
-    })
-
-    const vp = {
-      id: 'asset-1',
-      mediaId: 'asset-1',
-      operationId: '77',
-      generation: 0,
-      totalSize: 1000,
-      streamStartOffset: 0,
-      totalBytesReceived: 0,
-      seekTimer: null,
-      seeking: false,
-    }
-
-    const onSeeked = __test.createSeekHandler(vp, {
-      setTimeoutFn(fn) {
-        fn()
-        return 1
-      },
-      clearTimeoutFn() {},
-    })
-
-    onSeeked()
-
-    assert.equal(vp.generation, 1)
-    assert.deepEqual(swMessages, [{ mediaId: 'asset-1', reset: true, generation: 1 }])
-    assert.equal(sent.length, 1)
-    assert.deepEqual(sent[0], {
-      type: 'asset_preview_seek',
-      id: 'asset-1',
-      quality: 'video',
-      start_offset: 500,
-      generation: 1,
-      operation_id: '77',
-      request_id: sent[0].request_id,
-    })
-  } finally {
-    globalThis.document = originalDocument
-    if (navigatorDescriptor) {
-      Object.defineProperty(globalThis, 'navigator', navigatorDescriptor)
-    } else {
-      delete globalThis.navigator
-    }
-    __test.setTransferSession({ channel: null, mode: null })
-  }
-})
-
-test('seek handler leaves a target inside the browser buffer on the current generation', () => {
-  const originalDocument = globalThis.document
-  const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
-  const swMessages = []
-  const sent = []
-  globalThis.document = {
-    querySelector: () => ({
-      currentTime: 20,
-      duration: 100,
-      buffered: {
-        length: 1,
-        start: () => 0,
-        end: () => 40,
-      },
-    }),
-  }
-  Object.defineProperty(globalThis, 'navigator', {
-    configurable: true,
-    value: { serviceWorker: { controller: { postMessage: (message) => swMessages.push(message) } } },
-  })
-  __test.setTransferSession({
-    channel: { send: (message) => sent.push(JSON.parse(message)) },
-    mode: 'relay',
-  })
-  const vp = {
-    id: 'asset-1', mediaId: 'asset-1', generation: 0, totalSize: 1000,
-    totalBytesReceived: 0, streamStartOffset: 0, seekTimer: null, seeking: false,
-  }
-
-  try {
-    __test.createSeekHandler(vp)()
-
-    assert.equal(vp.generation, 0)
-    assert.deepEqual(swMessages, [])
-    assert.deepEqual(sent, [])
-  } finally {
-    globalThis.document = originalDocument
-    if (navigatorDescriptor) Object.defineProperty(globalThis, 'navigator', navigatorDescriptor)
-    else delete globalThis.navigator
-    __test.setTransferSession({ channel: null, mode: null })
-  }
-})
-
-test('exact Service Worker Range wins over the estimated video seek offset', () => {
-  const documentDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'document')
-  const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
-  const sent = []
-  const clearedTimers = []
-  let fallbackTimer = null
-  const video = {
-    currentTime: 69.505,
-    duration: 182,
-    buffered: {
-      length: 1,
-      start: () => 0,
-      end: () => 39.505,
-    },
-  }
-  Object.defineProperty(globalThis, 'document', {
-    configurable: true,
-    writable: true,
-    value: { querySelector: () => video },
-  })
-  Object.defineProperty(globalThis, 'navigator', {
-    configurable: true,
-    value: { serviceWorker: { controller: { postMessage() {} } } },
-  })
-  __test.setTransferSession({
-    channel: { send: (message) => sent.push(JSON.parse(message)) },
-    mode: 'relay',
-  })
-  const vp = {
-    id: 'video-1', mediaId: 'video-1', generation: 3, totalSize: 61289309,
-    operationId: '78',
-    totalBytesReceived: 0, streamStartOffset: 0, seekTimer: null, seeking: false,
-  }
-  __test.setCurrentVideoPreview(vp)
-
-  try {
-    __test.createSeekHandler(vp, {
-      setTimeoutFn(fn) {
-        fallbackTimer = fn
-        return 77
-      },
-      clearTimeoutFn(id) {
-        clearedTimers.push(id)
-      },
-    })()
-
-    const generation = vp.generation
-    __test.handleMediaRangeRequest({
-      type: 'media_range_request',
-      mediaId: 'video-1',
-      generation,
-      startOffset: 22970368,
-    })
-    __test.handleMediaRangeRequest({
-      type: 'media_range_request',
-      mediaId: 'video-1',
-      generation,
-      startOffset: 22970368,
-    })
-    __test.handleMediaRangeRequest({
-      type: 'media_range_request',
-      mediaId: 'video-1',
-      generation: generation - 1,
-      startOffset: 1,
-    })
-    __test.handleMediaRangeRequest({
-      type: 'media_range_request',
-      mediaId: 'other-video',
-      generation,
-      startOffset: 2,
-    })
-
-    assert.equal(typeof fallbackTimer, 'function')
-    assert.deepEqual(clearedTimers, [77])
-    assert.deepEqual(sent, [{
-      type: 'asset_preview_seek',
-      id: 'video-1',
-      quality: 'video',
-      start_offset: 22970368,
-      generation,
-      operation_id: '78',
-      request_id: sent[0].request_id,
-    }])
-  } finally {
-    __test.setCurrentVideoPreview(null)
-    __test.setTransferSession({ channel: null, mode: null })
-    if (documentDescriptor) Object.defineProperty(globalThis, 'document', documentDescriptor)
-    else delete globalThis.document
-    if (navigatorDescriptor) Object.defineProperty(globalThis, 'navigator', navigatorDescriptor)
-    else delete globalThis.navigator
-  }
-})
-
-test('seek fallback sends the estimated offset when Chrome reuses its fetch', () => {
-  const documentDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'document')
-  const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
-  const sent = []
-  let fallbackTimer = null
-  const video = {
-    currentTime: 91,
-    duration: 182,
-    buffered: { length: 0 },
-  }
-  Object.defineProperty(globalThis, 'document', {
-    configurable: true,
-    writable: true,
-    value: { querySelector: () => video },
-  })
-  Object.defineProperty(globalThis, 'navigator', {
-    configurable: true,
-    value: { serviceWorker: { controller: { postMessage() {} } } },
-  })
-  __test.setTransferSession({
-    channel: { send: (message) => sent.push(JSON.parse(message)) },
-    mode: 'relay',
-  })
-  const vp = {
-    id: 'video-1', mediaId: 'video-1', generation: 8, totalSize: 1000,
-    operationId: '79',
-    totalBytesReceived: 0, streamStartOffset: 0, seekTimer: null, seeking: false,
-  }
-  __test.setCurrentVideoPreview(vp)
-
-  try {
-    __test.createSeekHandler(vp, {
-      setTimeoutFn(fn) {
-        fallbackTimer = fn
-        return 88
-      },
-      clearTimeoutFn() {},
-    })()
-
-    fallbackTimer()
-
-    assert.deepEqual(sent, [{
-      type: 'asset_preview_seek',
-      id: 'video-1',
-      quality: 'video',
-      start_offset: 500,
-      generation: vp.generation,
-      operation_id: '79',
-      request_id: sent[0].request_id,
-    }])
-  } finally {
-    __test.setCurrentVideoPreview(null)
-    __test.setTransferSession({ channel: null, mode: null })
-    if (documentDescriptor) Object.defineProperty(globalThis, 'document', documentDescriptor)
-    else delete globalThis.document
-    if (navigatorDescriptor) Object.defineProperty(globalThis, 'navigator', navigatorDescriptor)
-    else delete globalThis.navigator
-  }
-})
-
 test('cleanupCurrentVideoPreview disposes its buffering monitor and hides its banner', () => {
   let disposed = 0
   let hidden = 0
   __test.setCurrentVideoPreview({
     mediaId: 'video-1',
-    seekTimer: null,
-    resumePlaybackTimer: null,
-    seekListener: null,
     bufferWarningMonitor: { destroy() { disposed += 1 } },
     hideBufferWarning: () => { hidden += 1 },
   })
@@ -2321,6 +2047,23 @@ test('cleanupCurrentVideoPreview disposes its buffering monitor and hides its ba
   __test.cleanupCurrentVideoPreview()
 
   assert.deepEqual({ disposed, hidden }, { disposed: 1, hidden: 1 })
+})
+
+test('closing a video stops the agent stream when the agent supports it', async () => {
+  const closeVideo = async (capabilities) => {
+    const channels = fakeLaneSet()
+    __test.setTransferSession({ channels, mode: 'relay' })
+    __test.setGalleryController({ handleThumbnailList() {} })
+    await __test.handleControlMessage({ data: JSON.stringify({ type: 'thumbnail_list', items: [], ...capabilities }) })
+    __test.setCurrentVideoPreview({ id: 'video-1', mediaId: 'video-1', generation: 0 })
+    __test.handleGalleryPreviewClose('video-1')
+    __test.setGalleryController(null)
+    __test.setTransferSession({ channels: null, mode: null })
+    return channels.control.sent.map((message) => JSON.parse(message))
+  }
+
+  assert.deepEqual(await closeVideo({ media_cancel: true }), [{ type: 'media_cancel', id: 'video-1' }])
+  assert.deepEqual(await closeVideo({}), [])
 })
 
 test('closing and reopening the same video starts a fresh higher generation', () => {
@@ -2337,14 +2080,13 @@ test('closing and reopening the same video starts a fresh higher generation', ()
   })
   __test.setCurrentVideoPreview({
     id: 'video-1', mediaId: 'video-1', generation: 3,
-    seekTimer: null, resumePlaybackTimer: null, seekListener: null,
   })
 
   try {
     __test.handleGalleryPreviewClose('video-1')
     __test.requestGalleryPreview('video-1', { priority: 'active', mimeType: 'video/mp4' })
 
-    assert.deepEqual(swMessages, [{ mediaId: 'video-1', chunk: null }])
+    assert.deepEqual(swMessages, [{ mediaId: 'video-1', closed: true }])
     assert.deepEqual(sent, [{
       type: 'asset_preview_request', id: 'video-1', quality: 'video', generation: 4,
       request_id: sent[0].request_id,
@@ -2357,88 +2099,7 @@ test('closing and reopening the same video starts a fresh higher generation', ()
   }
 })
 
-test('seek playback recovery calls play when data is flowing but playback stays paused', async () => {
-  let playCalls = 0
-  const video = {
-    paused: true,
-    play() {
-      playCalls += 1
-      return Promise.resolve()
-    },
-  }
-  const vp = {
-    generation: 3,
-    seeking: true,
-    awaitingSeekPlayback: true,
-    totalBytesReceived: 128 * 1024,
-    resumePlaybackTimer: null,
-  }
-
-  __test.scheduleSeekPlaybackRecovery(vp, {
-    delayMs: 0,
-    queryVideo: () => video,
-    isCurrentPreview: () => true,
-    setTimeoutFn(fn) {
-      fn()
-      return 1
-    },
-    clearTimeoutFn() {},
-  })
-
-  await Promise.resolve()
-  assert.equal(playCalls, 1)
-})
-
-test('seek playback recovery refetches a stalled unpaused video at the latest target', async () => {
-  let loadCalls = 0
-  let playCalls = 0
-  let loadedMetadata
-  const video = {
-    currentTime: 63.7,
-    paused: false,
-    readyState: 1,
-    addEventListener(type, handler) {
-      assert.equal(type, 'loadedmetadata')
-      loadedMetadata = handler
-    },
-    removeEventListener() {},
-    load() {
-      loadCalls += 1
-      this.currentTime = 0
-    },
-    play() {
-      playCalls += 1
-      return Promise.resolve()
-    },
-  }
-  const vp = {
-    generation: 4,
-    seeking: true,
-    awaitingSeekPlayback: true,
-    totalBytesReceived: 128 * 1024,
-    resumePlaybackTimer: null,
-  }
-
-  __test.scheduleSeekPlaybackRecovery(vp, {
-    delayMs: 0,
-    queryVideo: () => video,
-    isCurrentPreview: () => true,
-    setTimeoutFn(fn) {
-      fn()
-      return 1
-    },
-    clearTimeoutFn() {},
-  })
-
-  assert.equal(loadCalls, 1)
-  assert.equal(typeof loadedMetadata, 'function')
-  loadedMetadata()
-  await Promise.resolve()
-  assert.equal(video.currentTime, 63.7)
-  assert.equal(playCalls, 1)
-})
-
-test('a completed video range remains routed to the next seek range without refreshing the player', async () => {
+test('the end of an agent stream reaches the worker without refreshing the player', async () => {
   const swMessages = []
   const galleryCalls = []
   const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
@@ -2448,9 +2109,8 @@ test('a completed video range remains routed to the next seek range without refr
   })
   __test.setGalleryController({ handlePreviewData: (...args) => galleryCalls.push(args) })
   __test.setCurrentVideoPreview({
-    id: 'video-1', mediaId: 'video-1', generation: 2, totalBytesReceived: 0,
+    id: 'video-1', mediaId: 'video-1', generation: 2,
     operationId: '82', requestId: 'media-test',
-    seekTimer: null, resumePlaybackTimer: null,
   })
 
   try {
@@ -2461,7 +2121,7 @@ test('a completed video range remains routed to the next seek range without refr
 
     assert.deepEqual(swMessages, [
       { mediaId: 'video-1', chunk: new Uint8Array([9, 8]), generation: 2 },
-      { mediaId: 'video-1', chunk: null },
+      { mediaId: 'video-1', chunk: null, generation: 2 },
     ])
     assert.deepEqual(galleryCalls, [])
   } finally {
@@ -2472,7 +2132,7 @@ test('a completed video range remains routed to the next seek range without refr
   }
 })
 
-test('seek headers rebase the stream without reinitializing the video player', async () => {
+test('seek headers move the agent stream without reinitializing the video player', async () => {
   const swMessages = []
   const galleryCalls = []
   const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
@@ -2482,8 +2142,7 @@ test('seek headers rebase the stream without reinitializing the video player', a
   })
   __test.setGalleryController({ handlePreviewData: (...args) => galleryCalls.push(args) })
   __test.setCurrentVideoPreview({
-    id: 'video-1', mediaId: 'video-1', generation: 3, totalBytesReceived: 0,
-    seekTimer: null, resumePlaybackTimer: null, seekListener: null,
+    id: 'video-1', mediaId: 'video-1', generation: 3,
   })
 
   try {
@@ -2491,7 +2150,6 @@ test('seek headers rebase the stream without reinitializing the video player', a
     await new Promise((resolve) => setTimeout(resolve, 0))
     assert.deepEqual(swMessages, [
       { mediaId: 'video-1', startOffset: 400, generation: 3 },
-      { mediaId: 'video-1', size: 1000 },
     ])
     assert.deepEqual(galleryCalls, [])
   } finally {
@@ -2516,69 +2174,19 @@ test('an initial video header resets stale Service Worker state before creating 
   })
   __test.setGalleryController({ handlePreviewData() {} })
   __test.setCurrentVideoPreview({
-    id: 'video-1', mediaId: 'video-1', generation: 0, totalBytesReceived: 0,
-    seekTimer: null, resumePlaybackTimer: null, seekListener: null,
+    id: 'video-1', mediaId: 'video-1', generation: 0, freshSession: true,
   })
 
   try {
     __test.startVideoPreview({ id: 'video-1', generation: 0, size: 1000, byte_offset: 0 })
 
     assert.deepEqual(swMessages, [
-      { mediaId: 'video-1', startOffset: 0, generation: 0, freshPreview: true },
-      { mediaId: 'video-1', size: 1000 },
+      { mediaId: 'video-1', startOffset: 0, generation: 0, freshPreview: true, size: 1000 },
     ])
   } finally {
     __test.cleanupCurrentVideoPreview()
     __test.setGalleryController(null)
     await new Promise((resolve) => setTimeout(resolve, 110))
-    if (navigatorDescriptor) Object.defineProperty(globalThis, 'navigator', navigatorDescriptor)
-    else delete globalThis.navigator
-    if (documentDescriptor) Object.defineProperty(globalThis, 'document', documentDescriptor)
-    else delete globalThis.document
-  }
-})
-
-test('an out-of-buffer seek starts a new generation before seeked can fire', async () => {
-  const swMessages = []
-  const listeners = new Map()
-  const removedListeners = []
-  const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
-  const documentDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'document')
-  const video = {
-    currentTime: 120,
-    duration: 182,
-    paused: false,
-    addEventListener(type, listener) { listeners.set(type, listener) },
-    removeEventListener(type, listener) { removedListeners.push([type, listener]) },
-  }
-  Object.defineProperty(globalThis, 'navigator', {
-    configurable: true,
-    value: { serviceWorker: { controller: { postMessage: (message) => swMessages.push(message) } } },
-  })
-  Object.defineProperty(globalThis, 'document', {
-    configurable: true,
-    value: { querySelector: () => video },
-  })
-  __test.setGalleryController({ handlePreviewData() {} })
-  const vp = {
-    id: 'video-1', mediaId: 'video-1', generation: 0, totalBytesReceived: 0,
-    seekTimer: null, resumePlaybackTimer: null, seekListener: null,
-  }
-  __test.setCurrentVideoPreview(vp)
-
-  try {
-    __test.startVideoPreview({ id: 'video-1', generation: 0, size: 1000, byte_offset: 0 })
-    await new Promise((resolve) => setTimeout(resolve, 110))
-
-    assert.equal(listeners.has('seeking'), true)
-    assert.equal(listeners.has('seeked'), false)
-    listeners.get('seeking')()
-
-    const reset = swMessages.find((message) => message.reset === true)
-    assert.deepEqual(reset, { mediaId: 'video-1', reset: true, generation: vp.generation })
-  } finally {
-    __test.cleanupCurrentVideoPreview()
-    __test.setGalleryController(null)
     if (navigatorDescriptor) Object.defineProperty(globalThis, 'navigator', navigatorDescriptor)
     else delete globalThis.navigator
     if (documentDescriptor) Object.defineProperty(globalThis, 'document', documentDescriptor)
@@ -2626,6 +2234,59 @@ test('requestGalleryPreview queues the latest preview while another preview is s
     ])
     __test.setGalleryController(null)
     __test.setTransferSession({ channel: null, mode: null })
+  })
+})
+
+test('a video closed while it waits for a photo is not requested', async () => {
+  await withMinimalDocument(async () => {
+    const sends = []
+    __test.setTransferSession({ channel: { send: (text) => sends.push(JSON.parse(text)) }, mode: 'relay' })
+    __test.setGalleryController({ handlePreviewData() {} })
+    __test.requestGalleryPreview('photo')
+    __test.requestGalleryPreview('video', { mimeType: 'video/mp4' })
+    __test.handleGalleryPreviewClose('video')
+    const receive = (message) => __test.handleTransferMessage({
+      data: JSON.stringify({ id: 'photo', operation_id: '91', request_id: sends[0].request_id, ...message }),
+    })
+    await receive({ type: 'asset_preview_header', mimeType: 'image/jpeg', binary_envelope: true })
+    await receive({ type: 'asset_preview_end', bytes_sent: '0' })
+    assert.deepEqual(sends.map(({ id }) => id), ['photo'])
+    __test.setGalleryController(null)
+    __test.setTransferSession({ channel: null, mode: null })
+  })
+})
+
+test('a photo dropped from the queue can be asked for again, and the one on screen is kept', async () => {
+  await withMinimalDocument(async () => {
+    const forgotten = []
+    __test.setTransferSession({ channel: { send() {} }, mode: 'relay' })
+    __test.setGalleryController({ state: { activePreviewID: 'shown' }, forgetPreview: (id) => forgotten.push(id) })
+    __test.requestGalleryPreview('loading')
+    for (const id of ['shown', 'old', 'new']) __test.requestGalleryPreview(id, { priority: 'preload' })
+    for (const id of ['first', 'second']) __test.requestGalleryPreview(id)
+    assert.deepEqual(forgotten, ['old', 'first'])
+    __test.setGalleryController(null)
+    await __test.handleTransferMessage({ data: JSON.stringify({ type: 'error', message: 'over' }) }) // empties the queues
+    __test.setTransferSession({ channel: null, mode: null })
+  })
+})
+
+test('closing a video loads the photos that waited for it, after one asked for meanwhile', async () => {
+  await withMinimalDocument(async () => {
+    for (const [meanwhile, want] of [[null, ['video', 'next']], ['other', ['video', 'other']]]) {
+      const sends = []
+      __test.setTransferSession({ channel: { send: (text) => sends.push(JSON.parse(text)) }, mode: 'relay' })
+      __test.setGalleryController({ handlePreviewData() {} })
+      __test.requestGalleryPreview('video', { mimeType: 'video/mp4' })
+      __test.requestGalleryPreview('next', { priority: 'preload' })
+      __test.handleGalleryPreviewClose('video')
+      if (meanwhile) __test.requestGalleryPreview(meanwhile)
+      await null
+      assert.deepEqual(sends.filter(({ type }) => type === 'asset_preview_request').map(({ id }) => id), want)
+      await __test.handleTransferMessage({ data: JSON.stringify({ type: 'error', message: 'over' }) }) // empties the queues
+      __test.setGalleryController(null)
+      __test.setTransferSession({ channel: null, mode: null })
+    }
   })
 })
 
@@ -2737,7 +2398,7 @@ test('malformed or overrun bytes_sent fails closed', async () => {
   __test.setTransferSession({ channels, mode: 'relay' })
   __test.setCurrentVideoPreview({
     id: 'video', mediaId: 'video', operationId: '560', requestId: 'r', generation: 0,
-    totalBytesReceived: 2, wireBytes: 2n,
+    wireBytes: 2n,
   })
   await assert.rejects(() => __test.handleControlMessage({ data: JSON.stringify({
     type: 'asset_preview_end', id: 'video', operation_id: '560', request_id: 'r', generation: 0, bytes_sent: '01',
@@ -2866,7 +2527,6 @@ test('media and bulk chunks interleave without stealing each other bytes', async
   __test.setActiveDownload({ append: async (bytes) => bulkBytes.push([...bytes]) })
   __test.setCurrentVideoPreview({
     id: 'video', mediaId: 'video', operationId: '602', requestId: 'media-r', generation: 4,
-    totalBytesReceived: 0, seeking: true, awaitingSeekPlayback: false,
   })
   try {
     await __test.handleMediaMessage({ data: encodeChunkEnvelope('602', 4, new Uint8Array([2])).buffer })
@@ -2896,21 +2556,21 @@ test('accepted video seek replaces operation A with B and ignores stale A frames
   Object.defineProperty(globalThis, 'document', { configurable: true, value: { querySelector: () => null } })
   const vp = {
     id: 'video', mediaId: 'video', operationId: '700', requestId: 'initial', generation: 5,
-    totalBytesReceived: 0, seekSentGeneration: null, freshSession: false,
+    freshSession: false,
   }
   __test.setTransferSession({ channels, mode: 'relay' })
   __test.setCurrentVideoPreview(vp)
   try {
-    assert.equal(__test.sendVideoSeek(vp, 100, 5), true)
+    assert.equal(__test.handleMediaRangeRequest({ mediaId: 'video', startOffset: 100 }), true)
     const seek = JSON.parse(channels.control.sent[0])
     assert.equal(seek.operation_id, '700')
     await __test.handleControlMessage({ data: JSON.stringify({
-      type: 'asset_preview_header', id: 'video', mimeType: 'video/mp4', generation: 4,
+      type: 'asset_preview_header', id: 'video', mimeType: 'video/mp4', generation: seek.generation - 1,
       byte_offset: 50, operation_id: '699', request_id: seek.request_id,
     }) })
     assert.equal(__test.getCurrentVideoPreview().operationId, '700')
     await __test.handleControlMessage({ data: JSON.stringify({
-      type: 'asset_preview_header', id: 'video', mimeType: 'video/mp4', generation: 5,
+      type: 'asset_preview_header', id: 'video', mimeType: 'video/mp4', generation: seek.generation,
       byte_offset: 100, operation_id: '701', request_id: seek.request_id,
     }) })
     assert.equal(__test.getCurrentVideoPreview().operationId, '701')
@@ -2920,7 +2580,7 @@ test('accepted video seek replaces operation A with B and ignores stale A frames
     }) })
     assert.equal(__test.getCurrentVideoPreview().operationId, '701')
     await __test.handleMediaMessage({ data: encodeChunkEnvelope('700', 5, new Uint8Array([1])).buffer })
-    await __test.handleMediaMessage({ data: encodeChunkEnvelope('701', 5, new Uint8Array([2])).buffer })
+    await __test.handleMediaMessage({ data: encodeChunkEnvelope('701', seek.generation, new Uint8Array([2])).buffer })
     assert.deepEqual(swMessages.filter((message) => message.chunk).map((message) => [...message.chunk]), [[2]])
   } finally {
     __test.cleanupCurrentVideoPreview()
@@ -2944,24 +2604,20 @@ test('rapid seeks serialize operation replacement without orphaning the accepted
   Object.defineProperty(globalThis, 'document', { configurable: true, value: { querySelector: () => null } })
   const vp = {
     id: 'video', mediaId: 'video', operationId: '700', requestId: 'initial', generation: 5,
-    totalBytesReceived: 0, seekSentGeneration: null, freshSession: false,
+    freshSession: false,
   }
   __test.setTransferSession({ channels, mode: 'relay' })
   __test.setCurrentVideoPreview(vp)
   try {
-    assert.equal(__test.sendVideoSeek(vp, 100, 5), true)
+    assert.equal(__test.handleMediaRangeRequest({ mediaId: 'video', startOffset: 100 }), true)
     const firstSeek = JSON.parse(channels.control.sent[0])
 
-    vp.generation = 6
-    vp.seekSentGeneration = null
-    assert.equal(__test.sendVideoSeek(vp, 200, 6), true)
-    vp.generation = 7
-    vp.seekSentGeneration = null
-    assert.equal(__test.sendVideoSeek(vp, 300, 7), true)
+    assert.equal(__test.handleMediaRangeRequest({ mediaId: 'video', startOffset: 200 }), true)
+    assert.equal(__test.handleMediaRangeRequest({ mediaId: 'video', startOffset: 300 }), true)
     assert.equal(channels.control.sent.length, 1, 'the newer seek waits for the accepted parent operation')
 
     await __test.handleControlMessage({ data: JSON.stringify({
-      type: 'asset_preview_header', id: 'video', mimeType: 'video/mp4', generation: 5,
+      type: 'asset_preview_header', id: 'video', mimeType: 'video/mp4', generation: firstSeek.generation,
       byte_offset: 100, operation_id: '701', request_id: firstSeek.request_id,
     }) })
 
@@ -2969,23 +2625,24 @@ test('rapid seeks serialize operation replacement without orphaning the accepted
     const secondSeek = JSON.parse(channels.control.sent[1])
     assert.equal(secondSeek.operation_id, '701')
     assert.equal(secondSeek.start_offset, 300)
-    assert.equal(secondSeek.generation, 7)
+    assert.ok(secondSeek.generation > firstSeek.generation)
 
     for (let i = 0; i < 17; i += 1) {
       await __test.handleMediaMessage({
-        data: encodeChunkEnvelope('701', 5, new Uint8Array(64 * 1024)).buffer,
+        data: encodeChunkEnvelope('701', firstSeek.generation, new Uint8Array(64 * 1024)).buffer,
       })
     }
     assert.equal(channels.closeCalls, 0)
 
     await __test.handleControlMessage({ data: JSON.stringify({
-      type: 'asset_preview_header', id: 'video', mimeType: 'video/mp4', generation: 7,
+      type: 'asset_preview_header', id: 'video', mimeType: 'video/mp4', generation: secondSeek.generation,
       byte_offset: 300, operation_id: '702', request_id: secondSeek.request_id,
     }) })
-    await __test.handleMediaMessage({ data: encodeChunkEnvelope('702', 7, new Uint8Array([9])).buffer })
+    await __test.handleMediaMessage({ data: encodeChunkEnvelope('702', secondSeek.generation, new Uint8Array([9])).buffer })
 
     assert.equal(__test.getCurrentVideoPreview().operationId, '702')
-    assert.deepEqual(swMessages.filter((message) => message.chunk).map((message) => [...message.chunk]), [[9]])
+    const lastChunk = swMessages.filter((message) => message.chunk).at(-1)
+    assert.deepEqual([lastChunk.generation, ...lastChunk.chunk], [secondSeek.generation, 9])
   } finally {
     __test.cleanupCurrentVideoPreview()
     __test.setTransferSession({ channels: null, mode: null })
@@ -2996,34 +2653,117 @@ test('rapid seeks serialize operation replacement without orphaning the accepted
   }
 })
 
-test('an exact Service Worker range replaces the queued estimate while an older seek is pending', async () => {
+test('a rejected seek moves to a newer one, then retries before failing the response', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const channels = fakeLaneSet()
-  const vp = {
-    id: 'video', mediaId: 'video', operationId: '720', requestId: 'initial', generation: 8,
-    totalBytesReceived: 0, seekSentGeneration: null, freshSession: false,
-  }
+  const swMessages = []
+  const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { serviceWorker: { controller: { postMessage: (message) => swMessages.push(message) } } },
+  })
+  const offsets = () => channels.control.sent.map((message) => JSON.parse(message).start_offset)
+  const rejectLast = () => __test.handleControlMessage({ data: JSON.stringify({
+    type: 'error', scope: 'media', message: 'preview seek failed', operation_id: '740',
+    request_id: JSON.parse(channels.control.sent.at(-1)).request_id,
+  }) })
   __test.setTransferSession({ channels, mode: 'relay' })
-  __test.setCurrentVideoPreview(vp)
+  __test.setCurrentVideoPreview({ id: 'video', mediaId: 'video', operationId: '740', requestId: 'initial', generation: 0 })
   try {
-    assert.equal(__test.sendVideoSeek(vp, 100, 8), true)
-    const firstSeek = JSON.parse(channels.control.sent[0])
+    __test.handleMediaRangeRequest({ mediaId: 'video', startOffset: 100 })
+    __test.handleMediaRangeRequest({ mediaId: 'video', startOffset: 200 })
+    await rejectLast()
+    assert.deepEqual(offsets(), [100, 200])
 
-    vp.generation = 9
-    vp.seekSentGeneration = null
-    assert.equal(__test.sendVideoSeek(vp, 200, 9), true)
-    assert.equal(__test.handleMediaRangeRequest({ mediaId: 'video', startOffset: 333, generation: 9 }), true)
+    for (let retry = 0; retry < 2; retry += 1) {
+      await rejectLast()
+      t.mock.timers.tick(1000)
+    }
+    assert.deepEqual(offsets(), [100, 200, 200, 200])
+    assert.deepEqual(swMessages, [])
 
-    await __test.handleControlMessage({ data: JSON.stringify({
-      type: 'asset_preview_header', id: 'video', mimeType: 'video/mp4', generation: 8,
-      byte_offset: 100, operation_id: '721', request_id: firstSeek.request_id,
-    }) })
-
-    assert.equal(channels.control.sent.length, 2)
-    const exactSeek = JSON.parse(channels.control.sent[1])
-    assert.equal(exactSeek.operation_id, '721')
-    assert.equal(exactSeek.generation, 9)
-    assert.equal(exactSeek.start_offset, 333)
+    await rejectLast()
+    assert.deepEqual(swMessages, [{ mediaId: 'video', seekFailed: true }])
+    assert.equal(__test.handleMediaRangeRequest({ mediaId: 'video', startOffset: 300 }), true)
   } finally {
+    __test.cleanupCurrentVideoPreview()
+    __test.setTransferSession({ channels: null, mode: null })
+    if (navigatorDescriptor) Object.defineProperty(globalThis, 'navigator', navigatorDescriptor)
+    else delete globalThis.navigator
+  }
+})
+
+test('a video closed before its player is set up stays closed', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const shown = []
+  const channels = fakeLaneSet()
+  __test.setTransferSession({ channels, mode: 'relay' })
+  __test.setGalleryController({ handlePreviewData: (id) => shown.push(id) })
+  try {
+    __test.requestGalleryPreview('video', { priority: 'active', mimeType: 'video/mp4' })
+    await __test.handleControlMessage({ data: JSON.stringify({
+      type: 'asset_preview_header', id: 'video', mimeType: 'video/mp4', size: 10, generation: JSON.parse(channels.control.sent[0]).generation,
+      operation_id: '750', request_id: JSON.parse(channels.control.sent[0]).request_id,
+    }) })
+    __test.handleGalleryPreviewClose('video')
+    t.mock.timers.tick(100)
+    assert.deepEqual(shown, [])
+  } finally {
+    __test.setGalleryController(null)
+    __test.cleanupCurrentVideoPreview()
+    __test.setTransferSession({ channels: null, mode: null })
+  }
+})
+
+test('a video opened while a photo loads is requested as a video', async () => {
+  const channels = fakeLaneSet()
+  __test.setTransferSession({ channels, mode: 'relay' })
+  const requests = () => channels.control.sent.map((message) => JSON.parse(message)).filter(({ type }) => type === 'asset_preview_request')
+  try {
+    __test.requestGalleryPreview('photo', { priority: 'active', mimeType: 'image/jpeg' })
+    __test.requestGalleryPreview('video', { priority: 'active', mimeType: 'video/mp4' })
+    const { request_id } = requests()[0]
+    for (const message of [
+      { type: 'asset_preview_header', mimeType: 'image/jpeg', size: 0 },
+      { type: 'asset_preview_end', bytes_sent: '0' },
+    ]) {
+      await __test.handleControlMessage({ data: JSON.stringify({ ...message, id: 'photo', operation_id: '760', request_id }) })
+    }
+    assert.deepEqual(requests().map(({ id, quality }) => [id, quality]), [['photo', 'preview'], ['video', 'video']])
+  } finally {
+    __test.cleanupCurrentVideoPreview()
+    __test.setTransferSession({ channels: null, mode: null })
+  }
+})
+
+test('moving from a video to a photo makes the gallery request the video again', () => {
+  const requested = []
+  let click
+  const controller = createGalleryController({
+    root: {
+      innerHTML: '',
+      addEventListener: (event, handler) => { if (event === 'click') click = handler },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    },
+    onPreviewRequest: (id) => requested.push(id),
+  })
+  controller.handleThumbnailList({ items: [{ id: 'video-1', name: 'clip.mp4', mimeType: 'video/mp4' }] })
+  const openVideo = () => click({
+    target: { closest: (selector) => selector === '[data-gallery-id]' ? { dataset: { galleryId: 'video-1' } } : null },
+  })
+  controller.state.urls.set('preview:video-1', '/media/video-1')
+  __test.setTransferSession({ channels: fakeLaneSet(), mode: 'relay' })
+  __test.setGalleryController(controller)
+  __test.setCurrentVideoPreview({ id: 'video-1', mediaId: 'video-1', generation: 0 })
+  try {
+    openVideo()
+    assert.deepEqual(requested, [])
+    __test.requestGalleryPreview('photo-1', { priority: 'active', mimeType: 'image/jpeg' })
+    openVideo()
+    assert.deepEqual(requested, ['video-1'])
+  } finally {
+    __test.setGalleryController(null)
     __test.cleanupCurrentVideoPreview()
     __test.setTransferSession({ channels: null, mode: null })
   }
@@ -3041,28 +2781,28 @@ test('closing a video abandons its pending seek without letting late media close
   Object.defineProperty(globalThis, 'document', { configurable: true, value: { querySelector: () => null } })
   const vp = {
     id: 'video', mediaId: 'video', operationId: '730', requestId: 'initial', generation: 10,
-    totalBytesReceived: 0, seekSentGeneration: null, freshSession: false,
+    freshSession: false,
   }
   __test.setTransferSession({ channels, mode: 'relay' })
   __test.setCurrentVideoPreview(vp)
   __test.setCurrentFile({ name: 'video.mp4', operationId: '830', requestId: 'bulk-r' })
   __test.setActiveDownload({ append: async (bytes) => bulkBytes.push([...bytes]) })
   try {
-    assert.equal(__test.sendVideoSeek(vp, 400, 10), true)
+    assert.equal(__test.handleMediaRangeRequest({ mediaId: 'video', startOffset: 400 }), true)
     const seek = JSON.parse(channels.control.sent[0])
     __test.cleanupCurrentVideoPreview()
 
     for (let i = 0; i < 17; i += 1) {
       await __test.handleMediaMessage({
-        data: encodeChunkEnvelope('731', 10, new Uint8Array(64 * 1024)).buffer,
+        data: encodeChunkEnvelope('731', seek.generation, new Uint8Array(64 * 1024)).buffer,
       })
     }
     await __test.handleControlMessage({ data: JSON.stringify({
-      type: 'asset_preview_header', id: 'video', mimeType: 'video/mp4', generation: 10,
+      type: 'asset_preview_header', id: 'video', mimeType: 'video/mp4', generation: seek.generation,
       byte_offset: 400, operation_id: '731', request_id: seek.request_id,
     }) })
     for (let i = 0; i < 129; i += 1) {
-      await __test.handleMediaMessage({ data: encodeChunkEnvelope('731', 10, new Uint8Array([1])).buffer })
+      await __test.handleMediaMessage({ data: encodeChunkEnvelope('731', seek.generation, new Uint8Array([1])).buffer })
     }
     await __test.handleBulkMessage({ data: encodeChunkEnvelope('830', 0, new Uint8Array([4])).buffer })
 
@@ -3092,24 +2832,24 @@ test('a valid media operation can buffer the sender window before its header wit
   Object.defineProperty(globalThis, 'document', { configurable: true, value: { querySelector: () => null } })
   const vp = {
     id: 'video', mediaId: 'video', operationId: '710', requestId: 'initial', generation: 7,
-    totalBytesReceived: 0, seekSentGeneration: null, freshSession: false,
+    freshSession: false,
   }
   __test.setTransferSession({ channels, mode: 'direct' })
   __test.setCurrentVideoPreview(vp)
   __test.setCurrentFile({ name: 'video.mp4', operationId: '800', requestId: 'bulk-r' })
   __test.setActiveDownload({ append: async (bytes) => bulkBytes.push([...bytes]) })
   try {
-    assert.equal(__test.sendVideoSeek(vp, 300, 7), true)
+    assert.equal(__test.handleMediaRangeRequest({ mediaId: 'video', startOffset: 300 }), true)
     const seek = JSON.parse(channels.control.sent[0])
 
     for (let i = 0; i < 648; i += 1) {
       await __test.handleMediaMessage({
-        data: encodeChunkEnvelope('711', 7, new Uint8Array(8 * 1024)).buffer,
+        data: encodeChunkEnvelope('711', seek.generation, new Uint8Array(8 * 1024)).buffer,
       })
     }
 
     await __test.handleControlMessage({ data: JSON.stringify({
-      type: 'asset_preview_header', id: 'video', mimeType: 'video/mp4', generation: 7,
+      type: 'asset_preview_header', id: 'video', mimeType: 'video/mp4', generation: seek.generation,
       byte_offset: 300, operation_id: '711', request_id: seek.request_id,
     }) })
     await __test.handleBulkMessage({ data: encodeChunkEnvelope('800', 0, new Uint8Array([4])).buffer })
@@ -3319,7 +3059,6 @@ test('closing a video retires its operation so 129 late frames are ignored', asy
   __test.setTransferSession({ channels, mode: 'relay' })
   __test.setCurrentVideoPreview({
     id: 'old', mediaId: 'old', operationId: '1300', requestId: 'old-r', generation: 1,
-    totalBytesReceived: 0,
   })
   __test.cleanupCurrentVideoPreview()
   for (let i = 0; i < 129; i += 1) {
@@ -3379,13 +3118,13 @@ test('captured lane handlers discard old-session frames even with a reused opera
     attach(second)
     __test.setCurrentVideoPreview({
       id: 'new', mediaId: 'new', operationId: '1500', requestId: 'new-r', generation: 0,
-      totalBytesReceived: 0, wireBytes: 0n,
+      wireBytes: 0n,
     })
     for (let i = 0; i < 129; i += 1) {
       first.media.onmessage({ data: encodeChunkEnvelope('1500', 0, new Uint8Array([1])).buffer })
     }
     await new Promise((resolve) => setTimeout(resolve, 0))
-    assert.equal(__test.getCurrentVideoPreview().totalBytesReceived, 0)
+    assert.equal(__test.getCurrentVideoPreview().wireBytes, 0n)
     assert.equal(first.closeCalls, 0)
     assert.equal(second.closeCalls, 0)
     __test.setTransferSession({ channels: null, mode: null })
@@ -3402,7 +3141,6 @@ test('transfer closure cleanup executes once even if several required lanes repo
     __test.setActiveDownload(null)
   })
 })
-
 
 test('direct multi-PC indexed bulk download reassembles out-of-order chunks across stripes, waits for total_chunks, and sends bulk acks', async () => {
   await withMinimalDocument(async () => {
