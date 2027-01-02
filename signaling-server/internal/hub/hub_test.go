@@ -382,3 +382,305 @@ func TestAgentAuthBudget(t *testing.T) {
 	require.True(t, h.AllowAuthMessage("first", now.Add(500*time.Millisecond)))
 	require.False(t, h.AllowAuthMessage("first", now.Add(500*time.Millisecond)))
 }
+
+func TestShareAuthFailurePersistsAcrossReconnects(t *testing.T) {
+	h := New()
+	current := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	h.nowFn = func() time.Time { return current }
+
+	agentConn := new(websocket.Conn)
+	h.RegisterAgent("owner", agentConn)
+	h.RegisterCode("share1", "owner")
+	h.RegisterCode("share2", "owner")
+
+	require.NoError(t, h.PairSession("share1", "conn-1", "owner", new(websocket.Conn)))
+	require.Equal(t, 1, h.IncrementAuthFailure("owner", agentConn, "conn-1"))
+	require.Equal(t, 2, h.IncrementAuthFailure("owner", agentConn, "conn-1"))
+	h.UnregisterBrowserConn("conn-1")
+
+	require.NoError(t, h.PairSession("share1", "conn-2", "owner", new(websocket.Conn)))
+	require.Equal(t, 3, h.IncrementAuthFailure("owner", agentConn, "conn-2"))
+	require.Equal(t, 1, h.IncrementImmichAuthFailure("owner", agentConn, "conn-2"))
+
+	require.NoError(t, h.PairSession("share2", "conn-other", "owner", new(websocket.Conn)))
+	require.Equal(t, 1, h.IncrementAuthFailure("owner", agentConn, "conn-other"))
+
+	current = current.Add(shareFailWindow)
+	require.NoError(t, h.PairSession("share1", "conn-3", "owner", new(websocket.Conn)))
+	require.Equal(t, 1, h.IncrementAuthFailure("owner", agentConn, "conn-3"))
+}
+
+func TestShareAuthFailureStateBounded(t *testing.T) {
+	h := New()
+	current := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	h.nowFn = func() time.Time { return current }
+
+	agentConn := new(websocket.Conn)
+	h.RegisterAgent("owner", agentConn)
+	for i := range maxTrackedShareEntries + 5 {
+		code := time.Duration(i).String()
+		connID := "conn-" + code
+		h.RegisterCode(code, "owner")
+		require.NoError(t, h.PairSession(code, connID, "owner", new(websocket.Conn)))
+		require.Equal(t, 1, h.IncrementAuthFailure("owner", agentConn, connID))
+		h.UnregisterBrowserConn(connID)
+	}
+	assert.LessOrEqual(t, len(h.shareFails), maxTrackedShareEntries)
+}
+
+func TestPairSessionBoundsPendingBrowsersPerShare(t *testing.T) {
+	h := New()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	agentConn := new(websocket.Conn)
+	h.RegisterAgent("owner", agentConn)
+	h.RegisterCode("share1", "owner")
+	h.RegisterCode("share2", "owner")
+
+	require.Equal(t, 32, maxPendingBrowsersPerShare)
+
+	clients := make([]*websocket.Conn, 0, maxPendingBrowsersPerShare+2)
+	servers := make([]*websocket.Conn, 0, maxPendingBrowsersPerShare+2)
+	defer func() {
+		for _, c := range clients {
+			c.CloseNow()
+		}
+		for _, s := range servers {
+			s.CloseNow()
+		}
+	}()
+
+	for i := range maxPendingBrowsersPerShare {
+		c, s := newTestWebSocketPair(t)
+		clients = append(clients, c)
+		servers = append(servers, s)
+		connID := "p-" + time.Duration(i).String()
+		require.NoError(t, h.PairSession("share1", connID, "owner", s))
+	}
+	assert.Equal(t, maxPendingBrowsersPerShare, h.pendingByShare["share1"])
+
+	// Overflow evicts and closes the oldest pending socket immediately without locking out the new visitor.
+	overflowClient, overflowServer := newTestWebSocketPair(t)
+	clients = append(clients, overflowClient)
+	servers = append(servers, overflowServer)
+	evictStart := time.Now()
+	require.NoError(t, h.PairSession("share1", "overflow", "owner", overflowServer))
+	assert.Less(t, time.Since(evictStart), 500*time.Millisecond)
+	assert.Equal(t, maxPendingBrowsersPerShare, h.pendingByShare["share1"])
+
+	// Oldest client ("p-0s") should observe connection closure promptly.
+	_, _, err := clients[0].Read(ctx)
+	require.Error(t, err)
+
+	// Evicted connID is gone from tracking maps.
+	h.mu.RLock()
+	_, stillOwned := h.browserOwners["p-0s"]
+	_, stillConn := h.connBrowsers["p-0s"]
+	h.mu.RUnlock()
+	assert.False(t, stillOwned)
+	assert.False(t, stillConn)
+
+	// Other share on the same agent is unaffected.
+	otherClient, otherServer := newTestWebSocketPair(t)
+	clients = append(clients, otherClient)
+	servers = append(servers, otherServer)
+	require.NoError(t, h.PairSession("share2", "other-1", "owner", otherServer))
+
+	// Authenticating releases one pending slot; disconnecting an authenticated browser does not double-decrement.
+	require.True(t, h.MarkBrowserAuthenticated("owner", agentConn, "p-1ns"))
+	assert.Equal(t, maxPendingBrowsersPerShare-1, h.pendingByShare["share1"])
+	h.UnregisterBrowserConn("p-1ns")
+	assert.Equal(t, maxPendingBrowsersPerShare-1, h.pendingByShare["share1"])
+
+	// Disconnecting an unauthenticated browser releases its pending slot.
+	h.UnregisterBrowserConn("p-2ns")
+	assert.Equal(t, maxPendingBrowsersPerShare-2, h.pendingByShare["share1"])
+}
+
+func TestAllowShareAuthMessagePenaltyBackoff(t *testing.T) {
+	h := New()
+	current := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	h.nowFn = func() time.Time { return current }
+
+	agentConn := new(websocket.Conn)
+	h.RegisterAgent("owner", agentConn)
+	h.RegisterCode("share-hmac", "owner")
+	h.RegisterCode("share-immich", "owner")
+
+	// Trigger HMAC failure threshold (3) across reconnects.
+	for i := range 3 {
+		connID := "h-" + time.Duration(i).String()
+		require.NoError(t, h.PairSession("share-hmac", connID, "owner", new(websocket.Conn)))
+		require.Equal(t, i+1, h.IncrementAuthFailure("owner", agentConn, connID))
+		h.UnregisterBrowserConn(connID)
+	}
+
+	// Reconnecting client: non-credential messages (knock/account) remain allowed during penalty
+	// and do not consume the credential-submission penalty slot.
+	require.True(t, h.AllowShareAuthAttempt("owner", "share-hmac", false, current))
+	require.True(t, h.AllowShareAuthAttempt("owner", "share-hmac", true, current))
+	require.False(t, h.AllowShareAuthAttempt("owner", "share-hmac", true, current))
+	require.False(t, h.AllowShareAuthAttempt("owner", "share-hmac", true, current.Add(1*time.Second)))
+	require.False(t, h.AllowShareAuthAttempt("owner", "share-hmac", true, current.Add(9*time.Second)))
+	require.True(t, h.AllowShareAuthAttempt("owner", "share-hmac", false, current.Add(1*time.Second)))
+	require.True(t, h.AllowShareAuthAttempt("owner", "share-hmac", true, current.Add(sharePenaltyAuthStep)))
+	require.False(t, h.AllowShareAuthAttempt("owner", "share-hmac", true, current.Add(sharePenaltyAuthStep)))
+
+	// Trigger Immich failure threshold (5).
+	for i := range 5 {
+		connID := "im-" + time.Duration(i).String()
+		require.NoError(t, h.PairSession("share-immich", connID, "owner", new(websocket.Conn)))
+		require.Equal(t, i+1, h.IncrementImmichAuthFailure("owner", agentConn, connID))
+		h.UnregisterBrowserConn(connID)
+	}
+	require.True(t, h.AllowShareAuthAttempt("owner", "share-immich", true, current))
+	require.False(t, h.AllowShareAuthAttempt("owner", "share-immich", true, current.Add(5*time.Second)))
+	require.True(t, h.AllowShareAuthAttempt("owner", "share-immich", true, current.Add(sharePenaltyAuthStep)))
+
+	// After the 5-minute fail window expires, normal burst resumes.
+	afterWindow := current.Add(shareFailWindow + sharePenaltyAuthStep)
+	for range 15 {
+		require.True(t, h.AllowShareAuthAttempt("owner", "share-hmac", true, afterWindow))
+	}
+	require.False(t, h.AllowShareAuthAttempt("owner", "share-hmac", true, afterWindow))
+}
+
+func TestReleaseBrowserConnCleansConnWritesAfterEviction(t *testing.T) {
+	h := New()
+	agentConn := new(websocket.Conn)
+	h.RegisterAgent("owner", agentConn)
+	h.RegisterCode("share1", "owner")
+
+	evictedConn := new(websocket.Conn)
+	require.NoError(t, h.PairSession("share1", "evicted-conn", "owner", evictedConn))
+	// Simulate eviction deleting connBrowsers/connWrites before the evicted handler calls writeMu.
+	h.mu.Lock()
+	h.evictOldestPendingLocked("share1")
+	h.mu.Unlock()
+
+	_ = h.writeMu(evictedConn)
+	h.mu.RLock()
+	_, recreated := h.connWrites[evictedConn]
+	h.mu.RUnlock()
+	require.True(t, recreated)
+
+	h.ReleaseBrowserConn("evicted-conn", evictedConn)
+	h.mu.RLock()
+	_, leaked := h.connWrites[evictedConn]
+	h.mu.RUnlock()
+	assert.False(t, leaked)
+}
+
+func TestUnregisterReregisterOldBrowserDisconnectDoesNotDecrementNewPending(t *testing.T) {
+	h := New()
+	ctx := context.Background()
+	agentConn, agentServer := newTestWebSocketPair(t)
+	defer agentConn.CloseNow()
+	defer agentServer.CloseNow()
+	oldBrowser, oldBrowserServer := newTestWebSocketPair(t)
+	defer oldBrowser.CloseNow()
+	defer oldBrowserServer.CloseNow()
+	newBrowser, newBrowserServer := newTestWebSocketPair(t)
+	defer newBrowser.CloseNow()
+	defer newBrowserServer.CloseNow()
+
+	h.RegisterAgent("owner", agentConn)
+	h.RegisterCode("share1", "owner")
+	require.NoError(t, h.PairSession("share1", "old-conn", "owner", oldBrowser))
+	assert.Equal(t, 1, h.pendingByShare["share1"])
+
+	h.UnregisterCode(ctx, "share1", "owner", "removed")
+	assert.NotContains(t, h.pendingByShare, "share1")
+	assert.NotContains(t, h.browserOwners, "old-conn")
+
+	// Re-register the same share code and pair a new pending browser.
+	h.RegisterCode("share1", "owner")
+	require.NoError(t, h.PairSession("share1", "new-conn", "owner", newBrowser))
+	assert.Equal(t, 1, h.pendingByShare["share1"])
+
+	// Late disconnect from the pre-unregister browser must NOT decrement the new registration's pending count.
+	h.UnregisterBrowserConn("old-conn")
+	assert.Equal(t, 1, h.pendingByShare["share1"])
+
+	// Disconnecting the new browser releases its own slot cleanly.
+	h.UnregisterBrowserConn("new-conn")
+	assert.NotContains(t, h.pendingByShare, "share1")
+}
+
+func TestAllowShareAuthMessageFairness(t *testing.T) {
+	h := New()
+	h.RegisterAgent("owner", new(websocket.Conn))
+	h.RegisterCode("share1", "owner")
+	h.RegisterCode("share2", "owner")
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+
+	for range 15 {
+		require.True(t, h.AllowShareAuthMessage("owner", "share1", now))
+	}
+	require.False(t, h.AllowShareAuthMessage("owner", "share1", now))
+	require.False(t, h.AllowShareAuthMessage("owner", "unknown", now))
+
+	// Other share on the same agent still has full burst headroom.
+	for range 15 {
+		require.True(t, h.AllowShareAuthMessage("owner", "share2", now))
+	}
+	require.False(t, h.AllowShareAuthMessage("owner", "share2", now))
+
+	// Refills after shareAuthStep.
+	require.True(t, h.AllowShareAuthMessage("owner", "share1", now.Add(shareAuthStep)))
+	require.False(t, h.AllowShareAuthMessage("owner", "share1", now.Add(shareAuthStep)))
+
+	// Budget map stays bounded across many distinct shares.
+	for i := range maxTrackedShareEntries + 5 {
+		code := "b-" + time.Duration(i).String()
+		h.RegisterCode(code, "owner")
+		h.AllowShareAuthMessage("owner", code, now.Add(time.Duration(i)*time.Second))
+	}
+	assert.LessOrEqual(t, len(h.shareAuthBudget), maxTrackedShareEntries)
+}
+
+func TestShareStateClearedOnUnregisterAndClose(t *testing.T) {
+	h := New()
+	ctx := context.Background()
+	agentConn, agentServer := newTestWebSocketPair(t)
+	defer agentConn.CloseNow()
+	defer agentServer.CloseNow()
+	browser1, browser1Server := newTestWebSocketPair(t)
+	defer browser1.CloseNow()
+	defer browser1Server.CloseNow()
+	browser2, browser2Server := newTestWebSocketPair(t)
+	defer browser2.CloseNow()
+	defer browser2Server.CloseNow()
+
+	h.RegisterAgent("owner", agentConn)
+	h.RegisterCode("share1", "owner")
+	h.RegisterCode("share2", "owner")
+
+	require.NoError(t, h.PairSession("share1", "c1", "owner", browser1))
+	require.Equal(t, 1, h.IncrementAuthFailure("owner", agentConn, "c1"))
+	require.Equal(t, 2, h.IncrementAuthFailure("owner", agentConn, "c1"))
+	require.Equal(t, 3, h.IncrementAuthFailure("owner", agentConn, "c1"))
+	require.True(t, h.AllowShareAuthAttempt("owner", "share1", true, time.Now()))
+	h.UnregisterCode(ctx, "share1", "owner", "removed")
+	assert.NotContains(t, h.pendingByShare, "share1")
+	assert.NotContains(t, h.shareFails, "share1")
+	assert.NotContains(t, h.shareAuthBudget, "share1")
+	assert.NotContains(t, h.sharePenaltyBudget, "share1")
+
+	require.NoError(t, h.PairSession("share2", "c2", "owner", browser2))
+	require.Equal(t, 1, h.IncrementImmichAuthFailure("owner", agentConn, "c2"))
+	require.True(t, h.AllowShareAuthMessage("owner", "share2", time.Now()))
+	go func() {
+		_, _, _ = agentServer.Read(ctx)
+	}()
+	go func() {
+		_, _, _ = browser2Server.Read(ctx)
+	}()
+	h.CloseAgent("owner")
+	assert.Empty(t, h.pendingByShare)
+	assert.Empty(t, h.shareFails)
+	assert.Empty(t, h.shareImmichFails)
+	assert.Empty(t, h.shareAuthBudget)
+	assert.Empty(t, h.sharePenaltyBudget)
+}
