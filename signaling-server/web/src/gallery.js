@@ -28,7 +28,7 @@ export function createGalleryController({
     items: [],
     thumbs: new Map(),
     urls: new Map(),
-    previewRequests: new Set(),
+    previewRequests: new Map(), // id -> priority
     lightbox: null,
     loadedThumbs: 0,
     unavailableThumbs: 0,
@@ -41,19 +41,13 @@ export function createGalleryController({
     albumDownloadPartIndex: undefined,
     albumDownloadPartCount: undefined,
     albumDownloadProgress: undefined,
-    thumbnailMode: '',
     renderedCount: 0,
     requestedThumbs: 0,
     inFlight: null,
-    terminalIndices: new Set(),
     unavailableIndices: new Set(),
-    pendingSuccessfulIndices: new Set(),
     observer: null,
     pendingExpansion: false,
     retryBatch: null,
-    pullRequestErrored: false,
-    initialPullUnresolved: false,
-    generation: 0,
     ownedURLKeys: new Set(),
   }
 
@@ -152,11 +146,10 @@ export function createGalleryController({
 
   const handleLightboxClose = () => {
     unlockBackgroundScroll()
-    leaveVideo()
+    closeActiveVideo()
   }
 
-  // The app keeps loading a video, or keeps it queued, until it is closed.
-  function leaveVideo() {
+  function closeActiveVideo() {
     const id = state.activePreviewID
     if (!isVideoItem(state.items.find((candidate) => candidate.id === id))) return
     forgetPreview(id)
@@ -183,7 +176,6 @@ export function createGalleryController({
   root.addEventListener?.('click', handleClick)
 
   function resetSessionState() {
-    state.generation += 1
     destroyLightbox()
     state.observer?.disconnect?.()
     state.observer = null
@@ -191,18 +183,13 @@ export function createGalleryController({
     revokeAllUrls()
     state.pendingExpansion = false
     state.retryBatch = null
-    state.pullRequestErrored = false
-    state.initialPullUnresolved = false
-    state.pendingSuccessfulIndices.clear()
   }
 
   function handleThumbnailList(msg) {
     resetSessionState()
     state.items = msg.items || []
-    state.thumbnailMode = msg.thumbnailMode === 'pull-v1' ? 'pull-v1' : ''
     state.thumbs.clear()
     state.previewRequests.clear()
-    state.terminalIndices.clear()
     state.unavailableIndices.clear()
     state.activePreviewID = ''
     state._lastVideoID = ''
@@ -210,15 +197,13 @@ export function createGalleryController({
     state.unavailableThumbs = 0
     state.requestedThumbs = 0
     state.inFlight = null
-    const isPull = state.thumbnailMode === 'pull-v1'
-    const initialCount = isPull ? Math.min(THUMBNAIL_WINDOW_SIZE, state.items.length) : state.items.length
-    state.initialPullUnresolved = isPull && initialCount > 0
+    const initialCount = Math.min(THUMBNAIL_WINDOW_SIZE, state.items.length)
     state.renderedCount = initialCount
     root.innerHTML = renderGalleryShell(
       msg.albumName || 'Shared album',
       msg.albumDescription || '',
       state.items.slice(0, initialCount),
-      { totalCount: state.items.length, progressive: isPull },
+      { totalCount: state.items.length },
     )
     setAlbumDownloadState({
       phase: state.albumDownloadPhase,
@@ -230,22 +215,25 @@ export function createGalleryController({
     initLightbox()
     initObserver()
     updateLoadMoreButton()
-    if (isPull && initialCount > 0) requestBatch(0, initialCount)
+    if (initialCount > 0) requestBatch(0, initialCount)
+  }
+
+  // The thumbs channel carries images as index u16 | bytes, then how the batch ended.
+  function handleThumbnailMessage(data) {
+    if (typeof data !== 'string') {
+      const index = (data[0] << 8) | data[1]
+      handleThumbnailData(index, data.subarray(2))
+      return
+    }
+    const message = JSON.parse(data)
+    if (message.request_id !== state.inFlight?.requestId) return
+    if (message.type === 'thumbnail_batch_complete') completeBatch()
+    else failBatch()
   }
 
   function handleThumbnailData(index, payload) {
     const item = state.items[index]
     if (!item) return
-    if (state.thumbnailMode === 'pull-v1') {
-      const range = state.inFlight
-      const inActiveRange = range && index >= range.start && index < range.start + range.count
-      const acceptingLegacyFallback = state.pullRequestErrored && !range
-      if (
-        (!inActiveRange && !state.pendingSuccessfulIndices.has(index) && !acceptingLegacyFallback && !state.initialPullUnresolved)
-        || state.terminalIndices.has(index)
-        || state.thumbs.has(item.id)
-      ) return
-    }
     const firstLoad = !state.thumbs.has(item.id)
     state.thumbs.set(item.id, true)
     const url = createObjectURL(new Blob([payload], { type: 'image/jpeg' }))
@@ -266,57 +254,16 @@ export function createGalleryController({
     }
     if (firstLoad) {
       state.loadedThumbs += 1
-      state.pendingSuccessfulIndices.delete(index)
-      if (state.thumbnailMode === 'pull-v1') state.terminalIndices.add(index)
       updateThumbnailProgress()
     }
   }
 
-  function handleThumbnailComplete(msg) {
-    if (state.thumbnailMode === 'pull-v1') {
-      if (!state.pullRequestErrored) return
-      state.thumbnailMode = ''
-      state.inFlight = null
-      state.retryBatch = null
-      state.pendingExpansion = false
-      if (state.renderedCount < state.items.length) {
-        root.querySelector?.('.gallery-grid')?.insertAdjacentHTML?.(
-          'beforeend',
-          renderItems(state.items.slice(state.renderedCount), state.renderedCount),
-        )
-        state.renderedCount = state.items.length
-      }
-      updateLoadMoreButton()
-    }
-    state.unavailableThumbs = Math.max(0, Number(msg.failed) || 0)
-    updateThumbnailProgress()
-  }
-
-  function handleThumbnailBatchComplete(msg) {
-    const range = state.inFlight
-    if (
-      !range
-      || msg.request_id !== range.requestId
-      || !Number.isInteger(msg.start) || msg.start !== range.start
-      || !Number.isInteger(msg.count) || msg.count !== range.count
-    ) return false
-    const failedIndices = new Set(Array.isArray(msg.failed_indices) ? msg.failed_indices : [])
-    state.initialPullUnresolved = false
-    for (let index = range.start; index < range.start + range.count; index++) {
-      const item = state.items[index]
-      if (!item) continue
-      if (failedIndices.has(index)) {
-        state.terminalIndices.add(index)
-        state.pendingSuccessfulIndices.delete(index)
-        if (!state.thumbs.has(item.id)) {
-          state.unavailableIndices.add(index)
-          markThumbnailUnavailable(index)
-        }
-      } else if (!state.thumbs.has(item.id)) {
-        state.pendingSuccessfulIndices.add(index)
-      } else {
-        state.terminalIndices.add(index)
-      }
+  function completeBatch() {
+    const { start, count } = state.inFlight
+    for (let index = start; index < start + count; index++) {
+      if (state.thumbs.has(state.items[index].id)) continue
+      state.unavailableIndices.add(index)
+      markThumbnailUnavailable(index)
     }
     state.unavailableThumbs = state.unavailableIndices.size
     state.inFlight = null
@@ -326,21 +273,16 @@ export function createGalleryController({
       state.pendingExpansion = false
       requestNextWindow()
     }
-    return true
   }
 
-  function handleThumbnailBatchError(msg) {
-    const range = state.inFlight
-    if (!range || msg.request_id !== range.requestId) return false
+  function failBatch() {
+    const { start, count, onAccepted } = state.inFlight
     state.inFlight = null
-    state.requestedThumbs = Math.max(0, state.requestedThumbs - range.count)
+    state.requestedThumbs = Math.max(0, state.requestedThumbs - count)
     state.pendingExpansion = false
-    state.retryBatch = { start: range.start, count: range.count }
-    state.pullRequestErrored = true
-    state.initialPullUnresolved = false
+    state.retryBatch = { start, count, onAccepted }
     updateThumbnailProgress()
     updateLoadMoreButton()
-    return true
   }
 
   function setAlbumDownloadState({ phase = 'idle', partIndex, partCount, progress, detail } = {}) {
@@ -475,23 +417,16 @@ export function createGalleryController({
   function updateThumbnailProgress() {
     const total = state.items.length
     const completed = Math.min(total, state.loadedThumbs + state.unavailableThumbs)
-    const isPull = state.thumbnailMode === 'pull-v1'
-    const progressTotal = isPull ? state.requestedThumbs : total
+    const progressTotal = state.requestedThumbs
     const pct = progressTotal === 0 ? 100 : Math.min(100, Math.round((completed / progressTotal) * 100))
     const text = root.querySelector?.('.gallery-progress-text')
     const fill = root.querySelector?.('.gallery-progress-fill')
     const progress = root.querySelector?.('.gallery-progress')
     if (text) {
-      text.textContent = isPull
-        ? `${state.requestedThumbs} requested · ${state.loadedThumbs} loaded · ${state.unavailableThumbs} unavailable · ${total} total`
-        : state.unavailableThumbs > 0
-          ? `${state.loadedThumbs} / ${total} thumbnails (${state.unavailableThumbs} unavailable)`
-          : `${state.loadedThumbs} / ${total} thumbnails`
+      text.textContent = `${state.requestedThumbs} requested · ${state.loadedThumbs} loaded · ${state.unavailableThumbs} unavailable · ${total} total`
     }
     if (fill?.style) fill.style.width = `${pct}%`
-    const finished = isPull
-      ? state.renderedCount >= total && !state.inFlight && completed >= state.requestedThumbs
-      : total > 0 && completed >= total
+    const finished = state.renderedCount >= total && !state.inFlight && completed >= state.requestedThumbs
     if (progress?.classList) {
       if (finished) progress.classList.add('hidden')
       else progress.classList.remove('hidden')
@@ -499,56 +434,23 @@ export function createGalleryController({
   }
 
   function requestBatch(start, count, onAccepted) {
-    if (state.thumbnailMode !== 'pull-v1' || state.inFlight || count <= 0) return false
     thumbnailRequestSequence += 1
-    const generation = state.generation
-    const request = {
-      type: 'thumbnail_batch_request',
-      request_id: `thumb-${Date.now().toString(36)}-${thumbnailRequestSequence}`,
-      start,
-      count,
-    }
-    state.inFlight = { requestId: request.request_id, start, count }
+    const requestId = `thumb-${thumbnailRequestSequence}`
+    state.inFlight = { requestId, start, count }
     state.requestedThumbs += count
+    if (!onThumbnailBatchRequest?.({ request_id: requestId, start, count })) {
+      state.inFlight.onAccepted = onAccepted
+      failBatch()
+      return false
+    }
+    state.retryBatch = null
+    onAccepted?.()
     updateThumbnailProgress()
     updateLoadMoreButton()
-    const isCurrent = () => state.generation === generation && state.inFlight?.requestId === request.request_id
-    const rollback = () => {
-      if (!isCurrent()) return
-      state.inFlight = null
-      state.requestedThumbs = Math.max(0, state.requestedThumbs - count)
-      state.pendingExpansion = false
-      state.retryBatch = { start, count, onAccepted }
-      updateThumbnailProgress()
-      updateLoadMoreButton()
-    }
-    const accept = () => {
-      if (!isCurrent()) return
-      state.retryBatch = null
-      onAccepted?.()
-      updateLoadMoreButton()
-    }
-    let result
-    try {
-      result = onThumbnailBatchRequest?.(request)
-    } catch {
-      rollback()
-      return false
-    }
-    if (result && typeof result.then === 'function') {
-      Promise.resolve(result).then((accepted) => (accepted === false ? rollback() : accept()), rollback)
-      return true
-    }
-    if (result === false) {
-      rollback()
-      return false
-    }
-    accept()
     return true
   }
 
   function requestNextWindow() {
-    if (state.thumbnailMode !== 'pull-v1') return false
     if (state.inFlight) {
       state.pendingExpansion = true
       return false
@@ -581,7 +483,7 @@ export function createGalleryController({
   }
 
   function initObserver() {
-    if (state.thumbnailMode !== 'pull-v1' || !createIntersectionObserver) return
+    if (!createIntersectionObserver) return
     const sentinel = root.querySelector?.('.gallery-sentinel')
     if (!sentinel) return
     state.observer = createIntersectionObserver((entries) => {
@@ -607,7 +509,7 @@ export function createGalleryController({
   function requestPreviewByIndex(index) {
     const item = state.items[index]
     if (!item) return
-    if (state.activePreviewID !== item.id) leaveVideo()
+    if (state.activePreviewID !== item.id) closeActiveVideo()
     state.activePreviewID = item.id
     ensureLightboxDownloadButton()
     const existingPreviewUrl = state.urls.get(`preview:${item.id}`)
@@ -691,9 +593,11 @@ export function createGalleryController({
   }
 
   function requestPreviewForItem(item, priority) {
-    if (!item || state.urls.has(`preview:${item.id}`) || state.previewRequests.has(item.id)) return
+    if (!item || state.urls.has(`preview:${item.id}`)) return
     if (priority === 'preload' && isVideoItem(item)) return
-    state.previewRequests.add(item.id)
+    const requested = state.previewRequests.get(item.id)
+    if (requested === 'active' || requested === priority) return
+    state.previewRequests.set(item.id, priority)
     onPreviewRequest?.(item.id, { priority, mimeType: item.mimeType })
   }
 
@@ -723,10 +627,7 @@ export function createGalleryController({
 
   return {
     handleThumbnailList,
-    handleThumbnailData,
-    handleThumbnailComplete,
-    handleThumbnailBatchComplete,
-    handleThumbnailBatchError,
+    handleThumbnailMessage,
     handlePreviewData,
     forgetPreview,
     setAlbumDownloadState,
@@ -739,7 +640,7 @@ function itemCountLabel(count) {
   return `${count} item${count === 1 ? '' : 's'}`
 }
 
-export function renderGalleryShell(albumName, albumDescription, items, { totalCount = items.length, progressive = false } = {}) {
+export function renderGalleryShell(albumName, albumDescription, items, { totalCount = items.length } = {}) {
   return `
     <section class="gallery-header">
       <div class="gallery-eyebrow">Album</div>
@@ -764,12 +665,10 @@ export function renderGalleryShell(albumName, albumDescription, items, { totalCo
     <section class="gallery-grid">
       ${renderItems(items, 0)}
     </section>
-    ${progressive ? `
-      <div class="gallery-progressive-controls">
-        <button class="gallery-load-more" type="button" aria-busy="false">Load more</button>
-        <div class="gallery-sentinel" aria-hidden="true"></div>
-      </div>
-    ` : ''}
+    <div class="gallery-progressive-controls">
+      <button class="gallery-load-more" type="button" aria-busy="false">Load more</button>
+      <div class="gallery-sentinel" aria-hidden="true"></div>
+    </div>
   `
 }
 

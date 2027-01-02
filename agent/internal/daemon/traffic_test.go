@@ -10,7 +10,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"sharebridge/agent/internal/config"
-	"sharebridge/agent/internal/multilane"
 	"sharebridge/agent/internal/peer"
 	"sharebridge/agent/internal/store"
 	"sharebridge/agent/internal/traffic"
@@ -43,13 +42,11 @@ func TestTrafficIsCountedByRouteAndSavedOnStop(t *testing.T) {
 		want traffic.Totals
 	}{
 		{"direct", func(d *Daemon, session *Session, channel *mockRelayChannel) {
-			d.wireDirectTransferSession(session, "peer-1", channel, nil)
-			channel.onOpen()
+			d.serveWhenReady(session, "peer-1", traffic.Direct, channel, func() bool { return true })
 		}, traffic.Totals{Direct: size}},
 		{"relay", func(d *Daemon, session *Session, channel *mockRelayChannel) {
 			d.newRelayChannel = func(relayChannelConfig) (relayTransferChannel, error) { return channel, nil }
 			d.handleRelayPrepare(admittedRelay(session))
-			channel.endpoint(multilane.LaneControl).deliver(`{"type":"transport_hello","version":2}`)
 		}, traffic.Totals{Relay: size}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -65,10 +62,11 @@ func TestTrafficIsCountedByRouteAndSavedOnStop(t *testing.T) {
 				peers:        make(map[string]*peer.Peer),
 			}
 			d.sessions[session.Code] = session
-			channel := &mockRelayChannel{}
+			channel := newMockRelayChannel(t)
 
 			tc.open(d, session, channel)
-			channel.endpoint(multilane.LaneControl).deliver(`{"type":"asset_preview_request","id":"a","quality":"preview","request_id":"r"}`)
+			channel.page.Hello()
+			channel.page.Request(map[string]string{"type": "asset_preview_request", "id": "a", "quality": "preview", "request_id": "r"})
 			require.Eventually(t, func() bool { return d.Traffic().Last30Days == tc.want }, time.Second, time.Millisecond)
 
 			require.NoError(t, d.Stop())

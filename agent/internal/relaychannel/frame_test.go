@@ -7,7 +7,7 @@ import (
 )
 
 func TestWriteAndDecodeFrame(t *testing.T) {
-	encoded, err := WriteFrame(FrameText, []byte("hello"))
+	encoded, err := WriteFrame(FrameRecord, []byte("hello"))
 	if err != nil {
 		t.Fatalf("WriteFrame: %v", err)
 	}
@@ -18,7 +18,7 @@ func TestWriteAndDecodeFrame(t *testing.T) {
 	if len(rest) != 0 {
 		t.Fatalf("expected no trailing bytes, got %d", len(rest))
 	}
-	if frame.Kind != FrameText || string(frame.Payload) != "hello" {
+	if frame.Kind != FrameRecord || string(frame.Payload) != "hello" {
 		t.Fatalf("decoded frame = %+v", frame)
 	}
 }
@@ -53,20 +53,20 @@ func TestWriteFrame_RespectsMaxHandshakePayload(t *testing.T) {
 
 func TestWriteFrame_RespectsMaxFramePayload(t *testing.T) {
 	// Should succeed at limit
-	_, err := WriteFrame(FrameText, make([]byte, MaxFramePayload))
+	_, err := WriteFrame(FrameRecord, make([]byte, maxNoiseRecordBytes))
 	if err != nil {
 		t.Fatalf("WriteFrame at limit failed: %v", err)
 	}
 
 	// Should fail over limit
-	_, err = WriteFrame(FrameText, make([]byte, MaxFramePayload+1))
+	_, err = WriteFrame(FrameRecord, make([]byte, maxNoiseRecordBytes+1))
 	if err == nil || !strings.Contains(err.Error(), "frame too large") {
 		t.Fatalf("expected frame too large error, got %v", err)
 	}
 }
 
 func TestDecodeOneFrame_IncompleteHeader(t *testing.T) {
-	_, _, err := DecodeOneFrame([]byte{0x01, 0, 0, 0})
+	_, _, err := DecodeOneFrame([]byte{FrameRecord, 0, 0, 0})
 	if err == nil || !strings.Contains(err.Error(), "incomplete frame header") {
 		t.Fatalf("expected incomplete frame header error, got %v", err)
 	}
@@ -74,14 +74,14 @@ func TestDecodeOneFrame_IncompleteHeader(t *testing.T) {
 
 func TestDecodeOneFrame_IncompletePayload(t *testing.T) {
 	// Header says 10 bytes, but only 3 provided
-	_, _, err := DecodeOneFrame([]byte{0x01, 0, 0, 0, 10, 'a', 'b', 'c'})
+	_, _, err := DecodeOneFrame([]byte{FrameRecord, 0, 0, 0, 10, 'a', 'b', 'c'})
 	if err == nil || !strings.Contains(err.Error(), "incomplete frame payload") {
 		t.Fatalf("expected incomplete frame payload error, got %v", err)
 	}
 }
 
 func TestDecodeOneFrame_ReturnsRest(t *testing.T) {
-	encoded, _ := WriteFrame(FrameText, []byte("hello"))
+	encoded, _ := WriteFrame(FrameRecord, []byte("hello"))
 	buf := append(encoded, 0x01, 0x02, 0x03)
 	frame, rest, err := DecodeOneFrame(buf)
 	if err != nil {
@@ -92,24 +92,6 @@ func TestDecodeOneFrame_ReturnsRest(t *testing.T) {
 	}
 	if len(rest) != 3 {
 		t.Fatalf("expected 3 trailing bytes, got %d", len(rest))
-	}
-}
-
-func TestWriteFrame_BinaryKind(t *testing.T) {
-	data := []byte{0x00, 0x01, 0x02, 0xff, 0xfe}
-	encoded, err := WriteFrame(FrameBinary, data)
-	if err != nil {
-		t.Fatalf("WriteFrame: %v", err)
-	}
-	frame, _, err := DecodeOneFrame(encoded)
-	if err != nil {
-		t.Fatalf("DecodeOneFrame: %v", err)
-	}
-	if frame.Kind != FrameBinary {
-		t.Fatalf("expected FrameBinary, got %d", frame.Kind)
-	}
-	if string(frame.Payload) != string(data) {
-		t.Fatalf("payload mismatch")
 	}
 }
 
@@ -140,7 +122,7 @@ func TestDecodeOneFrame_PayloadExceedsCap(t *testing.T) {
 }
 
 func TestWriteFrame_EmptyPayload(t *testing.T) {
-	encoded, err := WriteFrame(FrameText, []byte{})
+	encoded, err := WriteFrame(FrameRecord, []byte{})
 	if err != nil {
 		t.Fatalf("WriteFrame: %v", err)
 	}

@@ -1,118 +1,85 @@
 package relaychannel
 
 import (
-	"bytes"
 	"context"
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
+	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/stretchr/testify/require"
 	"sharebridge/agent/internal/multilane"
 )
 
-// bridge pairs the agent and browser sockets like the relay does, after each one's hello.
-type bridge struct {
-	mu    sync.Mutex
-	conns []*websocket.Conn
-	ready chan struct{}
-}
+// TestBrowserJSOverRelay runs the page's JavaScript against the agent: the Noise
+// handshake, messages of several frames, and credit past each channel's window.
+func TestBrowserJSOverRelay(t *testing.T) {
+	if exec.Command("node", "-e", "process.exit(typeof WebSocket === 'function' ? 0 : 1)").Run() != nil {
+		t.Skip("needs node with WebSocket")
+	}
+	// The page has the real window, which pagetest shrinks.
+	shrunk := multilane.Windows[multilane.Bulk]
+	multilane.Windows[multilane.Bulk] = 32 << 20
+	defer func() { multilane.Windows[multilane.Bulk] = shrunk }()
 
-func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	conn, err := websocket.Accept(w, r, nil)
-	if err != nil {
-		return
-	}
-	defer conn.CloseNow()
-	conn.SetReadLimit(1 << 20)
-	ctx := r.Context()
-	if _, _, err := conn.Read(ctx); err != nil {
-		return
-	}
-	b.mu.Lock()
-	index := len(b.conns)
-	b.conns = append(b.conns, conn)
-	if index == 1 {
-		close(b.ready)
-	}
-	b.mu.Unlock()
-	select {
-	case <-b.ready:
-	case <-ctx.Done():
-		return
-	}
-	peer := b.conns[1-index]
-	for {
-		kind, data, err := conn.Read(ctx)
+	pages := make(chan *websocket.Conn)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
-			peer.CloseNow()
 			return
 		}
-		if peer.Write(ctx, kind, data) != nil {
+		defer conn.CloseNow()
+		if _, _, err := conn.Read(r.Context()); err != nil { // the page's hello
 			return
 		}
-	}
-}
-
-func pattern(length, seed int) []byte {
-	out := make([]byte, length)
-	for i := range out {
-		out[i] = byte(i * seed % 251)
-	}
-	return out
-}
-
-// TestInteropWithBrowserJS runs the real browser SecureRelayChannel (under Node
-// WebCrypto) against the Go agent: handshake, text and fragmented binary both ways.
-func TestInteropWithBrowserJS(t *testing.T) {
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
-	if err := exec.Command("node", "-e", "process.exit(typeof WebSocket === 'function' ? 0 : 1)").Run(); err != nil {
-		t.Skip("node has no global WebSocket")
-	}
-
-	server := httptest.NewServer(&bridge{ready: make(chan struct{})})
+		pages <- conn
+		<-t.Context().Done()
+	}))
 	defer server.Close()
-	relayURL := "ws" + strings.TrimPrefix(server.URL, "http")
-	static := mustGenerateKey()
-	keypair, err := staticKeypair(static)
-	if err != nil {
-		t.Fatal(err)
-	}
-	channel, err := NewSecureRelayChannel(SecureRelayConfig{RelayURL: relayURL, RelayJWT: "agent-jwt", StaticPrivate: static})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer channel.Close()
+	channel := serve(t, func(ctx context.Context, agent *websocket.Conn, _ []byte) {
+		page := <-pages
+		go forward(ctx, agent, page)
+		forward(ctx, page, agent)
+	})
+	keypair, err := staticKeypair(channel.cfg.StaticPrivate)
+	require.NoError(t, err)
 
-	multilane.InstallHandshakeResponder(channel, func() {
-		channel.Endpoint(multilane.LaneControl).SetOnMessage(func(data []byte) {
-			if string(data) == "ping" {
-				_ = channel.SendText("pong")
-				go func() { _ = channel.Endpoint(multilane.LaneBulk).SendBinary(pattern(150_000, 5)) }()
+	message := make([]byte, 200_000)
+	for i := range message {
+		message[i] = byte(i % 251)
+	}
+	const messages = 200 // 40 MB, more than any window
+	channel.SetOnReady(func() {
+		channel.OnControl(func([]byte) {
+			for _, data := range []multilane.Channel{multilane.Media, multilane.Thumbs, multilane.Bulk} {
+				go func() {
+					for range messages {
+						_ = channel.Send(t.Context(), data, multilane.Bytes, message)
+					}
+					_ = channel.Send(t.Context(), data, multilane.Text, []byte("end"))
+				}()
 			}
 		})
-		channel.Endpoint(multilane.LaneBulk).SetOnMessage(func(data []byte) {
-			go func() { _ = channel.Endpoint(multilane.LaneBulk).SendBinary(bytes.Clone(data)) }()
-		})
 	})
-
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	started := make(chan error, 1)
-	go func() { started <- channel.Start(ctx) }()
+	go func() { _ = channel.Start(t.Context()) }()
+	output, err := exec.CommandContext(ctx, "node", "testdata/browser_client.mjs",
+		"ws"+strings.TrimPrefix(server.URL, "http"), hex.EncodeToString(keypair.Public), strconv.Itoa(messages*len(message))).CombinedOutput()
+	require.NoError(t, err, "%s", output)
+}
 
-	output, err := exec.CommandContext(ctx, "node", "testdata/browser_client.mjs", relayURL, "browser-jwt", hex.EncodeToString(keypair.Public)).CombinedOutput()
-	if err != nil || !strings.Contains(string(output), "OK") {
-		t.Fatalf("browser client failed: %v\n%s", err, output)
-	}
-	if err := <-started; err != nil {
-		t.Fatalf("agent Start: %v", err)
+func forward(ctx context.Context, from, to *websocket.Conn) {
+	for {
+		kind, data, err := from.Read(ctx)
+		if err != nil || to.Write(ctx, kind, data) != nil {
+			_ = to.CloseNow()
+			return
+		}
 	}
 }

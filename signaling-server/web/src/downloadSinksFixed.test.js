@@ -281,32 +281,6 @@ test('EXP48 fixed sink: size mismatch and checksum mismatch still abort', async 
   assert.equal(good.recorder.closed, true)
 })
 
-test('EXP48 fixed sink: album deferred-close options behave like the original', async () => {
-  let closeCalls = 0
-  let deferredError = null
-  const sink = await createStreamingSinkFixed({
-    fileName: 'album.zip',
-    mimeType: 'application/zip',
-    tailBytes: 4,
-    deferCloseSettlement: true,
-    onDeferredCloseError: (error) => { deferredError = error.message },
-    createWriter: async () => ({
-      async write() {},
-      close() { closeCalls += 1; return Promise.reject(new Error('late close failure')) },
-      async abort() {},
-    }),
-    createHasher: async () => makeStubHasher().hasher,
-  })
-
-  await sink.append(new Uint8Array([1, 2, 3, 4]))
-  const result = await sink.finalize({ expectedSha1: null, expectedSize: 4, receivedBytes: 4 })
-  await new Promise((resolve) => setImmediate(resolve))
-
-  assert.equal(closeCalls, 1)
-  assert.deepEqual(result, { ok: true, code: 'done', computedSha1: null })
-  assert.equal(deferredError, 'late close failure')
-})
-
 test('EXP48 createWorkerSha1: marshalling protocol, transferables, backpressure, digest', async (t) => {
   const OriginalWorker = globalThis.Worker
   const instances = []
@@ -468,19 +442,22 @@ test('fixed sink: ArrayBuffer input is written and hashed identically', async ()
   assert.ok(equalBytes(concat(updates.map((update) => new Uint8Array(update))), bytes))
 })
 
-test('fixed sink: hasher is terminated on finalize and abort', async () => {
+const never = () => new Promise(() => {})
+
+test('fixed sink: hasher is terminated on finalize and abort, even if the writer never answers', async () => {
   for (const path of ['finalize', 'abort']) {
     let terminated = 0
     const sink = await createStreamingSinkFixed({
       fileName: 'payload.bin',
       mimeType: 'application/octet-stream',
       tailBytes: 4,
-      createWriter: async () => makeRecordingWriter().writer,
+      createWriter: async () => ({ ...makeRecordingWriter().writer, close: never, abort: never }),
       createHasher: async () => ({ update() {}, digest: () => 'x', terminate() { terminated += 1 } }),
     })
     await sink.append(new Uint8Array([1, 2]))
-    if (path === 'finalize') await sink.finalize({ expectedSha1: null, expectedSize: 2, receivedBytes: 2 })
-    else await sink.abort('cancelled')
+    if (path === 'finalize') void sink.finalize({ expectedSha1: null, expectedSize: 2, receivedBytes: 2 })
+    else void sink.abort('cancelled')
+    await new Promise((resolve) => setImmediate(resolve))
     assert.equal(terminated, 1, path)
   }
 })

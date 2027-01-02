@@ -1,5 +1,9 @@
+// The agent may take this long between two messages of a download, and the browser
+// to save a file that arrived in full.
 const STALL_TIMEOUT_MS = 60_000
 
+// Writes one file. Whatever ends it also settles the append or finalize that is
+// running, since a file writer may never answer.
 export async function createDownloadPipeline({
   header,
   sinkFactory,
@@ -15,151 +19,88 @@ export async function createDownloadPipeline({
   let receivedBytes = 0
   let receivedChunkCount = 0
   let finished = false
+  let completing = false
+  let release = null // settles the running append or finalize
   let timeoutId = null
 
-  // Re-arm lazily when the timer fires instead of churning clearTimeout+setTimeout on every chunk.
+  // Re-armed when it fires instead of on every chunk, which costs less.
   const armTimeout = (delayMs) => {
-    if (finished) {
-      return
-    }
-    if (timeoutId) {
-      clearScheduledTimeout(timeoutId)
-    }
     timeoutId = scheduleTimeout(() => {
-      timeoutId = null
-      if (finished) {
-        return
-      }
-      const remaining = STALL_TIMEOUT_MS - (now() - lastActivityAt)
-      if (remaining > 0) {
-        armTimeout(remaining)
-        return
-      }
-      void fail('timeout', 'Transfer stalled before completion')
+      if (finished) return
+      // A slow writer is not a stalled transfer.
+      const remaining = release && !completing ? STALL_TIMEOUT_MS : STALL_TIMEOUT_MS - (now() - lastActivityAt)
+      if (remaining > 0) armTimeout(remaining)
+      // It may still be saved, for example once the user answers a dialog, so leave it be.
+      else if (completing) end({ ok: false, code: 'save-timeout', statusClass: 'failed', statusText: '✗ The browser has not finished saving this file' })
+      else fail('timeout', 'Transfer stalled before completion')
     }, delayMs)
   }
 
-  armTimeout(STALL_TIMEOUT_MS)
-  onStateChange({
-    phase: 'downloading',
-    receivedBytes,
-    expectedBytes: header.size,
-    receivedChunkCount,
+  const releasable = (promise) => new Promise((resolve, reject) => {
+    release = resolve
+    promise.then(resolve, reject)
+  }).finally(() => {
+    release = null
+    lastActivityAt = now()
   })
+
+  const progress = (phase) => onStateChange({ phase, receivedBytes, expectedBytes: header.size, receivedChunkCount })
+
+  const end = (result) => {
+    finished = true
+    clearScheduledTimeout(timeoutId)
+    onTerminalState({
+      avgBytesPerSecond: computeAverageBytesPerSecond({ receivedBytes, startedAt, finishedAt: now() }),
+      computedSha1: null,
+      ...result,
+    })
+    release?.()
+  }
+
+  // Cleaning up can take forever too, so nothing waits for it.
+  function fail(code, message) {
+    // The whole file is here already, so it can still be saved.
+    if (finished || (completing && code === 'disconnected')) return
+    Promise.resolve().then(() => sink.abort(code)).catch(() => {})
+    end({ ok: false, code, statusClass: 'failed', statusText: `✗ ${message}` })
+  }
+
+  armTimeout(STALL_TIMEOUT_MS)
+  progress('downloading')
 
   return {
     append(bytes) {
-      if (finished) {
-        return
-      }
-
+      if (finished) return undefined
       receivedBytes += bytes.length
       receivedChunkCount += 1
       lastActivityAt = now()
-      let appendResult
+      const appended = () => { if (!finished) progress('downloading') }
+      const failed = (error) => fail('append-failed', buildOperationFailureMessage(error))
       try {
-        appendResult = sink.append(bytes)
-      } catch (err) {
-        return fail('append-failed', buildOperationFailureMessage(err))
+        const pending = sink.append(bytes)
+        if (pending && typeof pending.then === 'function') return releasable(pending).then(appended, failed)
+      } catch (error) {
+        return failed(error)
       }
-      if (appendResult && typeof appendResult.then === 'function') {
-        return appendResult.then(
-          () => {
-            if (finished) {
-              return { ok: false, code: 'already-finished' }
-            }
-            onStateChange(buildProgressState('downloading', { header, receivedBytes, receivedChunkCount }))
-          },
-          (err) => fail('append-failed', buildOperationFailureMessage(err)),
-        )
-      }
-      if (finished) {
-        return { ok: false, code: 'already-finished' }
-      }
-
-      onStateChange(buildProgressState('downloading', { header, receivedBytes, receivedChunkCount }))
+      return appended()
     },
     async complete({ expectedSize = header.size } = {}) {
-      if (finished) {
-        return { ok: false, code: 'already-finished' }
-      }
-
-      finished = true
-      if (timeoutId) {
-        clearScheduledTimeout(timeoutId)
-      }
-
-      onStateChange(buildProgressState('verifying', { header, receivedBytes, receivedChunkCount }))
-
-      let result
+      if (finished) return
+      completing = true
+      lastActivityAt = now()
+      progress('verifying')
       try {
-        result = await sink.finalize({
+        const result = await releasable(sink.finalize({
           expectedSha1: header.sha1 || null,
           expectedSize,
           receivedBytes,
-        })
-      } catch (err) {
-        return abortAndEmitFailure('finalize-failed', buildOperationFailureMessage(err))
+        }))
+        if (!finished) end(mapFinalizeResult(result))
+      } catch (error) {
+        fail('finalize-failed', buildOperationFailureMessage(error))
       }
-      const terminal = mapFinalizeResult({
-        result,
-        receivedBytes,
-        startedAt,
-        finishedAt: now(),
-      })
-
-      onTerminalState(terminal)
-      return terminal
     },
-    async fail(code, message) {
-      return fail(code, message)
-    },
-    async failForDisconnect() {
-      return fail('disconnected', 'Connection closed before completion')
-    },
-  }
-
-  async function fail(code, message) {
-    if (finished) {
-      return { ok: false, code: 'already-finished' }
-    }
-
-    finished = true
-    return abortAndEmitFailure(code, message)
-  }
-
-  async function abortAndEmitFailure(code, message) {
-    if (timeoutId) {
-      clearScheduledTimeout(timeoutId)
-      timeoutId = null
-    }
-
-    try {
-      await sink.abort(code)
-    } catch {}
-    const terminal = {
-      ok: false,
-      code,
-      statusClass: 'failed',
-      statusText: `✗ ${message}`,
-      avgBytesPerSecond: computeAverageBytesPerSecond({
-        receivedBytes,
-        startedAt,
-        finishedAt: now(),
-      }),
-      computedSha1: null,
-    }
-    onTerminalState(terminal)
-    return terminal
-  }
-}
-
-function buildProgressState(phase, { header, receivedBytes, receivedChunkCount }) {
-  return {
-    phase,
-    receivedBytes,
-    expectedBytes: header.size,
-    receivedChunkCount,
+    fail,
   }
 }
 
@@ -168,32 +109,13 @@ function buildOperationFailureMessage(err) {
   return detail ? `Download failed: ${detail}` : 'Download failed'
 }
 
-function mapFinalizeResult({ result, receivedBytes, startedAt, finishedAt }) {
-  const avgBytesPerSecond = computeAverageBytesPerSecond({
-    receivedBytes,
-    startedAt,
-    finishedAt,
-  })
-
-  if (!result.ok) {
-    return {
-      ok: false,
-      code: result.code,
-      statusClass: result.code === 'checksum-mismatch' ? 'corrupted' : 'failed',
-      statusText: result.code === 'checksum-mismatch' ? '✗ corrupted' : '✗ failed',
-      avgBytesPerSecond,
-      computedSha1: result.computedSha1 || null,
-    }
+function mapFinalizeResult({ ok, code, computedSha1 = null }) {
+  if (!ok) {
+    const corrupted = code === 'checksum-mismatch'
+    return { ok, code, computedSha1, statusClass: corrupted ? 'corrupted' : 'failed', statusText: corrupted ? '✗ corrupted' : '✗ failed' }
   }
-
-  return {
-    ok: true,
-    code: result.code,
-    statusClass: result.code === 'intact' ? 'verified' : 'done',
-    statusText: result.code === 'intact' ? '✓ intact' : '✓ done',
-    avgBytesPerSecond,
-    computedSha1: result.computedSha1 || null,
-  }
+  const intact = code === 'intact'
+  return { ok, code, computedSha1, statusClass: intact ? 'verified' : 'done', statusText: intact ? '✓ intact' : '✓ done' }
 }
 
 function computeAverageBytesPerSecond({ receivedBytes, startedAt, finishedAt }) {

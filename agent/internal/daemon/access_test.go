@@ -77,7 +77,7 @@ func TestRelayRequiresFreshAdmission(t *testing.T) {
 			calls := 0
 			d.newRelayChannel = func(relayChannelConfig) (relayTransferChannel, error) {
 				calls++
-				return &mockRelayChannel{}, nil
+				return newMockRelayChannel(t), nil
 			}
 			for range tc.attempts {
 				d.handleRelayPrepare(signaling.Message{Code: session.Code, ConnID: "guest", SID: "sid"})

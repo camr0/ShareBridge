@@ -36,14 +36,10 @@ function note(connIndex, bytes) {
   p.received += bytes
 }
 
-function attachChannel(ch, connIndex, mode) {
+function attachChannel(ch, connIndex) {
   ch.binaryType = 'arraybuffer'
-  if (mode === 'prod' && ch.label !== 'bulk') return
   ch.onmessage = (m) => {
-    if (mode === 'prod') {
-      if (m.data.byteLength < 14) return
-      note(connIndex, m.data.byteLength - 14)
-    } else note(connIndex, m.data.byteLength)
+    note(connIndex, m.data.byteLength)
   }
 }
 
@@ -64,7 +60,7 @@ async function run() {
   for (let i = 0; i < count; i++) {
     const { offer } = await (await fetch('/offer?i=' + i)).json()
     const pc = new RTCPeerConnection({ iceServers: [] })
-    pc.ondatachannel = (e) => attachChannel(e.channel, i, cfg.mode)
+    pc.ondatachannel = (e) => attachChannel(e.channel, i)
     await pc.setRemoteDescription({ type: 'offer', sdp: offer })
     const answer = await pc.createAnswer()
     await pc.setLocalDescription(answer)

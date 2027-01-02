@@ -71,49 +71,7 @@ test('createStreamingSink finalizes as intact when SHA-1 matches', async () => {
   assert.deepEqual(result, { ok: true, code: 'intact', computedSha1: 'abc123' })
 })
 
-test('createStreamingSink can finalize without waiting for writer close settlement', async () => {
-  let closeCalls = 0
-  const sink = await makeTestStreamingSink({
-    fileName: 'album.zip',
-    mimeType: 'application/zip',
-    deferCloseSettlement: true,
-    writer: {
-      close() {
-        closeCalls += 1
-        return new Promise(() => {})
-      },
-    },
-  })
-
-  await sink.append(new Uint8Array([1, 2, 3, 4]))
-  const result = await Promise.race([
-    sink.finalize({ expectedSha1: null, expectedSize: 4, receivedBytes: 4 }),
-    new Promise((_, reject) => setTimeout(() => reject(new Error('finalize stayed pending')), 20)),
-  ])
-
-  assert.equal(closeCalls, 1)
-  assert.deepEqual(result, { ok: true, code: 'done', computedSha1: null })
-})
-
-test('createStreamingSink consumes and reports a deferred writer close rejection', async () => {
-  const closeErrors = []
-  const sink = await makeTestStreamingSink({
-    fileName: 'album.zip',
-    mimeType: 'application/zip',
-    deferCloseSettlement: true,
-    onDeferredCloseError(error) { closeErrors.push(error.message) },
-    writer: { close: () => Promise.reject(new Error('late close failure')) },
-  })
-
-  await sink.append(new Uint8Array([1, 2, 3, 4]))
-  const result = await sink.finalize({ expectedSha1: null, expectedSize: 4, receivedBytes: 4 })
-  await new Promise((resolve) => setImmediate(resolve))
-
-  assert.deepEqual(result, { ok: true, code: 'done', computedSha1: null })
-  assert.deepEqual(closeErrors, ['late close failure'])
-})
-
-test('createStreamingSink waits for writer close by default', async () => {
+test('createStreamingSink waits for the writer to close', async () => {
   const sink = await makeTestStreamingSink({
     fileName: 'ordinary.bin',
     mimeType: 'application/octet-stream',

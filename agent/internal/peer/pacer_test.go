@@ -22,14 +22,14 @@ func TestPacedNetMulticastTTL(t *testing.T) {
 func TestUDPPacerUnlimitedOnLANAndAdaptsOnWAN(t *testing.T) {
 	p := NewUDPPacer(PacerConfig{})
 	// LAN (<10ms RTT) stays unlimited.
-	p.Activate(2 * time.Millisecond)
+	p.Activate(2*time.Millisecond, 0)
 	require.Equal(t, 0.0, p.CurrentMbps())
 	now := time.Now()
 	p.OnAck(10*1024*1024, now.Add(100*time.Millisecond))
 	require.Equal(t, 0.0, p.CurrentMbps())
 
 	// WAN (70ms RTT) starts at MinMbps and tracks delivery rate smoothly.
-	p.Activate(70 * time.Millisecond)
+	p.Activate(70*time.Millisecond, 0)
 	require.InDelta(t, 24.0, p.CurrentMbps(), 0.01)
 
 	// Simulate steady 200 Mbps payload delivery (25 MB/s = 2.5 MB per 100ms),
@@ -86,7 +86,7 @@ func TestICEInterfaceFilter(t *testing.T) {
 func TestUDPPacerWANCeiling(t *testing.T) {
 	for _, ceiling := range []float64{12, 252} {
 		p := NewUDPPacer(PacerConfig{HighRTTMaxMbps: ceiling})
-		p.Activate(70 * time.Millisecond)
+		p.Activate(70*time.Millisecond, 0)
 		require.Positive(t, p.CurrentMbps())
 		require.LessOrEqual(t, p.CurrentMbps(), ceiling)
 		base := time.Now()
@@ -95,19 +95,19 @@ func TestUDPPacerWANCeiling(t *testing.T) {
 			require.Equal(t, ceiling, p.CurrentMbps())
 		}
 		p.Deactivate()
-		p.Activate(2 * time.Millisecond)
+		p.Activate(2*time.Millisecond, 0)
 		require.Zero(t, p.CurrentMbps())
 	}
 }
 
 func TestHighRTTPacingHintAppliesOnlyDuringStartup(t *testing.T) {
 	p := NewUDPPacer(PacerConfig{HighRTTMaxMbps: 252})
-	p.Activate(12 * time.Millisecond)
+	p.Activate(12*time.Millisecond, 0)
 	require.Equal(t, 24.0, p.CurrentMbps())
 	p.OnAck(8_000_000, time.Now().Add(100*time.Millisecond))
 	require.Greater(t, p.CurrentMbps(), 252.0)
 
-	p.Activate(30 * time.Millisecond)
+	p.Activate(30*time.Millisecond, 0)
 	require.Equal(t, 84.0, p.CurrentMbps())
 	base := time.Now()
 	for i := 1; i <= 6; i++ {

@@ -9,11 +9,10 @@ import (
 
 const (
 	FrameHandshake byte = 0x00
-	FrameText      byte = 0x01
-	FrameBinary    byte = 0x02
+	FrameRecord    byte = 0x02
 
+	frameHeaderBytes    = 5
 	MaxHandshakePayload = 4 * 1024
-	MaxFramePayload     = 8 * 1024 * 1024
 )
 
 type Frame struct {
@@ -59,8 +58,8 @@ func capForKind(kind byte) (int, error) {
 	switch kind {
 	case FrameHandshake:
 		return MaxHandshakePayload, nil
-	case FrameText, FrameBinary:
-		return MaxFramePayload, nil
+	case FrameRecord:
+		return maxNoiseRecordBytes, nil
 	default:
 		return 0, fmt.Errorf("unknown frame kind: 0x%02x", kind)
 	}

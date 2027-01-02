@@ -85,15 +85,21 @@ Models share-wide `max_downloads` enforcement across concurrent browser connecti
 | `DownloadQuota_shared_only.cfg` / `ShareLimitNeverExceeded` | Counterexample | Even with a shared counter (`OneInFlightPerClient = TRUE`), checking at start and incrementing only on completion still allows two concurrent clients to exceed `MaxDownloads`. |
 | `DownloadQuota_safe.cfg` | Pass | Atomically reserving a slot on the share (`completed + inFlight < MaxDownloads`, even with `OneInFlightPerClient = FALSE`) and releasing it on cancel guarantees both `ShareLimitNeverExceeded` and `AdmittedNeverExceedsLimit`. |
 
-### 4. `MultilaneDRR.tla`
+### 4. `Transfers.tla`, `Seek.tla` and `StripedBulk.tla`
 
-Models bounded per-class byte accounting, FIFO admission waiters, head-only cancellation (production `scheduler.go` removes specific items by identity), `Close()`/writer-error draining, and the control burst cap (`ControlBurstLimit = 2, MaxRequests = 4` in both safe and burst-mutant configs) in `agent/internal/multilane/scheduler.go`:
+Model the channel design in `docs/channels.md`. `check.py` holds their settings and runs every case, or those whose name contains its argument:
 
-| Config / Invariant | Result | Finding |
+```bash
+TLA2TOOLS_JAR=~/.local/share/tla/tla2tools.jar python3 formal/check.py "striped bulk"
+```
+
+| Model | What holds | Mistakes it must catch |
 | --- | --- | --- |
-| `MultilaneDRR_safe.cfg` | Pass | `BytesWithinCaps`, `BytesMatchAccounting`, `ControlBurstBounded`, `RequestConservation`, and `CleanOnTerminal` all hold across all reachable states. |
-| `MultilaneDRR_burst_mutant.cfg` / `ControlBurstBounded` | Counterexample | Negative-control mutant skipping `ControlBurstLimit` when data is waiting (same `ControlBurstLimit = 2, MaxRequests = 4` bounds as safe). |
-| `MultilaneDRR_leak_mutant.cfg` / `BytesMatchAccounting` | Counterexample | Negative-control mutant omitting byte decrement on queued cancel. |
+| `Transfers` | Bytes reach the right transfer in order, no channel exceeds its window, a stuck consumer stops only its own channel, cancel frees everything, and a page with a whole download cannot avoid that it counts | Header on another channel, read loop that waits for a handler, refused request during an unwind, cancel that leaves a handler blocked, window too small for the largest message, counting after the end message or on the page's word |
+| `Seek` | Every seek is answered and a refused one leaves the running stream alone | Starting before the old stream stopped, dropping it at once, several seeks outstanding |
+| `StripedBulk` | Every frame arrives once and in order while extra stripes die or hang | No resend, primary that does not help, kept duplicates, acknowledgement never repeated |
+
+They do not cover splitting messages into frames, closing the connection, cancelling a backend request, pacing or the limits on buffered stripes. The Go and JavaScript tests do.
 
 ### 5. `RelayNoise.tla`
 
@@ -109,4 +115,3 @@ Models Noise send/recv nonce ordering (under assumed FIFO wire order and single 
 
 - Bounded liveness properties (eventual relay completion under fairness, eventual `pendingRemoval` drain)
 - Browser rebinding and per-agent share-ownership routing in `hub.go`
-- Outer/inner DRR byte-deficit fairness across asymmetric frame sizes (e.g., 512 KiB interactive vs. 64 KiB bulk)

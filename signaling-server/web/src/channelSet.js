@@ -1,160 +1,228 @@
-import { PROTOCOL_VERSION } from './multiLaneProtocol.js'
+// The page's side of the four channels: ordered, independent of each other and
+// flow controlled. docs/channels.md is the contract for both transports.
 
-const REQUIRED_LABELS = Object.freeze(['control', 'media', 'bulk'])
-const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000
+export const PROTOCOL_VERSION = 3
 
-export function createChannelSet({ handshakeTimeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS } = {}) {
-  if (!Number.isFinite(handshakeTimeoutMs) || handshakeTimeoutMs < 0) {
-    throw new RangeError('handshakeTimeoutMs must be a non-negative finite number')
-  }
-  return new BrowserChannelSet(handshakeTimeoutMs)
+export const CONTROL = 0
+export const MEDIA = 1
+export const THUMBS = 2
+export const BULK = 3
+// Hello, credit, pings and stripe setup. The application never sees it.
+export const INTERNAL = 4
+
+const NAMES = ['control', 'media', 'thumbs', 'bulk']
+// What the agent may send before the page consumed it. Control has no window.
+export const WINDOWS = [0, 4 << 20, 2 << 20, 32 << 20]
+
+const TEXT = 0x40
+const MORE = 0x80
+const CHANNEL_MASK = 0x0f
+
+// A frame fills one Noise record: 65535 bytes less the tag.
+export const MAX_FRAME = 65535 - 16
+const MAX_MESSAGE = 1 << 20
+const FRAME_OVERHEAD = 256
+const MAX_QUEUED_CONTROL = 16 << 20
+const HANDSHAKE_TIMEOUT_MS = 10_000
+
+const encoder = new TextEncoder()
+const decoder = new TextDecoder()
+
+// An error the sender's agent meant for the recipient to read.
+export class AgentError extends Error {}
+
+export function encodeFrame(channel, text) {
+  const body = encoder.encode(text)
+  if (body.length >= MAX_FRAME) throw new RangeError(`message of ${body.length} bytes is too long to send`)
+  const frame = new Uint8Array(1 + body.length)
+  frame[0] = channel | TEXT
+  frame.set(body, 1)
+  return frame
 }
 
-class BrowserChannelSet {
-  constructor(handshakeTimeoutMs) {
-    this.readyState = 'connecting'
-    this.onclose = null
-    this._channels = new Map()
-    this._settled = false
-    this._closed = false
+class Channel {
+  constructor(set, id) {
+    this._set = set
+    this._id = id
+    this._handler = null
+    this._parts = []
+    this._partBytes = 0
+    this._queue = []
+    this._busy = false
+    this._received = 0
+    this._consumed = 0
+    this._credited = 0
+  }
+
+  // Gets a string or Uint8Array at a time. The next waits for a returned promise.
+  // Messages that came before the handler was set are kept for it.
+  set onmessage(handler) {
+    this._handler = handler
+    this._deliver()
+  }
+
+  send(text) {
+    this._set._send(this._id, text)
+  }
+
+  _receive(frame) {
+    const isText = (frame[0] & TEXT) !== 0
+    const more = (frame[0] & MORE) !== 0
+    const body = frame.subarray(1)
+    this._received += body.length + FRAME_OVERHEAD
+    if (this._received - this._credited > (WINDOWS[this._id] || MAX_QUEUED_CONTROL)) {
+      throw new Error(`${NAMES[this._id]} channel was sent more than its window`)
+    }
+    if (this._parts.length > 0 && this._isText !== isText) throw new Error('message changed kind')
+    if (more && frame.length !== MAX_FRAME) throw new Error('message continues after a short frame')
+    if (this._partBytes + body.length > MAX_MESSAGE) throw new Error('message is too long')
+    this._isText = isText
+    if (more || this._parts.length > 0) {
+      this._parts.push(body)
+      this._partBytes += body.length
+      if (more) return
+    }
+    const bytes = this._parts.length > 0 ? this._join() : body
+    const cost = bytes.length + Math.max(1, Math.ceil(bytes.length / (MAX_FRAME - 1))) * FRAME_OVERHEAD
+    this._queue.push({ data: isText ? decoder.decode(bytes) : bytes, cost })
+    this._deliver()
+  }
+
+  _join() {
+    const message = new Uint8Array(this._partBytes)
+    let offset = 0
+    for (const part of this._parts) {
+      message.set(part, offset)
+      offset += part.length
+    }
+    this._parts = []
+    this._partBytes = 0
+    return message
+  }
+
+  // Stays synchronous while the handler does, which most bulk messages need for speed.
+  _deliver() {
+    while (!this._busy && this._handler && this._queue.length > 0 && !this._set.closed) {
+      const { data, cost } = this._queue.shift()
+      this._busy = true
+      let result
+      try {
+        result = this._handler(data)
+      } catch (error) {
+        this._set.fail(error)
+        return
+      }
+      if (typeof result?.then === 'function') {
+        result.then(() => {
+          this._consume(cost)
+          this._deliver()
+        }).catch((error) => this._set.fail(error))
+        return
+      }
+      this._consume(cost)
+    }
+  }
+
+  _consume(cost) {
+    this._busy = false
+    this._consumed += cost
+    const window = WINDOWS[this._id] || MAX_QUEUED_CONTROL
+    if (this._set.closed || this._consumed - this._credited < window / 8) return
+    this._credited = this._consumed
+    if (WINDOWS[this._id]) this._set._sendCredit(this._id, this._consumed)
+  }
+}
+
+// A link has send(channel, frame) and close(). It calls open() once it can send,
+// and receive() with every frame.
+export class ChannelSet {
+  constructor(link, { handshakeTimeoutMs = HANDSHAKE_TIMEOUT_MS } = {}) {
+    this._link = link
+    this._channels = NAMES.map((_, id) => new Channel(this, id))
+    ;[this.control, this.media, this.thumbs, this.bulk] = this._channels
+    this.closed = false
+    this.onclose = null // gets the error that closed it
+    this.oninternal = null // gets the link's own messages
     this.ready = new Promise((resolve, reject) => {
       this._resolveReady = resolve
       this._rejectReady = reject
     })
-    this._handshakeTimeoutMs = handshakeTimeoutMs
+    this.ready.catch(() => {}) // onclose reports it too
     this._timer = null
+    this._handshakeTimeoutMs = handshakeTimeoutMs
   }
 
-  get control() { return this._channels.get('control') ?? null }
-  get media() { return this._channels.get('media') ?? null }
-  get bulk() { return this._channels.get('bulk') ?? null }
+  // Links call this once they are talking to the agent.
+  startTimeout() {
+    this._timer ??= setTimeout(() => this.fail(new Error('The sender’s agent did not answer.')), this._handshakeTimeoutMs)
+  }
 
-  attach(label, channel) {
-    if (!REQUIRED_LABELS.includes(label)) {
-      const error = new Error(`unknown channel label: ${label}`)
-      channel?.close?.()
-      this._fail(error)
-      throw error
-    }
-    if (this._channels.has(label)) {
-      const error = new Error(`duplicate channel label: ${label}`)
-      channel?.close?.()
-      this._fail(error)
-      throw error
-    }
-    if (this._closed) {
-      channel?.close?.()
-      throw new Error('channel set is closed')
-    }
-    if (!channel || typeof channel.send !== 'function' || typeof channel.close !== 'function') {
-      const error = new TypeError(`invalid channel for ${label}`)
-      this._fail(error)
-      throw error
-    }
+  open() {
+    this.sendInternal({ type: 'hello', version: PROTOCOL_VERSION })
+  }
 
-    this._armTimeout()
+  sendInternal(message) {
+    this._send(INTERNAL, JSON.stringify(message))
+  }
 
-    this._channels.set(label, channel)
-    channel.onopen = () => this._maybeBeginHandshake()
-    channel.onclose = () => this._fail(new Error(`required channel closed: ${label}`))
-
-    if (channel.readyState === 'closed' || channel.readyState === 'closing') {
-      this._fail(new Error(`required channel is not openable: ${label}`))
-    } else {
-      this._maybeBeginHandshake()
+  receive(frame) {
+    if (this.closed) return
+    try {
+      if (frame.length === 0 || frame.length > MAX_FRAME) throw new Error(`frame of ${frame.length} bytes`)
+      const id = frame[0] & CHANNEL_MASK
+      if (id === INTERNAL) this._receiveInternal(JSON.parse(decoder.decode(frame.subarray(1))))
+      else if (id < NAMES.length) this._channels[id]._receive(frame)
+      else throw new Error(`unknown channel ${id}`)
+    } catch (error) {
+      this.fail(error)
     }
-    return channel
   }
 
   close() {
-    this._fail(new Error('channel set closed'))
+    this.fail(new Error('Connection closed'))
   }
 
   fail(error) {
-    this._fail(error instanceof Error ? error : new Error(String(error)))
-  }
-
-  _armTimeout() {
-    if (this._timer !== null || this._closed || this._settled) return
-    this._timer = setTimeout(() => this._onTimeout(), this._handshakeTimeoutMs)
-  }
-
-  _maybeBeginHandshake() {
-    if (this._closed || this.readyState !== 'connecting') return
-    if (!REQUIRED_LABELS.every((label) => this._channels.get(label)?.readyState === 'open')) return
-
-    this.readyState = 'handshaking'
-    const control = this.control
-    control.onmessage = (event) => this._handleHandshakeMessage(event?.data)
-    try {
-      control.send(JSON.stringify({ type: 'transport_hello', version: PROTOCOL_VERSION }))
-    } catch (error) {
-      this._fail(error instanceof Error ? error : new Error(String(error)))
-    }
-  }
-
-  _handleHandshakeMessage(data) {
-    if (this._closed || this._settled || this.readyState !== 'handshaking') return
-    let message
-    try {
-      message = JSON.parse(data)
-    } catch {
-      this._fail(new Error('expected transport_ready handshake message'))
-      return
-    }
-    if (message?.type === 'error' && message.scope === 'connection') {
-      const detail = typeof message.message === 'string' && message.message.length > 0
-        ? message.message
-        : 'transport handshake rejected'
-      this._fail(new Error(detail))
-      return
-    }
-    if (message?.type !== 'transport_ready') {
-      this._fail(new Error('expected transport_ready handshake message'))
-      return
-    }
-    if (message.version !== PROTOCOL_VERSION) {
-      this._fail(new Error(`incompatible transport version: ${message.version}`))
-      return
-    }
-
+    if (this.closed) return
+    this.closed = true
     clearTimeout(this._timer)
-    this.control.onmessage = null
-    this.readyState = 'open'
-    this._settled = true
-    this._resolveReady(this)
-  }
-
-  _onTimeout() {
-    const missing = REQUIRED_LABELS.filter((label) => !this._channels.has(label))
-    const waiting = REQUIRED_LABELS.filter((label) => {
-      const channel = this._channels.get(label)
-      return channel && channel.readyState !== 'open'
-    })
-    const detail = missing.length > 0
-      ? `missing required lanes: ${missing.join(', ')}`
-      : waiting.length > 0
-        ? `lanes not open: ${waiting.join(', ')}`
-        : 'transport version acknowledgement not received'
-    this._fail(new Error(`channel set timed out: ${detail}`))
-  }
-
-  _fail(error) {
-    if (this._closed) return
-    this._closed = true
-    clearTimeout(this._timer)
-    this.readyState = 'closed'
-    for (const channel of this._channels.values()) {
-      try {
-        channel.close()
-      } catch {
-        // Closing the other required lanes remains best-effort.
-      }
-    }
-    if (!this._settled) {
-      this._settled = true
-      this._rejectReady(error)
-    }
+    this._link.close()
+    this._rejectReady(error)
     this.onclose?.(error)
+  }
+
+  _receiveInternal(message) {
+    if (message.type === 'error') {
+      this.fail(new AgentError(message.message))
+    } else if (message.type === 'ready') {
+      if (message.version !== PROTOCOL_VERSION) {
+        throw new AgentError('This page and the sender’s agent have different versions. Reload the page.')
+      }
+      clearTimeout(this._timer)
+      this._resolveReady(this)
+    } else {
+      this.oninternal?.(message)
+    }
+  }
+
+  _send(channel, text) {
+    if (this.closed) throw new Error('Connection closed')
+    this._sendFrame(channel, encodeFrame(channel, text))
+  }
+
+  _sendCredit(channel, total) {
+    const frame = new Uint8Array(10)
+    frame[0] = INTERNAL
+    frame[1] = channel
+    new DataView(frame.buffer).setBigUint64(2, BigInt(total))
+    this._sendFrame(INTERNAL, frame)
+  }
+
+  _sendFrame(channel, frame) {
+    try {
+      this._link.send(channel, frame)
+    } catch (error) {
+      this.fail(error)
+    }
   }
 }

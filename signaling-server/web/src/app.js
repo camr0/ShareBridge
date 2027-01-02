@@ -1,5 +1,6 @@
-import { createDirectChannelSet, waitForDirectChannelOpen } from './directChannel.js'
-import { SecureRelayChannel } from './secureRelayChannel.js'
+import { AgentError } from './channelSet.js'
+import { DirectLink } from './directLink.js'
+import { connectRelay } from './relayLink.js'
 import { connectTransferChannel, buildDirectIceServers, decodeRelayPolicyToken } from './connectTransferChannel.js'
 import { detectDownloadSupport } from './downloadCapabilities.js'
 import {
@@ -11,136 +12,31 @@ import {
   createStreamingSink,
   createStreamingSinkFixed,
 } from './downloadSinks.js'
-import { createDownloadPipeline } from './downloadPipeline.js'
-import {
-  decodeBinaryEnvelope,
-  encodeBulkAck,
-  FRAME_FILE_CHUNK,
-  FRAME_INDEXED_FILE_CHUNK,
-  FRAME_THUMBNAIL,
-} from './binaryEnvelope.js'
-import { createBulkReorderBuffer } from './bulkReorder.js'
-import { createDirectStripeManager } from './directStripeManager.js'
+import { createDownloads } from './downloads.js'
+import { mediaWorkerReady } from './mediaWorker.js'
+import { createPreviews } from './previews.js'
 import { createGalleryController } from './gallery.js'
-import { createVideoBufferWarningMonitor } from './videoBufferWarning.js'
 import { rememberShare } from './shareReturn.js'
 import { initAccountMenu } from './accountMenu.js'
 
 // Module state
-let pc, ws, dc
-let transferChannels = null // ChannelSet with independent control, media, and bulk endpoints.
-let transferSessionEpoch = 0
-let currentTransferMode = null // 'direct' or 'relay'
+let pc, ws
+let session = null // { channels, send, downloads, previews } while connected to the agent
 let directIceServers = []
-let directStripeManager = null
 let pendingCandidates = []
 let remoteDescSet = false
 let relayQuotaExceeded = false
 let quotaPeriodEnd = null
-let activeDownload = null
-let currentBulkOperation = null
-let downloadSupportImpl = null
-let createDownloadPipelineImpl = createDownloadPipeline
-let transferClosureHandled = false
+let connectRelayImpl = connectRelay
 let requestSequence = 0
-let pendingBulkRequestId = ''
-let pendingMediaRequestId = ''
-let pendingMediaID = ''
-let pendingMediaGeneration = undefined
-const pendingEnds = { media: null, bulk: null }
-let completionTimeoutMs = 60_000
-// Allow the browser to absorb the agent's 5 MiB backpressure window plus one 64 KiB chunk
-// while the matching control header catches up.
-const EARLY_FRAME_MAX_BYTES = (5 * 1024 * 1024) + (64 * 1024)
-const EARLY_FRAME_COALESCE_BYTES = 64 * 1024
-const EARLY_FRAME_MAX_COUNT = 128
-const EARLY_FRAME_MAX_OPERATIONS = 128
-const VIDEO_SEEK_RETRIES = 2
-const VIDEO_SEEK_RETRY_MS = 1000
-let earlyFrameTtlMs = 5000
-const earlyFrames = { media: new Map(), bulk: new Map() }
-const retiredOperations = { media: new Set(), bulk: new Set() }
-const abandonedMediaRequests = new Set()
-let earlyFrameBytes = 0
-let earlyFrameCount = 0
-let earlyFrameTimer = null
 const directAttemptCancels = new WeakMap()
 
 const $ = (id) => document.getElementById(id)
-const isThenable = (v) => Boolean(v && typeof v.then === 'function')
-const nextRequestId = (scope) => `${scope}-${++requestSequence}`
-const controlEndpoint = () => transferChannels?.control ?? null
-
-function resetPendingMedia() {
-  pendingMediaRequestId = ''
-  pendingMediaID = ''
-  pendingMediaGeneration = undefined
-}
-
-function resetDownloadCounters() {
-  receivedBytes = 0
-  receivedChunkCount = 0
-  transferStartTime = 0
-}
+const nextRequestId = () => `request-${++requestSequence}`
 
 function quotaExceededMessage() {
   const periodEnd = quotaPeriodEnd ? new Date(quotaPeriodEnd).toLocaleDateString() : 'soon'
   return `Connection failed: Direct unavailable, relay blocked (quota exceeded). Resets ${periodEnd}.`
-}
-
-function releaseReorderBuffer(operation, abortError) {
-  const rb = operation?.reorderBuffer
-  if (!rb) return
-  operation.reorderBuffer = null
-  if (abortError) rb.abort(abortError)
-  else rb.close()
-}
-
-function clearActiveBulkOperation(operation, pipeline = operation?.pipeline) {
-  if (currentBulkOperation === operation) currentBulkOperation = null
-  if (currentFile?.operationId === operation?.operationId) currentFile = null
-  if (activeDownload === pipeline) activeDownload = null
-}
-
-function asChannelSet(value) {
-  if (!value || value.control) return value
-  return {
-    control: value,
-    media: value,
-    bulk: value,
-    get readyState() { return value.readyState },
-    get onopen() { return value.onopen },
-    set onopen(handler) { value.onopen = handler },
-    get onclose() { return value.onclose },
-    set onclose(handler) { value.onclose = handler },
-    close: () => value.close?.(),
-  }
-}
-
-function closeDirectStripeManager() {
-  if (!directStripeManager) return
-  const manager = directStripeManager
-  directStripeManager = null
-  try { manager.close() } catch {}
-}
-
-function activateTransferSession(value, mode) {
-  const nextChannels = asChannelSet(value)
-  if (transferChannels && transferChannels !== nextChannels) {
-    closeDirectStripeManager()
-    cleanupCurrentVideoPreview()
-    currentPreview = null
-    clearEarlyFrames()
-    activeDownload = null
-    currentFile = null
-  } else if (!nextChannels) {
-    closeDirectStripeManager()
-  }
-  transferSessionEpoch += 1
-  transferChannels = nextChannels
-  transferClosureHandled = false
-  currentTransferMode = mode
-  return transferChannels
 }
 
 const DEBUG = typeof location !== 'undefined' && (
@@ -159,9 +55,7 @@ if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
     if (DEBUG && event.data?.type === 'media_debug') {
       debugLog('media worker', JSON.stringify(event.data))
     }
-    if (event.data?.type === 'media_range_request') {
-      handleMediaRangeRequest(event.data)
-    }
+    if (event.data?.type === 'media_range_request') session?.previews.seek(event.data)
   })
 }
 
@@ -173,11 +67,7 @@ let directChannelPromise = new Promise((resolve, reject) => {
   directChannelReject = reject
 })
 
-// Download state
-let currentFile = null
-let receivedBytes = 0
-let transferStartTime = 0
-let receivedChunkCount = 0
+let downloadStartedAt = 0
 // Per-chunk DOM writes force style/layout/paint work on the receive thread; repaint progress at most this often.
 const PROGRESS_PAINT_INTERVAL_MS = 250
 let lastProgressPaintAt = 0
@@ -187,17 +77,7 @@ let currentPath = []
 let sessionCode = ''
 let galleryMode = false
 let galleryController = null
-let albumDownloadBatch = null
-let galleryAssetRequestPending = false
-let galleryPreviewRequestPending = false
-let queuedGalleryPreview = null // { id, mimeType }
-let queuedGalleryPreloadIDs = []
-let currentPreview = null
-let currentVideoPreview = null
-// { id, mediaId, generation, operationId, requestId, wireBytes, completedBytesSent, queuedSeekOffset, freshSession }
-let agentCancelsMedia = false
-
-let globalGeneration = 0  // uint32, never reset, unique across all previews
+let galleryItems = [] // the parts of the list that have arrived
 let sessionPassword = '' // Optional per-file password from the link fragment.
 
 // HMAC pre-challenge state
@@ -223,8 +103,8 @@ export function assertJoinNotActive(socket, log = debugLog) {
   throw err
 }
 
-export function isTransferChannelActive(channel) {
-  return Boolean(channel && (channel.readyState === 'open' || channel.readyState === 'connecting'))
+export function isTransferChannelActive(channels) {
+  return Boolean(channels && !channels.closed)
 }
 
 export function detachBrowserSignalingSocket(socket, log = debugLog) {
@@ -243,7 +123,6 @@ export function handleBrowserSignalingClose({ event, transferChannel, pc, resetU
   if (isTransferChannelActive(transferChannel)) {
     log('ignoring browser signaling WebSocket close after transfer channel became active', {
       code: event?.code, reason: event?.reason, wasClean: event?.wasClean,
-      transferMode: currentTransferMode, channelReadyState: transferChannel?.readyState,
     })
     return false
   }
@@ -275,37 +154,26 @@ export function initializeIceConfigTransport({
 
   directIceServers = buildDirectIceServers(msg.ice_servers ?? [])
   const peer = createPeerConnection({ iceServers: directIceServers })
-  const directSet = createDirectChannelSet()
+  const link = new DirectLink({ iceServers: directIceServers, onClose: () => peer.close() })
   let directAttemptActive = true
-  let directFailureReported = false
-  const reportDirectFailure = (error) => {
-    if (!directAttemptActive || directFailureReported) return
-    directFailureReported = true
-    onDirectFailure(error)
-  }
   directAttemptCancels.set(peer, (reason) => {
     if (!directAttemptActive) return
     directAttemptActive = false
     debugLog('cancelling direct attempt', { reason })
-    directSet.close()
-    peer.close()
+    link.channels.close()
   })
-  directSet.ready
-    .then((set) => (directAttemptActive ? onDirectChannel(set) : set.close()))
-    .catch(reportDirectFailure)
+  link.channels.ready.then(onDirectChannel, (error) => {
+    if (directAttemptActive) onDirectFailure(error)
+  })
 
   peer.onicecandidate = (e) => {
     if (e.candidate) ws.send(JSON.stringify({ type: 'ice_candidate', candidate: e.candidate.toJSON() }))
   }
-  peer.ondatachannel = (e) => {
-    dc = e.channel
-    debugLog('received RTCDataChannel from direct peer', { label: dc.label })
-    try { directSet.accept(dc) } catch (error) { reportDirectFailure(error) }
-  }
+  peer.ondatachannel = (e) => link.accept(e.channel)
   peer.onconnectionstatechange = () => {
     debugLog('RTCPeerConnection state change', peer.connectionState)
     if (peer.connectionState === 'failed' || peer.connectionState === 'closed') {
-      reportDirectFailure(new Error(`PeerConnection ${peer.connectionState}`))
+      link.channels.fail(new Error(`PeerConnection ${peer.connectionState}`))
     }
   }
 
@@ -332,7 +200,6 @@ const CONNECT_STATUS_MESSAGES = {
 export function installSessionMessageHandler({
   updateStatus,
   connectTransferChannel: connectTransfer,
-  requestFileList,
   applyConnectionBadge: applyBadge,
   decodeRelayPolicyToken: decodeToken,
   hideSection,
@@ -353,20 +220,19 @@ export function installSessionMessageHandler({
           relayPolicy.relayOnly = msg.relay_only
           relayPolicy.relayAllowed = msg.relay_allowed
 
-          const directConnect = async () => waitForDirectChannelOpen(await directChannelPromise)
+          const directConnect = () => directChannelPromise
           const relayConnect = async () => {
             const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
-            const relayChannel = new SecureRelayChannel({
+            const channels = await connectRelayImpl({
               relayURL: `${protocol}//${location.host}/ws/relay`,
               relayToken: msg.token,
               expectedStaticPub: hexToBytes(relayPolicy.expectedStaticPubHex),
             })
-            await relayChannel.start()
             if (isExpired()) {
-              relayChannel.close()
+              channels.close()
               throw new Error('Share expired')
             }
-            return relayChannel
+            return channels
           }
 
           if (relayPolicy.relayOnly && !relayPolicy.relayAllowed) onPhase('connecting-relay')
@@ -394,17 +260,14 @@ export function installSessionMessageHandler({
             throw err
           }
 
-          activateTransferSession(result.channel, result.mode)
           if (result.mode === 'relay') onCancelDirect('relay selected')
-          attachTransferChannel({
-            channel: transferChannels,
+          openSession({
+            channels: result.channel,
             mode: result.mode,
             updateStatus,
             hideSection,
             showSection,
-            requestFileList,
             applyConnectionBadge: applyBadge,
-            onClose: handleTransferClosure,
             isGalleryMode,
           })
           break
@@ -420,105 +283,76 @@ function hexToBytes(hex) {
   return bytes
 }
 
-function attachTransferChannel({
-  channel,
-  mode,
-  updateStatus,
-  hideSection,
-  showSection = () => {},
-  requestFileList,
-  applyConnectionBadge,
-  onClose,
-  isGalleryMode = () => galleryMode,
-  iceServers = directIceServers,
-  createPeerConnection,
-}) {
-  let opened = false
-  const sessionEpoch = transferSessionEpoch
-  const isCurrentSession = () => transferChannels === channel && transferSessionEpoch === sessionEpoch
-  let controlChain = Promise.resolve()
-  let mediaChain = Promise.resolve()
-  let bulkChain = null
+// Everything from here on is the same for direct and relay. The mode is only shown.
+function openSession({ channels, mode, updateStatus, hideSection, showSection, applyConnectionBadge, isGalleryMode }) {
+  const gallery = isGalleryMode() ? ensureGalleryController() : null
+  const send = (message) => { if (!channels.closed) channels.control.send(JSON.stringify(message)) }
+  const current = {
+    channels,
+    send,
+    downloads: createDownloads({ send, nextRequestId, getSupport: getDownloadSupport, createSink: buildDownloadSink, view: downloadView }),
+    previews: createPreviews({
+      send,
+      nextRequestId,
+      gallery,
+      workerReady: mediaWorkerReady,
+      postToWorker: (message) => navigator.serviceWorker?.controller?.postMessage(DEBUG ? { ...message, debug: true } : message),
+      onError: (message) => updateStatus('Error: ' + message),
+      showWarning: showVideoBufferWarning,
+      hideWarning: hideVideoBufferWarning,
+    }),
+  }
+  session = current
+  galleryItems = []
+  channels.onclose = (error) => { if (session === current) closeSession(error) }
+  if (channels.closed) return closeSession(new Error('Connection closed'))
 
-  const handleLaneError = (err) => {
-    if (!isCurrentSession()) return
-    console.error('[secure-relay] transfer message handler error:', err)
-    channel.close?.()
+  debugLog('transfer session open', { mode })
+  updateStatus('Transfer channel open!')
+  hideSection('join-section')
+  hideSection('password-section')
+  applyConnectionBadge({ mode })
+  if (isGalleryMode()) {
+    showSection('gallery-section')
+    updateStatus('Loading gallery...')
+  } else {
+    current.downloads.list('')
   }
+  ws = detachBrowserSignalingSocket(ws)
 
-  const dispatchBulkMessage = (event) => {
-    if (!isCurrentSession()) return
-    const run = () => processBulkMessage(event, { isCurrentSession })
-    const track = (promise) => {
-      const chained = promise.catch(handleLaneError).finally(() => {
-        if (bulkChain === chained) bulkChain = null
-      })
-      bulkChain = chained
-    }
-    if (!bulkChain) {
-      try {
-        const pending = run()
-        if (isThenable(pending)) track(pending)
-      } catch (err) {
-        handleLaneError(err)
-      }
-      return
-    }
-    track(bulkChain.then(() => isCurrentSession() && run()))
-  }
+  channels.control.onmessage = handleControlMessage
+  channels.media.onmessage = current.previews.handleMessage
+  channels.thumbs.onmessage = (data) => gallery?.handleThumbnailMessage(data)
+  channels.bulk.onmessage = current.downloads.handleMessage
+}
 
-  let stripeManager = null
-  if (mode === 'direct') {
-    closeDirectStripeManager()
-    stripeManager = createDirectStripeManager({
-      controlChannel: channel.control,
-      primaryBulkChannel: channel.bulk,
-      iceServers,
-      onBulkMessage: dispatchBulkMessage,
-      ...(createPeerConnection ? { createPeerConnection } : {}),
-    })
-    directStripeManager = stripeManager
-  }
+function closeSession(error) {
+  const { downloads, previews } = session
+  const wasDownloading = downloads.busy
+  session = null
+  debugLog('transfer session closed', error)
+  downloads.stop()
+  previews.stop()
+  const reason = error instanceof AgentError ? error.message : 'Connection closed'
+  updateStatus(reason)
+  // The list stays to show what became of the download.
+  if (wasDownloading) showDisconnected(reason)
+  else resetUI(reason)
+}
 
-  const handleOpen = () => {
-    if (opened || !isCurrentSession()) return
-    opened = true
-    debugLog('transfer channel opened', { mode, readyState: channel.readyState })
-    updateStatus('Transfer channel open!')
-    hideSection('join-section')
-    hideSection('password-section')
-    applyConnectionBadge({ mode })
-    stripeManager?.start()
-    if (isGalleryMode()) {
-      ensureGalleryController()
-      showSection('gallery-section')
-      updateStatus('Loading gallery...')
-    } else {
-      requestFileList(channel.control, '')
-    }
-    ws = detachBrowserSignalingSocket(ws)
+function handleControlMessage(data) {
+  const message = JSON.parse(data)
+  switch (message.type) {
+    case 'thumbnail_list':
+      galleryItems.push(...message.items)
+      if (message.more) break
+      galleryController?.handleThumbnailList({ ...message, items: galleryItems })
+      updateStatus('')
+      break
+    case 'error':
+      updateStatus(message.message)
+      break
   }
-
-  channel.onopen = handleOpen
-  channel.control.onmessage = (event) => {
-    if (!isCurrentSession()) return
-    controlChain = controlChain.then(() => isCurrentSession() && handleControlMessage(event, { isCurrentSession })).catch(handleLaneError)
-  }
-  channel.media.onmessage = (event) => {
-    if (!isCurrentSession()) return
-    mediaChain = mediaChain.then(() => isCurrentSession() && handleMediaMessage(event, { isCurrentSession })).catch(handleLaneError)
-  }
-  channel.bulk.onmessage = dispatchBulkMessage
-  channel.onclose = () => {
-    if (transferChannels && transferChannels !== channel) return
-    if (stripeManager && directStripeManager === stripeManager) closeDirectStripeManager()
-    releaseReorderBuffer(currentBulkOperation, new Error('transfer channel closed'))
-    debugLog('transfer channel closed', { mode, currentFile: currentFile?.name || null, receivedBytes, receivedChunkCount })
-    updateStatus('Connection closed')
-    void Promise.resolve(onClose()).catch((err) => console.error('[secure-relay] transfer close handler error:', err))
-  }
-
-  if (channel.readyState === 'open') handleOpen()
 }
 
 const updateStatus = (msg) => { $('status').textContent = msg }
@@ -611,7 +445,6 @@ function join() {
   const sessionHandler = installSessionMessageHandler({
     updateStatus,
     connectTransferChannel,
-    requestFileList,
     applyConnectionBadge: ({ mode }) => applyConnectionBadge({
       statusContainer: $('connection-status'),
       badge: $('connection-type'),
@@ -652,8 +485,8 @@ function join() {
             onDirectChannel: (directChannel) => directChannelResolve(directChannel),
             onDirectFailure: () => {
               joinError(relayQuotaExceeded ? quotaExceededMessage() : 'Connection closed')
-              directChannelReject?.(new Error('PeerConnection failed'))
-              void handleTransferClosure()
+              directChannelReject(new Error('PeerConnection failed'))
+              resetUI()
             },
           })
           break
@@ -710,18 +543,18 @@ function join() {
         directChannelReject(err)
         return
       }
-      if (!isTransferChannelActive(transferChannels)) {
+      if (!isTransferChannelActive(session?.channels)) {
         joinError(relayQuotaExceeded ? quotaExceededMessage() : err.message || 'Connection failed')
       }
     }
   }
 
   ws.onerror = (event) => {
-    if (isTransferChannelActive(transferChannels)) return
+    if (isTransferChannelActive(session?.channels)) return
     debugLog('browser signaling WebSocket error', event)
     joinError(relayQuotaExceeded ? quotaExceededMessage() : 'WebSocket error')
   }
-  ws.onclose = (event) => handleBrowserSignalingClose({ event, transferChannel: transferChannels, pc, resetUI, log: debugLog })
+  ws.onclose = (event) => handleBrowserSignalingClose({ event, transferChannel: session?.channels, pc, resetUI, log: debugLog })
 }
 
 async function computeHMAC(password, nonce) {
@@ -926,530 +759,6 @@ async function handleAccessMessage(msg) {
   $(needAgent ? 'agent-password' : 'password-input').focus()
 }
 
-async function handleControlMessage(event, { isCurrentSession = () => true } = {}) {
-  if (isBinaryTransferData(event?.data)) throw new Error('control lane received binary data')
-  const msg = JSON.parse(event.data)
-  // Older agents reject this optional message. Keep the share open for retry.
-  if (currentTransferMode === 'relay' && msg.type === 'error' && msg.scope === 'connection' &&
-      msg.message === 'unknown message type: bulk_cancel' && !msg.request_id) return
-  if (directStripeManager?.handleControlMessage(msg)) return
-  switch (msg.type) {
-    case 'file_list':
-      renderFileList(msg.files)
-      break
-    case 'thumbnail_list':
-      agentCancelsMedia = msg.media_cancel === true
-      ensureGalleryController()
-      galleryController?.handleThumbnailList(msg)
-      if (msg.thumbnailMode === 'pull-v1') updateStatus('')
-      break
-    case 'thumbnail_complete':
-      galleryController?.handleThumbnailComplete(msg)
-      updateStatus('')
-      break
-    case 'thumbnail_batch_complete':
-      galleryController?.handleThumbnailBatchComplete(msg)
-      break
-    case 'file_header': {
-      if (!acceptHeader(msg, 'bulk')) return
-      const startup = startDownload({ ...msg, operationId: msg.operation_id, requestId: msg.request_id })
-      await drainEarlyFrames('bulk', msg.operation_id)
-      if (!isCurrentSession()) return
-      await startup
-      break
-    }
-    case 'asset_preview_header':
-      if (abandonedMediaRequests.delete(msg.request_id)) {
-        retireOperation('media', msg.operation_id)
-        discardEarlyOperation('media', msg.operation_id)
-        return
-      }
-      if (!acceptHeader(msg, 'media')) return
-      if (msg.mimeType?.startsWith('video/')) startVideoPreview(msg)
-      else startGalleryPreview(msg)
-      await drainEarlyFrames('media', msg.operation_id)
-      if (!isCurrentSession()) return
-      if (msg.mimeType?.startsWith('video/')) flushQueuedVideoSeek(currentVideoPreview)
-      break
-    case 'asset_preview_end':
-      if (!matchesCurrentMedia(msg)) return
-      if (shouldDeferEnd('media', msg)) {
-        deferOperationEnd('media', msg)
-        return
-      }
-      if (!currentVideoPreview) retireOperation('media', msg.operation_id)
-      else currentVideoPreview.completedBytesSent = BigInt(msg.bytes_sent)
-      completeGalleryPreview(msg)
-      break
-    case 'chunk_end':
-      await handleBulkChunkEnd(msg, isCurrentSession)
-      break
-    case 'album_download_complete':
-      completeAlbumDownload(msg)
-      break
-    case 'error':
-      await handleError(msg)
-      break
-    default:
-      debugLog('unhandled transfer message type', { type: msg.type })
-      break
-  }
-}
-
-function parseEndBytesSent(msg, checkSafeInt) {
-  if (typeof msg.bytes_sent !== 'string' || !/^(0|[1-9][0-9]*)$/.test(msg.bytes_sent)) {
-    failTransferProtocol('end bytes_sent must be a nonnegative decimal string')
-  }
-  const expected = BigInt(msg.bytes_sent)
-  if (expected > 0xffffffffffffffffn) failTransferProtocol('end bytes_sent exceeds uint64')
-  if (checkSafeInt && expected > BigInt(Number.MAX_SAFE_INTEGER)) {
-    failTransferProtocol('end bytes_sent exceeds browser safe integer range')
-  }
-  return expected
-}
-
-async function finalizeBulkEnd(operation, msg, expectedBytes) {
-  releaseReorderBuffer(operation)
-  retireOperation('bulk', msg.operation_id)
-  operation.completedBytesSent = expectedBytes
-  currentFile.completedBytesSent = expectedBytes
-  await completeDownload(operation, bulkCompletionSize(operation, msg.bytes_sent))
-}
-
-async function handleBulkChunkEnd(msg, isCurrentSession) {
-  if (!matchesCurrentBulk(msg)) return
-  const operation = currentBulkOperation
-  if (!operation || operation.operationId !== msg.operation_id) return
-
-  if (operation.reorderBuffer && typeof msg.total_chunks === 'number') {
-    if (!Number.isSafeInteger(msg.total_chunks) || msg.total_chunks < 0) {
-      failTransferProtocol('end total_chunks must be a nonnegative safe integer')
-    }
-    const expectedBytes = parseEndBytesSent(msg, Boolean(operation.header?.batch_id))
-    deferOperationEnd('bulk', msg, { awaitingReorder: true })
-    try {
-      await operation.reorderBuffer.waitForTotalChunks(msg.total_chunks)
-    } catch {
-      return
-    }
-    clearCompletionTimeout('bulk', msg.operation_id)
-    if (!isCurrentSession() || !isCurrentBulkOperation(operation) || !matchesCurrentBulk(msg)) return
-    const received = flushBulkWireBytes(operation)
-    if (received !== expectedBytes) {
-      failTransferProtocol(received > expectedBytes
-        ? 'operation received more bytes than bytes_sent'
-        : 'operation received fewer bytes than bytes_sent')
-    }
-    await finalizeBulkEnd(operation, msg, expectedBytes)
-    return
-  }
-
-  if (shouldDeferEnd('bulk', msg)) {
-    deferOperationEnd('bulk', msg)
-    return
-  }
-  await finalizeBulkEnd(operation, msg, BigInt(msg.bytes_sent))
-}
-
-async function handleMediaMessage(event, context) {
-  if (!isBinaryTransferData(event?.data)) throw new Error('media lane received text data')
-  const frame = decodeBinaryEnvelope(event.data)
-  if (frame.type === FRAME_THUMBNAIL) {
-    galleryController?.handleThumbnailData(frame.index, frame.payload)
-    return
-  }
-  if (frame.type !== FRAME_FILE_CHUNK) throw new Error('media lane received unsupported frame kind')
-  await routeOrBufferFrame('media', frame, context)
-}
-
-function processBulkMessage(event, context) {
-  if (!isBinaryTransferData(event?.data)) throw new Error('bulk lane received text data')
-  const frame = decodeBinaryEnvelope(event.data)
-  if (frame.type !== FRAME_FILE_CHUNK && frame.type !== FRAME_INDEXED_FILE_CHUNK) {
-    throw new Error('bulk lane received non-chunk frame')
-  }
-  if (frame.generation !== 0) throw new Error('bulk chunk generation must be zero')
-  return routeOrBufferBulkFrame(frame, context)
-}
-
-async function handleBulkMessage(event, context) {
-  return processBulkMessage(event, context)
-}
-
-// Compatibility entry point retained for focused tests; production installs lane-specific handlers.
-async function handleTransferMessage(event) {
-  if (!isBinaryTransferData(event?.data)) return handleControlMessage(event)
-  const frame = decodeBinaryEnvelope(event.data)
-  if (frame.type === FRAME_THUMBNAIL) return handleMediaMessage(event)
-  if (frame.type === FRAME_INDEXED_FILE_CHUNK || frame.operationId === currentFile?.operationId) {
-    return handleBulkMessage(event)
-  }
-  return handleMediaMessage(event)
-}
-
-function canonicalOperationId(value) {
-  if (typeof value !== 'string' || !/^[1-9][0-9]*$/.test(value)) return null
-  try {
-    const operation = BigInt(value)
-    return operation <= 0xffffffffffffffffn ? operation.toString(10) : null
-  } catch {
-    return null
-  }
-}
-
-function acceptHeader(msg, scope) {
-  const operationId = canonicalOperationId(msg.operation_id)
-  if (!operationId || msg.operation_id !== operationId) return false
-  if (scope === 'bulk' && (msg.batch_id !== undefined || isAlbumDownloadActive())) {
-    return acceptAlbumHeader(msg, operationId)
-  }
-  const pending = scope === 'bulk' ? pendingBulkRequestId : pendingMediaRequestId
-  const current = scope === 'bulk' ? currentFile : (currentVideoPreview || currentPreview)
-  if (!pending || msg.request_id !== pending) return false
-  if (scope === 'media' && (msg.id !== pendingMediaID ||
-    (pendingMediaGeneration !== undefined && msg.generation !== pendingMediaGeneration))) return false
-  if (current?.operationId && current.operationId !== operationId) {
-    retireOperation(scope, current.operationId)
-  }
-  if (scope === 'bulk') pendingBulkRequestId = ''
-  else resetPendingMedia()
-  clearCompletionTimeout(scope)
-  return true
-}
-
-function acceptAlbumHeader(msg, operationId) {
-  const batch = albumDownloadBatch
-  if (!batch || batch.terminalState || retiredOperations.bulk.has(operationId)) return false
-  if (msg.batch_id !== batch.batchId || msg.request_id !== batch.batchId) return false
-  if (!Number.isInteger(msg.part_index) || !Number.isInteger(msg.part_count) ||
-    msg.part_index < 1 || msg.part_count < 1 || msg.part_index > msg.part_count) return false
-  if (msg.part_index !== batch.partIndex + 1 || (batch.partCount && msg.part_count !== batch.partCount)) return false
-  if (currentBulkOperation || currentFile) return false
-  if (msg.part_index === 1 ? pendingBulkRequestId !== batch.batchId : Boolean(pendingBulkRequestId)) return false
-  pendingBulkRequestId = ''
-  batch.partCount = msg.part_count
-  batch.acknowledgedOperationId = ''
-  clearCompletionTimeout('bulk')
-  return true
-}
-
-function retireOperation(scope, operationId) {
-  if (!operationId) return
-  retiredOperations[scope].add(operationId)
-  if (retiredOperations[scope].size > 64) retiredOperations[scope].delete(retiredOperations[scope].values().next().value)
-}
-
-function matchesCurrentBulk(msg) {
-  return Boolean(currentFile && msg.operation_id === currentFile.operationId && msg.request_id === currentFile.requestId)
-}
-
-function matchesCurrentMedia(msg) {
-  const current = currentVideoPreview || currentPreview
-  return Boolean(current && msg.operation_id === current.operationId &&
-    msg.request_id === current.requestId &&
-    (msg.generation === undefined || msg.generation === (current.generation ?? 0)))
-}
-
-function flushBulkWireBytes(operation) {
-  if (!operation?.wireBytesPending) return operation?.wireBytes ?? 0n
-  operation.wireBytes += BigInt(operation.wireBytesPending)
-  operation.wireBytesPending = 0
-  if (currentFile?.operationId === operation.operationId) currentFile.wireBytes = operation.wireBytes
-  return operation.wireBytes
-}
-
-function recordBulkWireBytes(operation, byteLength) {
-  operation.wireBytesPending = (operation.wireBytesPending ?? 0) + byteLength
-  if (operation.completedBytesSent !== undefined || operation.wireBytesPending >= 0x40000000) {
-    const nextWireBytes = flushBulkWireBytes(operation)
-    if (operation.completedBytesSent !== undefined && nextWireBytes > operation.completedBytesSent) {
-      failTransferProtocol('operation received bytes after its declared end')
-    }
-  }
-}
-
-function sendBulkAckFrame(operationId, nextIndex, uniqueBytes) {
-  const frame = encodeBulkAck(operationId, nextIndex, uniqueBytes)
-  if (directStripeManager) {
-    directStripeManager.sendBulkAck(frame)
-    return
-  }
-  const bulk = transferChannels?.bulk
-  if (!bulk || bulk.readyState !== 'open') return
-  try {
-    if (typeof bulk.sendBinary === 'function') bulk.sendBinary(frame)
-    else bulk.send(frame)
-  } catch {}
-}
-
-function getOrCreateBulkReorderBuffer(operation) {
-  if (operation.reorderBuffer) return operation.reorderBuffer
-  operation.reorderBuffer = createBulkReorderBuffer({
-    operationId: operation.operationId,
-    onChunk: (payload) => {
-      if (!isCurrentBulkOperation(operation)) return undefined
-      recordBulkWireBytes(operation, payload.byteLength)
-      return appendChunk(payload, operation)
-    },
-    onAck: (nextIndex, uniqueBytes) => {
-      if (isCurrentBulkOperation(operation)) sendBulkAckFrame(operation.operationId, nextIndex, uniqueBytes)
-    },
-  })
-  return operation.reorderBuffer
-}
-
-function routeOrBufferBulkFrame(frame, { isCurrentSession = () => true } = {}) {
-  if (!currentFile || currentFile.operationId !== frame.operationId) {
-    if (!retiredOperations.bulk.has(frame.operationId)) bufferEarlyFrame('bulk', frame)
-    return undefined
-  }
-  const operation = currentBulkOperation
-  if (!operation || operation.operationId !== frame.operationId) return undefined
-
-  const isIndexed = frame.type === FRAME_INDEXED_FILE_CHUNK
-  if (pendingEnds.bulk) refreshCompletionTimeout('bulk', frame.operationId)
-
-  let pending
-  if (isIndexed) {
-    pending = getOrCreateBulkReorderBuffer(operation).push(frame.chunkIndex, frame.payload)
-  } else {
-    recordBulkWireBytes(operation, frame.payload.byteLength)
-    pending = appendChunk(frame.payload, operation)
-  }
-
-  const finish = () => {
-    if (isCurrentSession() && isCurrentBulkOperation(operation) && pendingEnds.bulk && (!isIndexed || !pendingEnds.bulk.awaitingReorder)) {
-      return completeDeferredEnd('bulk')
-    }
-    return undefined
-  }
-  return isThenable(pending) ? pending.then(finish) : finish()
-}
-
-async function routeOrBufferFrame(lane, frame, context = {}) {
-  if (lane === 'bulk') return routeOrBufferBulkFrame(frame, context)
-  const current = currentVideoPreview || currentPreview
-  if (!current || current.operationId !== frame.operationId) {
-    if (!retiredOperations[lane].has(frame.operationId)) bufferEarlyFrame(lane, frame)
-    return
-  }
-  if (frame.generation !== (current.generation ?? 0)) return
-  if (currentVideoPreview) {
-    const nextWireBytes = (currentVideoPreview.wireBytes ?? 0n) + BigInt(frame.payload.byteLength)
-    if (currentVideoPreview.completedBytesSent !== undefined && nextWireBytes > currentVideoPreview.completedBytesSent) {
-      failTransferProtocol('operation received bytes after its declared end')
-    }
-    navigator.serviceWorker?.controller?.postMessage({
-      mediaId: currentVideoPreview.mediaId,
-      chunk: frame.payload,
-      generation: frame.generation,
-    })
-    currentVideoPreview.wireBytes = nextWireBytes
-  } else {
-    currentPreview.chunks.push(frame.payload)
-    currentPreview.bytes += frame.payload.byteLength
-    currentPreview.wireBytes += BigInt(frame.payload.byteLength)
-  }
-  refreshCompletionTimeout('media', frame.operationId)
-  await completeDeferredEnd('media')
-}
-
-function shouldDeferEnd(lane, msg) {
-  const expected = parseEndBytesSent(msg, lane === 'bulk' && Boolean(currentBulkOperation?.header?.batch_id))
-  const received = lane === 'bulk'
-    ? flushBulkWireBytes(currentBulkOperation)
-    : ((currentVideoPreview || currentPreview)?.wireBytes ?? 0n)
-  if (received > expected) failTransferProtocol('operation received more bytes than bytes_sent')
-  return received < expected
-}
-
-function bulkCompletionSize(operation, bytesSent) {
-  if (!operation?.header?.batch_id) return operation?.header?.size
-  const bytes = BigInt(bytesSent)
-  if (bytes > BigInt(Number.MAX_SAFE_INTEGER)) failTransferProtocol('end bytes_sent exceeds browser safe integer range')
-  return Number(bytes)
-}
-
-function failTransferProtocol(message) {
-  transferChannels?.close?.()
-  throw new Error(message)
-}
-
-async function completeDeferredEnd(lane) {
-  const pending = pendingEnds[lane]
-  const msg = pending?.msg
-  if (!msg || pending?.awaitingReorder) return
-  if (lane === 'bulk' && currentBulkOperation?.reorderBuffer && typeof msg.total_chunks === 'number') {
-    if (currentBulkOperation.reorderBuffer.getStats().nextIndex < msg.total_chunks) return
-  }
-  if (shouldDeferEnd(lane, msg)) return
-  clearCompletionTimeout(lane, msg.operation_id)
-  if (lane === 'bulk') {
-    if (!matchesCurrentBulk(msg)) return
-    const operation = currentBulkOperation
-    if (!operation || operation.operationId !== msg.operation_id) return
-    await finalizeBulkEnd(operation, msg, BigInt(msg.bytes_sent))
-    return
-  }
-  if (!matchesCurrentMedia(msg)) return
-  if (!currentVideoPreview) retireOperation('media', msg.operation_id)
-  else currentVideoPreview.completedBytesSent = BigInt(msg.bytes_sent)
-  completeGalleryPreview(msg)
-}
-
-function deferOperationEnd(lane, msg, { awaitingReorder = false } = {}) {
-  clearCompletionTimeout(lane)
-  const sessionEpoch = transferSessionEpoch
-  const channels = transferChannels
-  const timer = setTimeout(() => {
-    if (transferSessionEpoch !== sessionEpoch || transferChannels !== channels) return
-    if (pendingEnds[lane]?.msg !== msg) return
-    pendingEnds[lane] = null
-    void failIncompleteOperation(lane, msg)
-  }, completionTimeoutMs)
-  timer.unref?.()
-  pendingEnds[lane] = { msg, timer, awaitingReorder }
-}
-
-function clearCompletionTimeout(lane, operationId) {
-  const pending = pendingEnds[lane]
-  if (!pending || (operationId && pending.msg.operation_id !== operationId)) return
-  clearTimeout(pending.timer)
-  pendingEnds[lane] = null
-}
-
-function refreshCompletionTimeout(lane, operationId) {
-  const pending = pendingEnds[lane]
-  if (!pending || pending.msg.operation_id !== operationId) return
-  deferOperationEnd(lane, pending.msg, { awaitingReorder: Boolean(pending.awaitingReorder) })
-}
-
-async function failIncompleteOperation(lane, msg) {
-  const sessionEpoch = transferSessionEpoch
-  const channels = transferChannels
-  if (lane === 'bulk') {
-    if (!matchesCurrentBulk(msg)) return
-    const operation = currentBulkOperation
-    if (!operation || operation.operationId !== msg.operation_id) return
-    const err = new Error('Transfer ended before all bytes arrived')
-    releaseReorderBuffer(operation, err)
-    retireOperation('bulk', msg.operation_id)
-    const pipeline = operation.pipeline
-    if (pipeline?.fail) await pipeline.fail('incomplete-transfer', err.message)
-    if (transferSessionEpoch !== sessionEpoch || transferChannels !== channels) return
-    discardBulkOperation(operation)
-    clearActiveBulkOperation(operation, pipeline)
-    updateStatus('Transfer failed')
-    return
-  }
-  if (!matchesCurrentMedia(msg)) return
-  retireOperation('media', msg.operation_id)
-  if (currentVideoPreview) cleanupCurrentVideoPreview()
-  else currentPreview = null
-  galleryPreviewRequestPending = false
-  updateStatus('Error: preview ended before all bytes arrived')
-}
-
-function clearEarlyFrameTimerIfEmpty() {
-  if (earlyFrameCount === 0 && earlyFrameTimer !== null) {
-    clearTimeout(earlyFrameTimer)
-    earlyFrameTimer = null
-  }
-}
-
-function bufferEarlyFrame(lane, frame, now = Date.now()) {
-  pruneEarlyFrames(now)
-  const entries = earlyFrames[lane].get(frame.operationId) ?? []
-  const last = entries[entries.length - 1]
-  const canCoalesce = Boolean(last?.buffer &&
-    frame.type !== FRAME_INDEXED_FILE_CHUNK &&
-    last.frame.type === frame.type &&
-    last.frame.generation === frame.generation &&
-    last.length + frame.payload.byteLength <= EARLY_FRAME_COALESCE_BYTES)
-  const isNewOperation = !earlyFrames[lane].has(frame.operationId)
-  if (frame.payload.byteLength + earlyFrameBytes > EARLY_FRAME_MAX_BYTES ||
-    (!canCoalesce && earlyFrameCount >= EARLY_FRAME_MAX_COUNT) ||
-    (isNewOperation && (earlyFrames.media.size + earlyFrames.bulk.size) >= EARLY_FRAME_MAX_OPERATIONS)) {
-    failTransferProtocol('early frame buffer limit exceeded')
-  }
-  if (canCoalesce) {
-    last.buffer.set(frame.payload, last.length)
-    last.length += frame.payload.byteLength
-    last.frame.payload = last.buffer.subarray(0, last.length)
-    last.receivedAt = now
-  } else {
-    const buffer = frame.type !== FRAME_INDEXED_FILE_CHUNK && frame.payload.byteLength < EARLY_FRAME_COALESCE_BYTES
-      ? new Uint8Array(EARLY_FRAME_COALESCE_BYTES)
-      : null
-    if (buffer) buffer.set(frame.payload)
-    entries.push({
-      frame: buffer ? { ...frame, payload: buffer.subarray(0, frame.payload.byteLength) } : frame,
-      receivedAt: now,
-      buffer,
-      length: frame.payload.byteLength,
-    })
-    earlyFrameCount += 1
-  }
-  earlyFrames[lane].set(frame.operationId, entries)
-  earlyFrameBytes += frame.payload.byteLength
-  armEarlyFrameTimer()
-}
-
-function pruneEarlyFrames(now = Date.now()) {
-  let expired = false
-  for (const lane of ['media', 'bulk']) {
-    for (const [operationId, entries] of earlyFrames[lane]) {
-      const kept = entries.filter((entry) => {
-        if (now - entry.receivedAt <= earlyFrameTtlMs) return true
-        earlyFrameBytes -= entry.frame.payload.byteLength
-        earlyFrameCount -= 1
-        expired = true
-        return false
-      })
-      if (kept.length) earlyFrames[lane].set(operationId, kept)
-      else earlyFrames[lane].delete(operationId)
-    }
-  }
-  if (expired) failTransferProtocol('early frame expired before control header')
-}
-
-function armEarlyFrameTimer() {
-  if (earlyFrameTimer !== null) return
-  const sessionEpoch = transferSessionEpoch
-  const channels = transferChannels
-  earlyFrameTimer = setTimeout(() => {
-    earlyFrameTimer = null
-    if (transferSessionEpoch !== sessionEpoch || transferChannels !== channels || earlyFrameCount === 0) return
-    clearEarlyFrames()
-    transferChannels?.close?.()
-  }, earlyFrameTtlMs + 1)
-  earlyFrameTimer.unref?.()
-}
-
-async function drainEarlyFrames(lane, operationId) {
-  const entries = earlyFrames[lane].get(operationId) ?? []
-  earlyFrames[lane].delete(operationId)
-  const pending = []
-  for (const entry of entries) {
-    earlyFrameBytes -= entry.frame.payload.byteLength
-    earlyFrameCount -= 1
-    if (lane === 'bulk') {
-      const res = routeOrBufferBulkFrame(entry.frame)
-      if (isThenable(res)) pending.push(res)
-    } else {
-      await routeOrBufferFrame(lane, entry.frame)
-    }
-  }
-  clearEarlyFrameTimerIfEmpty()
-  if (pending.length) await Promise.all(pending)
-}
-
-function isBinaryTransferData(data) {
-  return data instanceof ArrayBuffer ||
-    ArrayBuffer.isView(data) ||
-    Object.prototype.toString.call(data) === '[object ArrayBuffer]'
-}
-
 const FOLDER_ICON = '<svg class="ic file-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3.5 7.5A2.5 2.5 0 0 1 6 5h4l2 2.5h6A2.5 2.5 0 0 1 20.5 10v6.5A2.5 2.5 0 0 1 18 19H6a2.5 2.5 0 0 1-2.5-2.5Z"/></svg>'
 const FILE_ICON = '<svg class="ic file-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M7 3.5h6l4.5 4.5v11.5a1.5 1.5 0 0 1-1.5 1.5H7A1.5 1.5 0 0 1 5.5 19.5v-14A2 2 0 0 1 7 3.5Z"/><path d="M13 3.5V8h4.5"/></svg>'
 
@@ -1510,27 +819,17 @@ function getFileItem(name) {
   return document.querySelector(`.file-item[data-name="${escapedName}"]`)
 }
 
-function acquireBulkControl(includeGalleryAsset = false) {
-  if (activeDownload || currentBulkOperation || pendingBulkRequestId || isAlbumDownloadActive() ||
-    (includeGalleryAsset && galleryAssetRequestPending)) {
-    updateStatus('Download in progress, please wait')
-    return null
-  }
-  const control = controlEndpoint()
-  if (!control) {
+function requestDownload(message, options) {
+  if (!session) {
     updateStatus('Connection closed')
-    return null
+    return false
   }
-  return control
+  if (session.downloads.request(message, options)) return true
+  if (session) updateStatus('Download in progress, please wait')
+  return false
 }
 
-function requestFile(name) {
-  const control = acquireBulkControl()
-  if (!control) return
-  const fullPath = [...currentPath, name].join('/')
-  pendingBulkRequestId = nextRequestId('bulk')
-  control.send(JSON.stringify({ type: 'file_request', path: fullPath, request_id: pendingBulkRequestId }))
-}
+const requestFile = (name) => requestDownload({ type: 'file_request', path: [...currentPath, name].join('/') })
 
 function getDownloadSupport(header) {
   return detectDownloadSupport({
@@ -1541,245 +840,46 @@ function getDownloadSupport(header) {
   })
 }
 
-async function startDownload(header) {
-  discardBulkOperation(currentBulkOperation)
-  if (header.batch_id) {
-    galleryController?.setAlbumDownloadState?.({
-      phase: 'downloading',
-      partIndex: header.part_index,
-      partCount: header.part_count,
-    })
-  }
-  const operation = {
-    operationId: header.operationId,
-    requestId: header.requestId,
-    header,
-    pipeline: null,
-    active: true,
-    wireBytes: 0n,
-    wireBytesPending: 0,
-    ingestPending: null,
-    reorderBuffer: null,
-    albumAcknowledged: false,
-  }
-  currentBulkOperation = operation
-  galleryAssetRequestPending = false
-  currentFile = { ...header, size: header.estimated_size ?? header.size, wireBytes: 0n }
-  receivedBytes = 0
-  transferStartTime = Date.now()
-  lastProgressPaintAt = 0
-  receivedChunkCount = 0
-  updateStatus('')
-
-  const fileItem = getFileItem(header.name)
-  if (fileItem) {
+// What the recipient sees of a download. File shares show it on the file's row, an
+// album on its button. A single photo only has the status line.
+const downloadView = {
+  list: renderFileList,
+  error: (message) => updateStatus('Error: ' + message),
+  warn: renderDownloadWarning,
+  started(header) {
+    downloadStartedAt = Date.now()
+    lastProgressPaintAt = 0
+    updateStatus('')
+    if (header.part_index) {
+      galleryController?.setAlbumDownloadState({ phase: 'downloading', partIndex: header.part_index, partCount: header.part_count })
+    }
+    const fileItem = getFileItem(header.name)
+    if (!fileItem) return
     fileItem.classList.add('downloading')
     fileItem.onclick = null
     fileItem.querySelector('.file-progress').classList.remove('hidden')
     fileItem.querySelector('.file-progress-text').textContent = '0%'
     fileItem.querySelector('.file-progress-fill').style.width = '0%'
     fileItem.querySelector('.file-hash').textContent = ''
-  }
-
-  operation.initPromise = initializeDownloadOperation(operation)
-  await operation.initPromise
-}
-
-async function initializeDownloadOperation(operation) {
-  const { header } = operation
-  const displayHeader = { ...header, size: header.estimated_size ?? header.size }
-  const support = await (downloadSupportImpl ?? getDownloadSupport)(displayHeader)
-  if (!isCurrentBulkOperation(operation)) return
-  renderDownloadWarning(support.warning)
-
-  const failInit = (code, statusText) => {
-    finalizeDownloadUI(displayHeader, { ok: false, code, statusClass: 'failed', statusText, avgBytesPerSecond: 0, computedSha1: null })
-    discardBulkOperation(operation)
-    clearActiveBulkOperation(operation)
-    galleryAssetRequestPending = false
-    finishAlbumPart(operation, false)
-    resetDownloadCounters()
-  }
-
-  if (support.mode === 'fail') {
-    failInit('unsupported', '✗ experimental download unavailable')
-    return
-  }
-
-  try {
-    const pipeline = await createDownloadPipelineImpl({
-      header,
-      sinkFactory: async () => {
-        if (!isCurrentBulkOperation(operation)) throw new Error('stale bulk operation')
-        return buildDownloadSink(header, support)
-      },
-      onStateChange: (state) => {
-        if (isCurrentBulkOperation(operation)) updateDownloadUI(displayHeader, state)
-      },
-      onTerminalState: (result) => {
-        if (!isCurrentBulkOperation(operation)) return
-        if (!result.ok) cancelBulkTransfer(operation.operationId)
-        releaseReorderBuffer(operation)
-        clearCompletionTimeout('bulk', operation.operationId)
-        retireOperation('bulk', operation.operationId)
-        discardEarlyOperation('bulk', operation.operationId)
-        finalizeDownloadUI(displayHeader, result)
-        finishAlbumPart(operation, result.ok === true)
-        operation.active = false
-        operation.pipeline = null
-        currentBulkOperation = null
-        activeDownload = null
-        currentFile = null
-        galleryAssetRequestPending = false
-        resetDownloadCounters()
-      },
-    })
-    if (!isCurrentBulkOperation(operation)) return
-    operation.pipeline = pipeline
-    activeDownload = pipeline
-  } catch (err) {
-    debugLog('download initialization failed', { file: header.name, error: err instanceof Error ? err.message : String(err) })
-    failInit('init-failed', '✗ failed')
-  }
-}
-
-function isCurrentBulkOperation(operation) {
-  return Boolean(operation?.active && currentBulkOperation === operation)
-}
-
-function cancelBulkTransfer(operationId) {
-  if (!operationId) return
-  if (currentTransferMode !== 'relay') {
-    directStripeManager?.cancelBulk(operationId)
-    return
-  }
-  const control = controlEndpoint()
-  if (control?.readyState !== 'open') return
-  // Relay has no Direct stripe manager. Stop the sender on the control lane
-  // without closing previews or the connection used by Retry.
-  try {
-    const delivery = control.send(JSON.stringify({ type: 'bulk_cancel', operation_id: operationId }))
-    if (isThenable(delivery)) void Promise.resolve(delivery).catch(() => {})
-  } catch {} // The channel may have closed while the sink was aborting.
-}
-
-function discardBulkOperation(operation, error) {
-  if (!operation) return
-  if (isCurrentBulkOperation(operation)) cancelBulkTransfer(operation.operationId)
-  const err = error || new Error('bulk operation discarded')
-  releaseReorderBuffer(operation, err)
-  retireOperation('bulk', operation.operationId)
-  discardEarlyOperation('bulk', operation.operationId)
-  operation.active = false
-  operation.pipeline = null
-  clearCompletionTimeout('bulk', operation.operationId)
-}
-
-function enqueueBulkIngest(operation, action) {
-  if (!operation) return undefined
-  const track = (promise) => {
-    const settled = promise.catch(() => {}).finally(() => {
-      if (operation.ingestPending === settled) operation.ingestPending = null
-    })
-    operation.ingestPending = settled
-    return promise
-  }
-  // Sync fast path when the pipeline is ready and no prior ingest/flush is pending.
-  if (!operation.ingestPending && operation.pipeline && isCurrentBulkOperation(operation)) {
-    const result = action(operation.pipeline)
-    return isThenable(result) ? track(result) : result
-  }
-  const prev = operation.ingestPending ?? Promise.resolve()
-  return track(prev.then(async () => {
-    await operation.initPromise
-    if (!isCurrentBulkOperation(operation) || !operation.pipeline) return
-    await action(operation.pipeline)
-  }))
-}
-
-const appendChunk = (bytes, operation = currentBulkOperation) =>
-  enqueueBulkIngest(operation, (pipeline) => pipeline.append(bytes))
-
-async function completeDownload(operation = currentBulkOperation, exactSize = operation?.header?.size) {
-  if (!isCurrentBulkOperation(operation)) return
-  const expectedSize = operation.header.batch_id ? exactSize : operation.header.size
-  await enqueueBulkIngest(operation, (pipeline) => pipeline.complete({ expectedSize }))
-}
-
-const isAlbumDownloadActive = () => Boolean(albumDownloadBatch && !albumDownloadBatch.terminalState)
-
-function finishAlbumPart(operation, ok) {
-  const header = operation?.header
-  if (!header?.batch_id || operation.albumAcknowledged) return
-  operation.albumAcknowledged = true
-  const batch = albumDownloadBatch
-  if (!batch || batch.batchId !== header.batch_id || batch.terminalState) return
-
-  const ackSent = sendAlbumArchiveAck(operation, ok)
-  if (!ok || !ackSent) {
-    failAlbumDownload()
-    return
-  }
-  batch.partIndex = header.part_index
-  batch.partCount = header.part_count
-  batch.acknowledgedOperationId = operation.operationId
-  galleryController?.setAlbumDownloadState?.({ phase: 'downloading', partIndex: batch.partIndex, partCount: batch.partCount, progress: 1 })
-}
-
-function sendAlbumArchiveAck(operation, ok) {
-  const control = controlEndpoint()
-  if (!control || control.readyState !== 'open') return false
-  const { header } = operation
-  const originEpoch = transferSessionEpoch
-  const originChannels = transferChannels
-  try {
-    const delivery = control.send(JSON.stringify({
-      type: 'album_archive_ack',
-      batch_id: header.batch_id,
-      part_index: header.part_index,
-      operation_id: operation.operationId,
-      ok,
-    }))
-    if (isThenable(delivery)) {
-      void Promise.resolve(delivery).catch((err) => {
-        debugLog('album acknowledgement delivery failed', err instanceof Error ? err.message : String(err))
-        if (transferSessionEpoch !== originEpoch || transferChannels !== originChannels ||
-          controlEndpoint() !== control || albumDownloadBatch?.batchId !== header.batch_id) return
-        failAlbumDownload()
-      })
+  },
+  progress: updateDownloadUI,
+  ended(header, result, { isAlbum, isLast }) {
+    if (isAlbum) {
+      galleryController?.setAlbumDownloadState(result.ok
+        ? isLast ? { phase: 'complete' } : { phase: 'downloading', partIndex: header.part_index, partCount: header.part_count, progress: 1 }
+        : { phase: 'failed' })
     }
-    return true
-  } catch (err) {
-    debugLog('album acknowledgement send failed', err instanceof Error ? err.message : String(err))
-    return false
-  }
+    if (result.ok) updateStatus('')
+    else if (result.code !== 'disconnected') updateStatus(header ? 'Transfer failed' : 'Error: ' + result.message)
+    const fileItem = header && getFileItem(header.name)
+    if (!fileItem) return
+    applyFinalDownloadState(fileItem, header, result)
+    if (!result.ok) fileItem.onclick = () => requestFile(header.name)
+  },
 }
 
-function completeAlbumDownload(msg) {
-  const batch = albumDownloadBatch
-  if (!batch || batch.terminalState || msg.batch_id !== batch.batchId) return
-  if (!Number.isInteger(msg.part_count) || msg.part_count !== batch.partCount || batch.partIndex !== batch.partCount) return
-  batch.terminalState = 'complete'
-  galleryController?.setAlbumDownloadState?.({ phase: 'complete' })
-}
-
-function failAlbumDownload() {
-  if (!isAlbumDownloadActive()) return
-  albumDownloadBatch.terminalState = 'failed'
-  galleryController?.setAlbumDownloadState?.({ phase: 'failed' })
-}
-
-async function buildDownloadSink(header, support) {
-  const expectedSize = header.batch_id ? null : header.size
-  const albumCloseOptions = header.batch_id
-    ? {
-        deferCloseSettlement: true,
-        onDeferredCloseError: (error) => debugLog('album writer close rejected after finalization', {
-          batch_id: header.batch_id, operation_id: header.operation_id, part_index: header.part_index,
-          error: error instanceof Error ? error.message : String(error),
-        }),
-      }
-    : {}
+function buildDownloadSink(header, support) {
+  const expectedSize = header.part_index ? null : header.size // an album's size is an estimate
   if (support.mode === 'experimental-streaming' || support.mode === 'streaming') {
     const isExperimental = support.mode === 'experimental-streaming'
     return (isExperimental ? createStreamingSink : createStreamingSinkFixed)({
@@ -1789,7 +889,6 @@ async function buildDownloadSink(header, support) {
       expectedSize,
       createWriter: isExperimental ? createSafariBrowserStreamWriter : createBrowserStreamWriter,
       createHasher: isExperimental ? createIncrementalSha1 : () => createPreferredSha1(),
-      ...albumCloseOptions,
     })
   }
   return createBlobSink({
@@ -1810,7 +909,7 @@ function renderDownloadWarning(warning) {
     : 'download-warning hidden'
 }
 
-function saveBlobToDisk(blob, fileName = currentFile?.name || 'download') {
+function saveBlobToDisk(blob, fileName = 'download') {
   const objectUrl = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
   anchor.href = objectUrl
@@ -1822,24 +921,23 @@ function saveBlobToDisk(blob, fileName = currentFile?.name || 'download') {
 }
 
 function updateDownloadUI(file, state) {
-  receivedBytes = state.receivedBytes
-  receivedChunkCount = state.receivedChunkCount
+  const size = file.estimated_size ?? file.size
   const now = Date.now()
-  if (state.phase === 'downloading' && state.receivedBytes !== file.size &&
+  if (state.phase === 'downloading' && state.receivedBytes !== size &&
     state.receivedChunkCount > 1 && now - lastProgressPaintAt < PROGRESS_PAINT_INTERVAL_MS) return
   lastProgressPaintAt = now
-  const elapsed = (now - transferStartTime) / 1000
+  const elapsed = (now - downloadStartedAt) / 1000
   const speedBps = elapsed > 0 ? state.receivedBytes / elapsed : 0
 
-  if (file.batch_id && state.phase === 'downloading' && isAlbumDownloadActive()) {
-    galleryController?.setAlbumDownloadState?.({
+  if (file.part_index && state.phase === 'downloading') {
+    galleryController?.setAlbumDownloadState({
       phase: 'downloading',
       partIndex: file.part_index,
       partCount: file.part_count,
-      // file.size is an estimate for album zips, so only a saved part may show 100%.
-      progress: file.size > 0 ? Math.min(state.receivedBytes / file.size, 0.99) : undefined,
+      // The size is an estimate, so only a saved part may show 100%.
+      progress: size > 0 ? Math.min(state.receivedBytes / size, 0.99) : undefined,
       detail: formatBytes(state.receivedBytes) +
-        (file.size > 0 ? ` of ~${formatBytes(file.size)}` : '') +
+        (size > 0 ? ` of ~${formatBytes(size)}` : '') +
         (speedBps > 0 ? ` · ${formatSpeed(speedBps)}` : ''),
     })
   }
@@ -1858,11 +956,6 @@ function updateDownloadUI(file, state) {
   fileItem.querySelector('.file-progress-text').textContent = `${pct}% — ${formatBytes(state.receivedBytes)} of ${formatBytes(file.size)}`
   statusEl.textContent = '↓ ' + formatSpeed(speedBps)
   statusEl.className = 'file-status speed'
-}
-
-function finalizeDownloadUI(file, result) {
-  if (result.code !== 'disconnected' && result.code !== 'transfer-error') updateStatus('')
-  applyFinalDownloadState(getFileItem(file.name), file, result)
 }
 
 function applyFinalDownloadState(fileItem, file, result) {
@@ -1902,28 +995,20 @@ function renderBreadcrumb() {
 
 function navigateTo(index) {
   currentPath = index === -1 ? [] : currentPath.slice(0, index + 1)
-  requestFileList(controlEndpoint(), currentPath.join('/'))
+  session?.downloads.list(currentPath.join('/'))
 }
 
 function openFolder(name) {
-  if (activeDownload || currentBulkOperation) {
+  if (!session) {
+    updateStatus('Connection closed')
+    return
+  }
+  if (session.downloads.busy) {
     updateStatus('Download in progress, please wait')
     return
   }
-  if (!controlEndpoint()) {
-    updateStatus('Connection closed')
-    return
-  }
   currentPath.push(name)
-  requestFileList(controlEndpoint(), currentPath.join('/'))
-}
-
-function requestFileList(channel, subpath) {
-  if (!channel) {
-    updateStatus('Connection closed')
-    return
-  }
-  channel.send(JSON.stringify({ type: 'list_request', path: subpath }))
+  session?.downloads.list(currentPath.join('/'))
 }
 
 async function submitPassword() {
@@ -1963,148 +1048,6 @@ async function submitPassword() {
   }
 }
 
-async function handleError(msg) {
-  const sessionEpoch = transferSessionEpoch
-  const channels = transferChannels
-  const message = msg.message || ''
-
-  if (msg.scope === 'connection') {
-    transferChannels?.close?.()
-    await handleTransferClosure()
-    return
-  }
-
-  if (msg.scope === 'bulk') {
-    if (!msg.operation_id) {
-      const isAlbumRequest = isAlbumDownloadActive() && msg.request_id === albumDownloadBatch.batchId
-      if (msg.request_id && msg.request_id !== pendingBulkRequestId && !isAlbumRequest) return
-      pendingBulkRequestId = ''
-      galleryAssetRequestPending = false
-      if (isAlbumRequest) failAlbumDownload()
-      updateStatus(message === 'transfer in progress' ? 'Download in progress, please wait' : 'Error: ' + message)
-      return
-    }
-    if (!matchesCurrentBulk(msg)) {
-      if (isAlbumDownloadActive() && !currentBulkOperation &&
-        msg.request_id === albumDownloadBatch.batchId &&
-        msg.operation_id === albumDownloadBatch.acknowledgedOperationId) {
-        failAlbumDownload()
-        updateStatus('Transfer failed')
-      }
-      return
-    }
-    retireOperation('bulk', msg.operation_id)
-  } else if (msg.scope === 'media') {
-    if (!msg.operation_id) {
-      if (galleryController?.handleThumbnailBatchError?.(msg)) return
-      if (msg.request_id && msg.request_id !== pendingMediaRequestId) return
-      resetPendingMedia()
-      galleryPreviewRequestPending = false
-      updateStatus('Error: ' + message)
-      return
-    }
-    const seekFailed = Boolean(msg.request_id) && msg.request_id === pendingMediaRequestId &&
-      msg.operation_id === currentVideoPreview?.operationId
-    if (seekFailed) {
-      resetPendingMedia()
-      if (!flushQueuedVideoSeek(currentVideoPreview)) retryVideoSeek(currentVideoPreview)
-      return
-    }
-    if (!matchesCurrentMedia(msg)) return
-    retireOperation('media', msg.operation_id)
-    clearCompletionTimeout('media', msg.operation_id)
-    galleryPreviewRequestPending = false
-    currentPreview = null
-    cleanupCurrentVideoPreview()
-    updateStatus('Error: ' + message)
-    return
-  }
-
-  if (activeDownload?.fail) {
-    if (!msg.scope && message === 'transfer in progress') {
-      updateStatus('Download in progress, please wait')
-      return
-    }
-    const failedBulkOperation = msg.scope === 'bulk' ? currentBulkOperation : null
-    const err = new Error(message || 'Transfer failed')
-    releaseReorderBuffer(currentBulkOperation, err)
-    updateStatus('Transfer failed')
-    await activeDownload.fail('transfer-error', err.message)
-    if (transferSessionEpoch !== sessionEpoch || transferChannels !== channels) return
-    if (failedBulkOperation && currentBulkOperation === failedBulkOperation) {
-      discardBulkOperation(failedBulkOperation)
-      currentBulkOperation = null
-      activeDownload = null
-      currentFile = null
-    }
-    if (!msg.scope) clearClosedTransferSession()
-    return
-  }
-
-  galleryAssetRequestPending = false
-  galleryPreviewRequestPending = false
-  pendingBulkRequestId = ''
-  resetPendingMedia()
-  queuedGalleryPreview = null
-  queuedGalleryPreloadIDs = []
-  currentPreview = null
-  cleanupCurrentVideoPreview()
-  updateStatus('Error: ' + message)
-}
-
-async function handleTransferClosure() {
-  if (transferClosureHandled) return
-  transferClosureHandled = true
-  closeDirectStripeManager()
-  const err = new Error('Connection closed before completion')
-  releaseReorderBuffer(currentBulkOperation, err)
-  const download = activeDownload
-  const sessionEpoch = transferSessionEpoch
-  const channels = transferChannels
-  if (download?.failForDisconnect) {
-    try { await download.failForDisconnect() } catch (e) {
-      debugLog('download disconnect cleanup failed', e instanceof Error ? e.message : String(e))
-    }
-    if (transferSessionEpoch !== sessionEpoch || transferChannels !== channels) return
-    failAlbumDownload()
-    clearClosedTransferSession()
-    return
-  }
-  failAlbumDownload()
-  resetUI()
-}
-
-function cleanupCurrentVideoPreview() {
-  if (currentVideoPreview) {
-    if (pendingMediaRequestId && pendingMediaID === currentVideoPreview.id) {
-      abandonedMediaRequests.add(pendingMediaRequestId)
-      if (abandonedMediaRequests.size > 64) {
-        abandonedMediaRequests.delete(abandonedMediaRequests.values().next().value)
-      }
-      resetPendingMedia()
-    }
-    clearCompletionTimeout('media', currentVideoPreview.operationId)
-    retireOperation('media', currentVideoPreview.operationId)
-    discardEarlyOperation('media', currentVideoPreview.operationId)
-    currentVideoPreview.bufferWarningMonitor?.destroy()
-    currentVideoPreview.hideBufferWarning?.()
-    clearTimeout(currentVideoPreview.seekRetryTimer)
-    navigator.serviceWorker?.controller?.postMessage({ mediaId: currentVideoPreview.mediaId, closed: true })
-    galleryController?.forgetPreview?.(currentVideoPreview.id)
-  }
-  currentVideoPreview = null
-}
-
-function discardEarlyOperation(lane, operationId) {
-  if (!operationId) return
-  for (const entry of earlyFrames[lane].get(operationId) ?? []) {
-    earlyFrameBytes -= entry.frame.payload.byteLength
-    earlyFrameCount -= 1
-  }
-  earlyFrames[lane].delete(operationId)
-  clearEarlyFrameTimerIfEmpty()
-}
-
 const VIDEO_BUFFER_WARNING_CLASS = 'sharebridge-video-buffer-warning'
 const VIDEO_BUFFER_WARNING_TEXT = 'This video is buffering on the current connection. A lower-bitrate Immich transcode may improve playback.'
 const getVideoBufferWarningContainer = (video) => video?.closest?.('.lg-img-wrap') || video?.parentElement || null
@@ -2123,25 +1066,14 @@ function hideVideoBufferWarning(video) {
   getVideoBufferWarningContainer(video)?.querySelector?.(`.${VIDEO_BUFFER_WARNING_CLASS}`)?.remove?.()
 }
 
-function clearClosedTransferSession() {
-  closeDirectStripeManager()
-  galleryAssetRequestPending = false
-  galleryPreviewRequestPending = false
-  queuedGalleryPreview = null
-  queuedGalleryPreloadIDs = []
-  currentPreview = null
-  clearEarlyFrames()
-  cleanupCurrentVideoPreview()
-  transferSessionEpoch += 1
-  transferChannels = null
-  currentTransferMode = null
+function showDisconnected(reason = 'Connection closed') {
   $('connection-status').classList.add('hidden')
   $('connection-type').className = 'connection-badge'
-  if ($('join-section').dataset?.view === 'link-loading') joinError('Connection closed')
+  if ($('join-section').dataset?.view === 'link-loading') joinError(reason)
   showSection('join-section')
 }
 
-function resetUI() {
+function resetUI(reason) {
   hideSection('password-section')
   hideSection('file-list')
   hideSection('gallery-section')
@@ -2153,10 +1085,7 @@ function resetUI() {
   passwordInput.disabled = false
   $('unlock').disabled = false
   renderDownloadWarning(null)
-  clearClosedTransferSession()
-  activeDownload = null
-  currentFile = null
-  resetDownloadCounters()
+  showDisconnected(reason)
   challenge = null
   immichPasswordRequired = false
   lastAgentAttempt = null
@@ -2165,29 +1094,10 @@ function resetUI() {
   sessionPassword = ''
   galleryController?.destroy()
   galleryController = null
-  ws = pc = dc = null
+  ws = pc = null
   directIceServers = []
   pendingCandidates = []
   remoteDescSet = false
-}
-
-function clearEarlyFrames() {
-  if (earlyFrameTimer !== null) clearTimeout(earlyFrameTimer)
-  earlyFrameTimer = null
-  discardBulkOperation(currentBulkOperation)
-  currentBulkOperation = null
-  earlyFrames.media.clear()
-  earlyFrames.bulk.clear()
-  retiredOperations.media.clear()
-  retiredOperations.bulk.clear()
-  abandonedMediaRequests.clear()
-  earlyFrameBytes = 0
-  earlyFrameCount = 0
-  pendingBulkRequestId = ''
-  resetPendingMedia()
-  albumDownloadBatch = null
-  clearCompletionTimeout('media')
-  clearCompletionTimeout('bulk')
 }
 
 function escapeHtml(text) {
@@ -2214,245 +1124,22 @@ function ensureGalleryController() {
   if (root) {
     galleryController = createGalleryController({
       root,
-      onPreviewRequest: requestGalleryPreview,
-      onPreviewClose: handleGalleryPreviewClose,
-      onDownloadRequest: requestGalleryAsset,
-      onAlbumDownloadRequest: requestAlbumDownload,
-      onThumbnailBatchRequest: requestThumbnailBatch,
+      onPreviewRequest: (id, options) => session?.previews.request(id, options),
+      onPreviewClose: (id) => session?.previews.close(id),
+      onDownloadRequest: (id) => requestDownload({ type: 'asset_request', id, quality: 'original' }),
+      onAlbumDownloadRequest: () => {
+        if (requestDownload({ type: 'album_download_request' }, { isAlbum: true })) {
+          galleryController.setAlbumDownloadState({ phase: 'starting' })
+        }
+      },
+      onThumbnailBatchRequest(request) {
+        if (!isTransferChannelActive(session?.channels)) return false
+        session.send({ type: 'thumbnail_batch_request', ...request })
+        return true
+      },
     })
   }
   return galleryController
-}
-
-function requestThumbnailBatch(request) {
-  const control = controlEndpoint()
-  if (!control || control.readyState === 'closed' || control.readyState === 'closing') return false
-  try {
-    const result = control.send(JSON.stringify(request))
-    return isThenable(result) ? Promise.resolve(result).then(() => true, () => false) : true
-  } catch {
-    return false
-  }
-}
-
-function requestGalleryPreview(id, { priority = 'active', mimeType = '' } = {}) {
-  if (galleryPreviewRequestPending) {
-    if (priority === 'active') {
-      // The gallery must ask again for what is dropped here.
-      if (queuedGalleryPreview) galleryController?.forgetPreview?.(queuedGalleryPreview.id)
-      queuedGalleryPreview = { id, mimeType }
-    } else queueGalleryPreload(id)
-    return
-  }
-  const control = controlEndpoint()
-  if (!control) {
-    updateStatus('Connection closed')
-    return
-  }
-  if (currentVideoPreview && currentVideoPreview.id !== id) {
-    if (priority !== 'active') {
-      queueGalleryPreload(id)
-      return
-    }
-    cleanupCurrentVideoPreview()
-  }
-
-  galleryPreviewRequestPending = true
-  const quality = mimeType?.startsWith('video/') ? 'video' : 'preview'
-  if (quality === 'video') {
-    currentVideoPreview = {
-      id,
-      mediaId: id,
-      generation: globalGeneration, // each seek takes the next one
-      queuedSeekOffset: null,
-      freshSession: true,
-    }
-  }
-
-  pendingMediaRequestId = nextRequestId('media')
-  pendingMediaID = id
-  pendingMediaGeneration = quality === 'video' ? currentVideoPreview.generation : undefined
-  control.send(JSON.stringify({
-    type: 'asset_preview_request',
-    id,
-    quality,
-    generation: pendingMediaGeneration,
-    request_id: pendingMediaRequestId,
-  }))
-}
-
-function queueGalleryPreload(id) {
-  if (!id || id === currentPreview?.id || id === queuedGalleryPreview?.id || queuedGalleryPreloadIDs.includes(id)) return
-  queuedGalleryPreloadIDs.push(id)
-  if (queuedGalleryPreloadIDs.length <= 2) return
-  const dropped = queuedGalleryPreloadIDs.findIndex((queued) => queued !== galleryController?.state?.activePreviewID)
-  galleryController?.forgetPreview?.(queuedGalleryPreloadIDs.splice(dropped, 1)[0])
-}
-
-function requestGalleryAsset(id) {
-  const control = acquireBulkControl(true)
-  if (!control) return
-  galleryAssetRequestPending = true
-  pendingBulkRequestId = nextRequestId('bulk')
-  control.send(JSON.stringify({ type: 'asset_request', id, quality: 'original', request_id: pendingBulkRequestId }))
-}
-
-function requestAlbumDownload() {
-  const control = acquireBulkControl(true)
-  if (!control) return
-  const requestId = nextRequestId('bulk')
-  pendingBulkRequestId = requestId
-  albumDownloadBatch = { batchId: requestId, partIndex: 0, partCount: 0, terminalState: null, acknowledgedOperationId: '' }
-  galleryController?.setAlbumDownloadState?.({ phase: 'starting' })
-  control.send(JSON.stringify({ type: 'album_download_request', request_id: requestId }))
-}
-
-function startGalleryPreview(header) {
-  currentPreview = {
-    id: header.id,
-    operationId: header.operation_id,
-    requestId: header.request_id,
-    generation: header.generation ?? 0,
-    mimeType: header.mimeType || 'image/jpeg',
-    chunks: [],
-    bytes: 0,
-    wireBytes: 0n,
-  }
-}
-
-function startVideoPreview(header) {
-  const vp = currentVideoPreview
-  if (!vp) return
-
-  vp.operationId = header.operation_id
-  vp.requestId = header.request_id
-  vp.generation = header.generation ?? vp.generation
-  vp.wireBytes = 0n
-  vp.completedBytesSent = undefined
-
-  // Seek headers only move the Service Worker's source. The player keeps its responses.
-  const { freshSession } = vp
-  navigator.serviceWorker?.controller?.postMessage({
-    mediaId: vp.mediaId,
-    startOffset: header.byte_offset || 0,
-    generation: vp.generation,
-    ...(freshSession ? { freshPreview: true, size: header.size } : {}),
-    ...(DEBUG ? { debug: true } : {}),
-  })
-  if (!freshSession) return
-  vp.freshSession = false
-
-  // Defer creating <video> by 100ms so SW processes size/reset before Chrome's initial Range probe.
-  setTimeout(() => {
-    if (currentVideoPreview !== vp) return
-    galleryController?.handlePreviewData?.(header.id, new Uint8Array(0), 'video/mp4')
-    const video = document.querySelector('video.lg-video')
-    if (video && !vp.bufferWarningMonitor) {
-      vp.hideBufferWarning = () => hideVideoBufferWarning(video)
-      vp.bufferWarningMonitor = createVideoBufferWarningMonitor({
-        video,
-        showWarning: () => showVideoBufferWarning(video),
-        hideWarning: vp.hideBufferWarning,
-      })
-    }
-  }, 100)
-}
-
-function handleGalleryPreviewClose(id) {
-  if (queuedGalleryPreview?.id === id) queuedGalleryPreview = null
-  // Photos wait while a video is open. The one on screen may ask first.
-  queueMicrotask(requestQueuedGalleryPreview)
-  if (!currentVideoPreview || currentVideoPreview.id !== id) return
-  globalGeneration = Math.max(globalGeneration, currentVideoPreview.generation || 0) + 1
-  cleanupCurrentVideoPreview()
-  galleryPreviewRequestPending = false
-  // Older agents answer an unknown message with a connection error.
-  if (agentCancelsMedia) controlEndpoint()?.send(JSON.stringify({ type: 'media_cancel', id }))
-}
-
-// The Service Worker needs bytes the agent is not about to send.
-function handleMediaRangeRequest(message) {
-  const vp = currentVideoPreview
-  if (!vp || message?.mediaId !== vp.mediaId) return false
-  if (!Number.isInteger(message.startOffset) || message.startOffset < 0) return false
-  return sendVideoSeek(vp, message.startOffset)
-}
-
-function sendVideoSeek(vp, startOffset) {
-  const control = controlEndpoint()
-  if (!control || !vp.operationId) return false
-  // Each seek names the operation it replaces, so wait for the last one and keep only the newest target.
-  if (pendingMediaRequestId) {
-    if (pendingMediaID !== vp.id) return false
-    vp.queuedSeekOffset = startOffset
-    return true
-  }
-
-  clearTimeout(vp.seekRetryTimer)
-  if (vp.seekOffset !== startOffset) vp.seekRetries = 0
-  vp.seekOffset = startOffset
-  vp.queuedSeekOffset = null
-  pendingMediaRequestId = nextRequestId('media')
-  pendingMediaID = vp.id
-  pendingMediaGeneration = ++globalGeneration
-  control.send(JSON.stringify({
-    type: 'asset_preview_seek',
-    id: vp.id,
-    quality: 'video',
-    start_offset: startOffset,
-    generation: pendingMediaGeneration,
-    request_id: pendingMediaRequestId,
-    operation_id: vp.operationId,
-  }))
-  return true
-}
-
-function flushQueuedVideoSeek(vp) {
-  return vp?.queuedSeekOffset != null && sendVideoSeek(vp, vp.queuedSeekOffset)
-}
-
-// Chrome gives up on a video after one failed response, so retry before failing it.
-// The agent keeps its current stream meanwhile.
-function retryVideoSeek(vp) {
-  vp.seekRetries = (vp.seekRetries ?? 0) + 1
-  if (vp.seekRetries <= VIDEO_SEEK_RETRIES) {
-    vp.seekRetryTimer = setTimeout(() => sendVideoSeek(vp, vp.seekOffset), VIDEO_SEEK_RETRY_MS)
-    return
-  }
-  vp.seekRetries = 0
-  navigator.serviceWorker?.controller?.postMessage({ mediaId: vp.mediaId, seekFailed: true })
-}
-
-function completeGalleryPreview(msg) {
-  if (currentVideoPreview && currentVideoPreview.id === msg.id) {
-    if (msg.generation !== undefined && msg.generation !== currentVideoPreview.generation) return
-    galleryPreviewRequestPending = false
-    navigator.serviceWorker?.controller?.postMessage({
-      mediaId: currentVideoPreview.mediaId,
-      chunk: null,
-      generation: currentVideoPreview.generation,
-    })
-    return
-  }
-  if (!currentPreview) return
-  const preview = currentPreview
-  currentPreview = null
-  galleryPreviewRequestPending = false
-  const merged = new Uint8Array(preview.bytes)
-  let offset = 0
-  for (const chunk of preview.chunks) {
-    merged.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  galleryController?.handlePreviewData?.(msg.id || preview.id, merged, preview.mimeType)
-  requestQueuedGalleryPreview()
-}
-
-function requestQueuedGalleryPreview() {
-  if (galleryPreviewRequestPending || currentVideoPreview) return
-  const next = queuedGalleryPreview ?? { id: queuedGalleryPreloadIDs.shift() }
-  queuedGalleryPreview = null
-  if (next.id) requestGalleryPreview(next.id, { mimeType: next.mimeType })
 }
 
 function initFromURL() {
@@ -2499,50 +1186,10 @@ export const __test = {
   showLinkPhase,
   initFromURL,
   join,
+  setConnectRelay(connect) { connectRelayImpl = connect },
   setQuotaState({ exceeded, periodEnd }) {
     relayQuotaExceeded = exceeded
     quotaPeriodEnd = periodEnd
-  },
-  setActiveDownload(download) {
-    activeDownload = download
-    if (currentBulkOperation) currentBulkOperation.pipeline = download
-  },
-  setCurrentFile(file) {
-    currentFile = file
-    lastProgressPaintAt = 0
-    if (!file) {
-      discardBulkOperation(currentBulkOperation)
-      currentBulkOperation = null
-    } else {
-      currentBulkOperation = {
-        operationId: file.operationId,
-        requestId: file.requestId,
-        header: file,
-        pipeline: activeDownload,
-        active: true,
-        wireBytes: file.wireBytes ?? 0n,
-        wireBytesPending: 0,
-        ingestPending: null,
-        reorderBuffer: null,
-        initPromise: Promise.resolve(),
-      }
-    }
-  },
-  setDownloadTestDependencies({ getSupport, createPipeline } = {}) {
-    downloadSupportImpl = getSupport ?? null
-    createDownloadPipelineImpl = createPipeline ?? createDownloadPipeline
-  },
-  setCompletionTimeoutMs(value) { completionTimeoutMs = value },
-  setEarlyFrameTtlMs(value) { earlyFrameTtlMs = value },
-  attachTransferChannel,
-  setTransferSession({ channels, channel, mode }) {
-    const value = channels ?? channel
-    activateTransferSession(value, mode)
-    if (!value) {
-      galleryAssetRequestPending = false
-      galleryPreviewRequestPending = false
-      clearEarlyFrames()
-    }
   },
   setGallerySession({ galleryMode: nextGalleryMode, sessionCode: nextSessionCode, socket, immichPassword = false }) {
     immichPasswordRequired = immichPassword
@@ -2554,35 +1201,10 @@ export const __test = {
     sessionCode = nextSessionCode
     ws = socket
   },
-  setGalleryController(controller) { galleryController = controller },
-  setCurrentVideoPreview(preview) { currentVideoPreview = preview },
-  getCurrentFile: () => currentFile,
-  getCurrentVideoPreview: () => currentVideoPreview,
-  getCurrentPreview: () => currentPreview,
-  getTransferSession: () => ({
-    transferChannel: transferChannels?.control ?? null,
-    transferChannels,
-    currentTransferMode,
-    directStripeManager,
-    directIceServers,
-  }),
-  handleTransferMessage,
-  handleControlMessage,
-  handleMediaMessage,
-  handleBulkMessage,
+  openSession,
   requestFile,
   submitPassword,
   handleAccessMessage,
-  handleTransferClosure,
-  handleError,
-  requestThumbnailBatch,
-  requestGalleryPreview,
-  requestGalleryAsset,
-  requestAlbumDownload,
-  startVideoPreview,
-  handleGalleryPreviewClose,
-  cleanupCurrentVideoPreview,
   applyFinalDownloadState,
   updateDownloadUI,
-  handleMediaRangeRequest,
 }

@@ -23,7 +23,6 @@ import (
 
 	"github.com/chromedp/chromedp"
 	"github.com/coder/websocket"
-	"sharebridge/agent/internal/multilane"
 	"sharebridge/agent/internal/peer"
 	"sharebridge/agent/internal/relaychannel"
 	"sharebridge/agent/internal/transfer"
@@ -129,7 +128,7 @@ func findWebDir(t *testing.T) string {
 		filepath.Clean(filepath.Join("signaling-server", "web")),
 	)
 	for _, dir := range candidates {
-		if info, err := os.Stat(filepath.Join(dir, "src", "secureRelayChannel.js")); err == nil && !info.IsDir() {
+		if info, err := os.Stat(filepath.Join(dir, "src", "channelSet.js")); err == nil && !info.IsDir() {
 			return dir
 		}
 	}
@@ -326,6 +325,13 @@ func verifyBrowserResult(t *testing.T, res browserDoneResult, storage *memStorag
 	}
 }
 
+type noQuota struct{}
+
+func (noQuota) QuotaExhausted() bool  { return false }
+func (noQuota) ReserveDownload() bool { return true }
+func (noQuota) CompleteDownload()     {}
+func (noQuota) ReleaseDownload()      {}
+
 func TestE2ERelayLoopback(t *testing.T) {
 	sizeMB, sizeBytes := e2eSizeBytes()
 	webDir := findWebDir(t)
@@ -424,10 +430,7 @@ func TestE2ERelayLoopback(t *testing.T) {
 	}
 	defer func() { _ = rc.Close() }()
 
-	multilane.InstallHandshakeResponder(rc, func() {
-		tm := transfer.NewManager(rc, storage, 0)
-		tm.HandleOpen()
-	})
+	rc.SetOnReady(func() { transfer.Start(rc, transfer.Config{Storage: storage, Quota: noQuota{}}) })
 
 	startErrCh := make(chan error, 1)
 	go func() {
@@ -498,7 +501,6 @@ func runDirectParityTest(t *testing.T, shaped bool, shimCfg shimConfig) {
 	t.Helper()
 	sizeMB, sizeBytes := e2eSizeBytes()
 	webDir := findWebDir(t)
-	striped := envString("E2E_STRIPED", "1") != "0"
 
 	ctx, cancel := context.WithTimeout(context.Background(), e2eTimeout())
 	defer cancel()
@@ -583,10 +585,7 @@ func runDirectParityTest(t *testing.T, shaped bool, shimCfg shimConfig) {
 	}
 	defer func() { _ = p.Close() }()
 
-	p.SetOnOpen(func() {
-		tm := transfer.NewManager(p, storage, 0)
-		tm.HandleOpen()
-	})
+	p.SetOnReady(func() { transfer.Start(p, transfer.Config{Storage: storage, Quota: noQuota{}}) })
 
 	offerSDP, err := p.CreateOfferGathered()
 	if err != nil {
@@ -619,8 +618,7 @@ func runDirectParityTest(t *testing.T, shaped bool, shimCfg shimConfig) {
 			"expected_sha1": storage.sha1Hex,
 			"size_bytes":    storage.size,
 			"shaped":        shaped,
-			"striped":       striped,
-			"max_stripes":   int(envFloat("E2E_MAX_STRIPES", 5)),
+			"cold":          envFloat("E2E_COLD", 0) != 0, // do not wait for the extra stripes
 			"rtt_ms":        shimCfg.RTTMs,
 		})
 	})

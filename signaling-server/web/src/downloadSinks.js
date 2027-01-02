@@ -3,6 +3,11 @@ import { createSHA1 } from './vendor/hash-wasm.js'
 let genericStreamSaverPromise = null
 let safariStreamSaverPromise = null
 
+// Nothing waits for a writer to throw its file away, since it may never answer.
+function discard(writer, reason) {
+  Promise.resolve().then(() => writer.abort(reason)).catch(() => {})
+}
+
 export async function createStreamingSink({
   fileName,
   mimeType,
@@ -10,8 +15,6 @@ export async function createStreamingSink({
   expectedSize,
   createWriter,
   createHasher,
-  deferCloseSettlement = false,
-  onDeferredCloseError,
 }) {
   const writer = await createWriter(fileName, mimeType)
   const hasher = await createHasher()
@@ -43,28 +46,19 @@ export async function createStreamingSink({
       const computedSha1 = normalizedExpectedSha1 ? hasher.digest('hex') : null
 
       if (receivedBytes !== expectedSize) {
-        await writer.abort('size-mismatch')
+        discard(writer, 'size-mismatch')
         return { ok: false, code: 'size-mismatch' }
       }
 
       if (normalizedExpectedSha1 && computedSha1 !== normalizedExpectedSha1) {
-        await writer.abort('checksum-mismatch')
+        discard(writer, 'checksum-mismatch')
         return { ok: false, code: 'checksum-mismatch', computedSha1 }
       }
 
       if (tail.length > 0) {
         await writer.write(tail)
       }
-      const closeResult = writer.close()
-      if (deferCloseSettlement) {
-        void Promise.resolve(closeResult).then(undefined, (error) => {
-          try {
-            onDeferredCloseError?.(error)
-          } catch (_callbackError) {}
-        })
-      } else {
-        await closeResult
-      }
+      await writer.close()
 
       return {
         ok: true,
@@ -194,7 +188,6 @@ export async function createPreferredSha1({ createWorker = createWorkerSha1, cre
 // therefore always withheld until the checksum verifies, as in the original.
 export async function createStreamingSinkFixed({
   fileName, mimeType, tailBytes, expectedSize, createWriter, createHasher,
-  deferCloseSettlement = false, onDeferredCloseError,
 }) {
   const writer = await createWriter(fileName, mimeType)
   const hasher = await createHasher()
@@ -203,7 +196,10 @@ export async function createStreamingSinkFixed({
   let bufferLength = 0
   let appendedBytes = 0
 
+  let released = false
   const release = () => {
+    if (released) return
+    released = true
     try { hasher.terminate?.() } catch (_error) {}
   }
   const hashBytes = async (bytes) => {
@@ -247,35 +243,26 @@ export async function createStreamingSinkFixed({
         const normalizedExpectedSha1 = normalizeExpectedSha1(expectedSha1)
         if (bufferLength > 0) await hashBytes(buffer.subarray(0, bufferLength))
         const computedSha1 = normalizedExpectedSha1 ? await hasher.digest('hex') : null
+        release() // the writer below may never finish
 
         if (receivedBytes !== expectedSize) {
-          await writer.abort('size-mismatch')
+          discard(writer, 'size-mismatch')
           return { ok: false, code: 'size-mismatch' }
         }
         if (normalizedExpectedSha1 && computedSha1 !== normalizedExpectedSha1) {
-          await writer.abort('checksum-mismatch')
+          discard(writer, 'checksum-mismatch')
           return { ok: false, code: 'checksum-mismatch', computedSha1 }
         }
         if (bufferLength > 0) await writer.write(buffer.slice(0, bufferLength))
-        const closeResult = writer.close()
-        if (deferCloseSettlement) {
-          void Promise.resolve(closeResult).then(undefined, (error) => {
-            try { onDeferredCloseError?.(error) } catch (_callbackError) {}
-          })
-        } else {
-          await closeResult
-        }
+        await writer.close()
         return { ok: true, code: normalizedExpectedSha1 ? 'intact' : 'done', computedSha1 }
       } finally {
         release()
       }
     },
     async abort(reason) {
-      try {
-        await writer.abort(reason)
-      } finally {
-        release()
-      }
+      release() // the writer may never answer
+      await writer.abort(reason)
     },
   }
 }
