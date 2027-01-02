@@ -26,9 +26,9 @@ func TestReportJSONRoundTrip(t *testing.T) {
 }
 
 func TestHumanSummary(t *testing.T) {
-	r := rawResult{Mode: "prod", RTT: 50, SentBytes: 1024, Received: 1024, Mbps: 3.2}
+	r := rawResult{Mode: "raw", RTT: 50, SentBytes: 1024, Received: 1024, Mbps: 3.2}
 	s := humanSummary(r)
-	if !strings.Contains(s, "prod") || !strings.Contains(s, "3.2") {
+	if !strings.Contains(s, "raw") || !strings.Contains(s, "3.2") {
 		t.Fatalf("unexpected summary: %s", s)
 	}
 }
@@ -75,7 +75,6 @@ func TestValidateRunConfig(t *testing.T) {
 		{"zero window", func(c *runConfig) { c.window = 0 }, true},
 		{"negative queue", func(c *runConfig) { c.queue = -1 }, true},
 		{"explicit queue ok", func(c *runConfig) { c.queue = 5 << 20 }, false},
-		{"prod skips backpressure", func(c *runConfig) { c.mode = "prod"; c.backpressure = "burst" }, false},
 		{"zero conns", func(c *runConfig) { c.conns = 0 }, true},
 		{"negative conns", func(c *runConfig) { c.conns = -2 }, true},
 		{"multi conns ok", func(c *runConfig) { c.conns = 4 }, false},

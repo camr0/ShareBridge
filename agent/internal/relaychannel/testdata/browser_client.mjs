@@ -1,32 +1,22 @@
-// Browser-side half of interop_test.go: the real SecureRelayChannel against the Go agent.
-import { SecureRelayChannel } from '../../../../signaling-server/web/src/secureRelayChannel.js'
+// Browser half of TestBrowserJSOverRelay: the page's own relay link against the Go agent.
+import { connectRelay } from '../../../../signaling-server/web/src/relayLink.js'
 
-const [relayURL, relayToken, agentPubHex] = process.argv.slice(2)
-const pattern = (length, seed) => Uint8Array.from({ length }, (_, index) => (index * seed) % 251)
-const sameBytes = (left, right) => left.length === right.length && left.every((byte, index) => byte === right[index])
-
-const channel = new SecureRelayChannel({ relayURL, relayToken, expectedStaticPub: Uint8Array.from(Buffer.from(agentPubHex, 'hex')) })
-const bulk = []
-const bulkSeen = new Promise((resolve) => {
-  channel.bulk.onmessage = (event) => {
-    bulk.push(new Uint8Array(event.data))
-    if (bulk.length === 2) resolve()
+const [relayURL, agentKeyHex, sizeText] = process.argv.slice(2)
+const channels = await connectRelay({ relayURL, relayToken: 'jwt', expectedStaticPub: Uint8Array.from(Buffer.from(agentKeyHex, 'hex')) })
+const arrivals = [channels.media, channels.thumbs, channels.bulk].map((channel) => new Promise((resolve) => {
+  let received = 0
+  channel.onmessage = (data) => {
+    if (typeof data === 'string') {
+      resolve(received)
+      return
+    }
+    if (!data.every((byte, index) => byte === index % 251)) throw new Error('wrong bytes')
+    received += data.length
   }
-})
-
-await channel.start()
-// The channel set owns control.onmessage until the transport handshake completes.
-const pong = new Promise((resolve) => { channel.control.onmessage = (event) => resolve(event.data) })
-await channel.control.send('ping')
-await channel.bulk.send(pattern(200_000, 3))
-const timeout = setTimeout(() => { console.error('timed out'); process.exit(1) }, 10_000)
-if ((await pong) !== 'pong') throw new Error('bad control reply')
-await bulkSeen
-const echo = bulk.find((bytes) => bytes.length === 200_000)
-const fromAgent = bulk.find((bytes) => bytes.length === 150_000)
-if (!echo || !sameBytes(echo, pattern(200_000, 3))) throw new Error('bulk echo mismatch')
-if (!fromAgent || !sameBytes(fromAgent, pattern(150_000, 5))) throw new Error('agent bulk mismatch')
-clearTimeout(timeout)
-console.log('OK')
-channel.close()
+}))
+channels.onclose = (error) => { console.error(error); process.exit(1) }
+channels.control.send('send')
+for (const received of await Promise.all(arrivals)) {
+  if (received !== Number(sizeText)) throw new Error(`received ${received} of ${sizeText} bytes`)
+}
 process.exit(0)

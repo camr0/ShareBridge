@@ -6,6 +6,7 @@ import { connectRelay } from './relayLink.js'
 
 const TEXT = 0x40
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5))
+const until = async (done) => { while (!done()) await tick() }
 const text = (value) => new TextEncoder().encode(value)
 const frame = (header, body) => Uint8Array.from([header, ...body])
 
@@ -33,13 +34,13 @@ async function start({ forged = false } = {}) {
     relayURL: 'ws://relay.test', relayToken: 'token', expectedStaticPub: agent.publicKey, websocketFactory: () => socket,
   }).then((set) => { channels = set; return set })
   result.catch(() => {})
-  await tick()
+  await until(() => listeners.open)
   listeners.open()
-  await tick()
+  await until(() => sent.length === 2)
   const { msg2, send, recv } = agent.respond(sent[1].subarray(5))
   const push = (kind, payload) => listeners.message({ data: record(kind, payload) })
   push(0, forged ? msg2.fill(1, 32) : msg2)
-  await tick()
+  await until(() => sent.length === 3 || socket.closed)
   return {
     socket, listeners, sent, result, push,
     get channels() { return channels },
@@ -62,7 +63,7 @@ test('the channels run encrypted over the relay after the handshake', async () =
   channels.bulk.onmessage = (data) => { got.push(...data) }
   for (const value of [1, 2, 3]) relay.receive(BULK, [value])
   for (const message of ['a', 'b']) channels.control.send(message)
-  await tick()
+  await until(() => got.length === 3 && relay.sent.length === 2)
   assert.deepEqual(got, [1, 2, 3])
   assert.deepEqual(relay.read(), ['a', 'b'])
 })
@@ -85,7 +86,7 @@ test('tampering and a lost socket close the channels', async (t) => {
       let reason
       channels.onclose = (error) => { reason = error }
       breakIt(relay)
-      await tick()
+      await until(() => reason)
       assert.match(reason.message, expected)
       assert.equal(relay.socket.closed, true)
     })

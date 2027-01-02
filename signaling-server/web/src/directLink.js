@@ -161,7 +161,12 @@ export class DirectLink {
   // Extra stripes only add speed, so one that fails is dropped without a word.
   async _answerStripe(id, sdp) {
     if (this._stripes.has(id) || this._stripes.size >= MAX_EXTRA_STRIPES) return
-    const peer = this._createPeerConnection(this._config)
+    let peer
+    try {
+      peer = this._createPeerConnection(this._config)
+    } catch {
+      return // browsers limit how many can exist
+    }
     const waiting = []
     const stripe = {
       peer,

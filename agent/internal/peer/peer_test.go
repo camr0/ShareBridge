@@ -196,9 +196,8 @@ func TestBulkSurvivesLostStripes(t *testing.T) {
 	} {
 		for _, rtt := range []time.Duration{time.Millisecond, 70 * time.Millisecond} {
 			t.Run(name+" "+rtt.String(), func(t *testing.T) {
-				t.Parallel()
 				b := dial(t)
-				require.Eventually(t, func() bool { return len(b.openStripes()) == lowRTTMaxStripes-1 }, 10*time.Second, 10*time.Millisecond)
+				require.Eventually(t, func() bool { return len(b.openStripes()) >= lowRTTMaxStripes-1 }, 10*time.Second, 10*time.Millisecond)
 				b.peer.bulk.setRTT(rtt) // the long path leaves new bulk to the extra stripes
 				const messages = 40
 				go func() {

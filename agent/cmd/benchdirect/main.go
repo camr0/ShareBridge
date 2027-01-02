@@ -14,7 +14,7 @@ import (
 )
 
 func main() {
-	mode := flag.String("mode", "raw", "raw|prod")
+	mode := flag.String("mode", "raw", "raw")
 	rtt := flag.Int("rtt", 0, "added RTT in ms")
 	loss := flag.Float64("loss", 0, "packet loss fraction 0..1")
 	size := flag.String("size", "512MiB", "total bytes to send (e.g. 8MiB)")
@@ -111,8 +111,6 @@ func main() {
 	switch cfg.mode {
 	case "raw":
 		res, err = runRaw(ctx, cfg)
-	case "prod":
-		res, err = runProd(ctx, cfg)
 	default:
 		fmt.Fprintln(os.Stderr, "invalid -mode:", cfg.mode)
 		os.Exit(2)
@@ -137,8 +135,8 @@ func main() {
 }
 
 func validateRunConfig(cfg runConfig) error {
-	if cfg.mode != "raw" && cfg.mode != "prod" {
-		return fmt.Errorf("invalid -mode %q: must be raw or prod", cfg.mode)
+	if cfg.mode != "raw" {
+		return fmt.Errorf("invalid -mode %q: must be raw", cfg.mode)
 	}
 	if cfg.rttMs < 0 {
 		return fmt.Errorf("invalid -rtt %d: must be >= 0", cfg.rttMs)
