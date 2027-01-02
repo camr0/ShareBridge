@@ -293,3 +293,141 @@ func TestRelayWS_ProxySessionOutlivesHelloTimeout(t *testing.T) {
 		t.Errorf("data = %q, want 'after-timeout'", data)
 	}
 }
+
+func TestRelayWS_RejectsReplayedAgentToken(t *testing.T) {
+	reg := relay.NewRegistry(2 * time.Second)
+	cfg := config.Load()
+	cfg.RelayJWTSecret = "secret"
+
+	now := time.Unix(1_800_000_000, 0)
+	reg.CreatePendingSession(relay.PendingSession{
+		SID: "sid-agent-replay", AccountID: "acct-1", AgentID: "agent-1",
+		RelayAllowed: true, JTI: "jti-agent-replay", ExpiresAt: now.Add(relay.TokenLifetime),
+	}, now)
+
+	agentToken, _ := relay.SignAgentRelayJWT("secret", relay.AgentRelayClaims{SID: "sid-agent-replay", AgentID: "agent-1"}, now)
+	browserToken, _ := relay.SignBrowserPolicyJWT("secret", relay.BrowserPolicyClaims{
+		SID: "sid-agent-replay", RelayAllowed: true, RegisteredClaims: jwt.RegisteredClaims{ID: "jti-agent-replay"},
+	}, now)
+
+	mux := http.NewServeMux()
+	mux.Handle("/ws/relay", handler.RelayWS(nil, reg, cfg))
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	ctx := context.Background()
+	first, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/relay", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.CloseNow()
+	if err := first.Write(ctx, websocket.MessageText, []byte(`{"token":"`+agentToken+`"}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	browser, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/relay", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer browser.CloseNow()
+	if err := browser.Write(ctx, websocket.MessageText, []byte(`{"token":"`+browserToken+`"}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Prove the first agent socket is bound and active before replaying its token.
+	if err := browser.Write(ctx, websocket.MessageBinary, []byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	if _, data, err := first.Read(ctx); err != nil || string(data) != "ping" {
+		t.Fatalf("first agent read = (%q, %v), want ('ping', nil)", data, err)
+	}
+
+	second, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/relay", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.CloseNow()
+	if err := second.Write(ctx, websocket.MessageText, []byte(`{"token":"`+agentToken+`"}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	_, _, err = second.Read(readCtx)
+	if err == nil {
+		t.Fatal("expected error for replayed agent token")
+	}
+	if status := websocket.CloseStatus(err); status != websocket.StatusPolicyViolation {
+		t.Fatalf("close status = %v, want %v", status, websocket.StatusPolicyViolation)
+	}
+
+	// Original pair remains usable after the rejected replay attempt.
+	if err := browser.Write(ctx, websocket.MessageBinary, []byte("still-open")); err != nil {
+		t.Fatal(err)
+	}
+	if _, data, err := first.Read(readCtx); err != nil || string(data) != "still-open" {
+		t.Fatalf("first agent read after replay = (%q, %v), want ('still-open', nil)", data, err)
+	}
+}
+
+func TestRelayWS_ClosesSessionWhenSharedQuotaExceeded(t *testing.T) {
+	reg := relay.NewRegistry(2 * time.Second)
+	cfg := config.Load()
+	cfg.RelayJWTSecret = "secret"
+
+	now := time.Unix(1_800_000_000, 0)
+	periodEnd := now.Add(30 * 24 * time.Hour)
+	if err := reg.TryCreatePendingSession(relay.PendingSession{
+		SID:          "sid-quota-stop",
+		AccountID:    "acct-quota-stop",
+		AgentID:      "agent-1",
+		RelayAllowed: true,
+		JTI:          "jti-quota-stop",
+		ExpiresAt:    now.Add(relay.TokenLifetime),
+	}, 10, 0, periodEnd, now); err != nil {
+		t.Fatal(err)
+	}
+
+	agentToken, _ := relay.SignAgentRelayJWT("secret", relay.AgentRelayClaims{SID: "sid-quota-stop", AgentID: "agent-1"}, now)
+	browserToken, _ := relay.SignBrowserPolicyJWT("secret", relay.BrowserPolicyClaims{
+		SID:              "sid-quota-stop",
+		RelayAllowed:     true,
+		RegisteredClaims: jwt.RegisteredClaims{ID: "jti-quota-stop"},
+	}, now)
+
+	mux := http.NewServeMux()
+	mux.Handle("/ws/relay", handler.RelayWS(nil, reg, cfg))
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	ctx := context.Background()
+	agentConn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/relay", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agentConn.CloseNow()
+	agentConn.Write(ctx, websocket.MessageText, []byte(`{"token":"`+agentToken+`"}`))
+
+	browserConn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/relay", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer browserConn.CloseNow()
+	browserConn.Write(ctx, websocket.MessageText, []byte(`{"token":"`+browserToken+`"}`))
+
+	if err := browserConn.Write(ctx, websocket.MessageBinary, []byte("1234567890")); err != nil {
+		t.Fatal(err)
+	}
+	if _, data, err := agentConn.Read(ctx); err != nil || string(data) != "1234567890" {
+		t.Fatalf("first frame read = (%q, %v), want ('1234567890', nil)", data, err)
+	}
+
+	if err := browserConn.Write(ctx, websocket.MessageBinary, []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if _, _, err := browserConn.Read(readCtx); err == nil {
+		t.Fatal("expected relay connection to close when quota is exceeded")
+	}
+}

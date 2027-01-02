@@ -119,9 +119,23 @@ func proxyRelayPair(ctx context.Context, app core.App, reg *relay.Registry, sid 
 		once.Do(func() {
 			left.Close(websocket.StatusNormalClosure, "")
 			right.Close(websocket.StatusNormalClosure, "")
-			accountID, bytes, err := reg.CloseSession(sid)
-			if err == nil && bytes > 0 && app != nil {
-				relay.ApplyRelayBytes(app, accountID, bytes, time.Now().UTC())
+			accountID, bytes, err := reg.CloseSessionForFlush(sid)
+			if err == nil && bytes > 0 {
+				var (
+					applied        bool
+					persistedBytes int64
+					periodEnd      time.Time
+				)
+				if app != nil {
+					var applyErr error
+					persistedBytes, periodEnd, applyErr = relay.ApplyRelayBytes(app, accountID, bytes, time.Now().UTC())
+					if applyErr != nil {
+						log.Printf("relay_ws: failed to apply relay bytes sid=%s account=%s bytes=%d: %v", sid, accountID, bytes, applyErr)
+					} else {
+						applied = true
+					}
+				}
+				reg.FinishFlush(accountID, bytes, persistedBytes, periodEnd, applied)
 			}
 			log.Printf("relay_ws: relay session closed sid=%s trigger=%s bytes=%d", sid, trigger, bytes)
 		})
@@ -140,7 +154,11 @@ func forwardRelayFrames(ctx context.Context, reg *relay.Registry, sid string, sr
 			onClose(dir + " read")
 			return
 		}
-		reg.AddForwardedBytes(sid, int64(len(data)))
+		if err := reg.TryAddForwardedBytes(sid, int64(len(data))); err != nil {
+			log.Printf("relay_ws: forward byte limit rejected sid=%s direction=%s bytes=%d: %v", sid, dir, len(data), err)
+			onClose(dir + " quota")
+			return
+		}
 		if err := dst.Write(ctx, typ, data); err != nil {
 			log.Printf("relay_ws: forward write failed sid=%s direction=%s type=%v bytes=%d: %v", sid, dir, typ, len(data), err)
 			onClose(dir + " write")

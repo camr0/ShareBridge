@@ -598,3 +598,127 @@ func TestAgentWS_AuthOK_RelayPrepareIncludesSessionCode(t *testing.T) {
 	assert.NotEmpty(t, relayPrepare["sid"])
 	assert.NotEmpty(t, relayPrepare["relay_jwt"])
 }
+
+func TestAgentWS_AuthOK_RejectsConcurrentSessionWhenInFlightExhaustsQuota(t *testing.T) {
+	app, cleanup := setupAgentTestApp(t)
+	defer cleanup()
+
+	user, err := createTestUser(app, "inflight@example.com")
+	require.NoError(t, err)
+	user.Set("relay_quota_gb", 0.001) // 1 MB
+	user.Set("current_period_usage_gb", 0.0)
+	user.Set("quota_period_start", time.Now().UTC())
+	user.Set("quota_period_end", time.Now().UTC().Add(24*time.Hour))
+	require.NoError(t, app.Save(user))
+
+	apiKey, err := createTestAPIKey(app, user.Id, "secret")
+	require.NoError(t, err)
+
+	sessionsCol, err := app.FindCollectionByNameOrId("sessions")
+	require.NoError(t, err)
+	session := core.NewRecord(sessionsCol)
+	session.Set("code", "INFLIGHT1")
+	session.Set("api_key_id", apiKey.Id)
+	session.Set("agent_id", "agent-inflight")
+	session.Set("relay_static_pub", "04abcd")
+	require.NoError(t, app.Save(session))
+
+	h := hub.New()
+	cfg := config.Load()
+	cfg.RelayJWTSecret = "secret"
+	reg := relay.NewRegistry(2 * time.Second)
+
+	mux := http.NewServeMux()
+	mux.Handle("/ws/agent", middleware.APIKeyAuth(app)(http.HandlerFunc(AgentWS(app, h, reg, cfg))))
+	mux.Handle("/ws/client", http.HandlerFunc(BrowserWS(app, h, cfg)))
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	ctx := context.Background()
+	agentConn := dialAgentAndHello(t, server.URL, apiKey.Id+".secret", "agent-inflight")
+	defer agentConn.CloseNow()
+	require.NoError(t, agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"register_share","code":"INFLIGHT1","relay_static_pub":"04abcd"}`)))
+	_, _, err = agentConn.Read(ctx)
+	require.NoError(t, err)
+
+	// First browser auth_ok succeeds and opens a relay session.
+	b1 := dialBrowser(t, server.URL, "INFLIGHT1")
+	defer b1.CloseNow()
+	_, _, err = b1.Read(ctx) // ice_config
+	require.NoError(t, err)
+	require.NoError(t, b1.Write(ctx, websocket.MessageText, []byte(`{"type":"knock"}`)))
+	_, knock1, err := agentConn.Read(ctx)
+	require.NoError(t, err)
+	connID1 := extractJSONField(t, knock1, "conn_id")
+	require.NoError(t, agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"auth_ok","conn_id":"`+connID1+`","code":"INFLIGHT1"}`)))
+	_, prepare1, err := agentConn.Read(ctx)
+	require.NoError(t, err)
+	sid1 := extractJSONField(t, prepare1, "sid")
+	require.NotEmpty(t, sid1)
+	_, policy1, err := b1.Read(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, string(policy1), `"relay_allowed":true`)
+
+	// Forward 1 MB in-flight without flushing to DB.
+	require.NoError(t, reg.TryAddForwardedBytes(sid1, 1_000_000))
+
+	// Second browser auth_ok must see the shared in-flight usage and deny relay.
+	b2 := dialBrowser(t, server.URL, "INFLIGHT1")
+	defer b2.CloseNow()
+	_, _, err = b2.Read(ctx) // ice_config
+	require.NoError(t, err)
+	require.NoError(t, b2.Write(ctx, websocket.MessageText, []byte(`{"type":"knock"}`)))
+	_, knock2, err := agentConn.Read(ctx)
+	require.NoError(t, err)
+	connID2 := extractJSONField(t, knock2, "conn_id")
+	require.NoError(t, agentConn.Write(ctx, websocket.MessageText, []byte(`{"type":"auth_ok","conn_id":"`+connID2+`","code":"INFLIGHT1"}`)))
+	_, policy2, err := b2.Read(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, string(policy2), `"relay_allowed":false`)
+}
+
+func TestAgentWS_AuthOK_ExpiredPeriodRollsOverAndAllowsRelay(t *testing.T) {
+	agentConn, browserConn, _ := setupAuthOKFlow(t, authOKFixture{
+		email: "expiredquota@example.com", code: "EXPQUOTA1", agentID: "agent-expquota",
+		relayStaticPub: "04abcd", enableRelay: true,
+		configureUser: func(user *core.Record) {
+			user.Set("relay_quota_gb", 1.0)
+			user.Set("current_period_usage_gb", 1.0)
+			user.Set("quota_period_start", time.Now().UTC().Add(-31*24*time.Hour))
+			user.Set("quota_period_end", time.Now().UTC().Add(-time.Hour))
+		},
+	})
+	ctx := context.Background()
+
+	_, agentRelayPrepare, err := agentConn.Read(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, string(agentRelayPrepare), `"type":"relay_prepare"`)
+
+	_, browserRelayPolicy, err := browserConn.Read(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, string(browserRelayPolicy), `"type":"relay_policy"`)
+	assert.Contains(t, string(browserRelayPolicy), `"relay_allowed":true`)
+}
+
+func TestAgentWS_AuthOK_ZeroUsageExpiredPeriodSendsRelayPolicy(t *testing.T) {
+	agentConn, browserConn, _ := setupAuthOKFlow(t, authOKFixture{
+		email: "expiredzero@example.com", code: "EXPZERO1", agentID: "agent-expzero",
+		relayStaticPub: "04abcd", enableRelay: true,
+		configureUser: func(user *core.Record) {
+			user.Set("relay_quota_gb", 1.0)
+			user.Set("current_period_usage_gb", 0.0)
+			user.Set("quota_period_start", time.Now().UTC().Add(-31*24*time.Hour))
+			user.Set("quota_period_end", time.Now().UTC().Add(-time.Hour))
+		},
+	})
+	ctx := context.Background()
+
+	_, agentRelayPrepare, err := agentConn.Read(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, string(agentRelayPrepare), `"type":"relay_prepare"`)
+
+	_, browserRelayPolicy, err := browserConn.Read(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, string(browserRelayPolicy), `"type":"relay_policy"`)
+	assert.Contains(t, string(browserRelayPolicy), `"relay_allowed":true`)
+}
