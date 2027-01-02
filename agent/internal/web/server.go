@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -253,24 +254,16 @@ func clientIP(remoteAddr string) string {
 	return host
 }
 
-// authClientKey returns the rate-limit key for a request.
-// It keys by the immediate peer IP from RemoteAddr. Only when the immediate peer
-// is a loopback address (e.g. a local reverse proxy such as Tailscale Serve)
-// does it inspect X-Forwarded-For, taking the rightmost valid IP appended by
-// the local proxy so proxied users are isolated without trusting spoofed headers.
-func authClientKey(r *http.Request) string {
+func (ws *WebServer) authClientKey(r *http.Request) string {
 	peerIP := clientIP(r.RemoteAddr)
-	if !isLoopbackAddr(peerIP) {
+	if !ws.trustLoopbackProxy || !isLoopbackAddr(peerIP) {
 		return peerIP
 	}
 	headers := r.Header.Values("X-Forwarded-For")
-	for h := len(headers) - 1; h >= 0; h-- {
-		parts := strings.Split(headers[h], ",")
-		for i := len(parts) - 1; i >= 0; i-- {
-			candidate := strings.TrimSpace(parts[i])
-			if ip := net.ParseIP(candidate); ip != nil {
-				return ip.String()
-			}
+	if len(headers) > 0 {
+		last := headers[len(headers)-1]
+		if ip := net.ParseIP(strings.TrimSpace(last[strings.LastIndexByte(last, ',')+1:])); ip != nil {
+			return ip.String()
 		}
 	}
 	return peerIP
@@ -278,16 +271,17 @@ func authClientKey(r *http.Request) string {
 
 // WebServer provides the HTTP server for the agent admin UI.
 type WebServer struct {
-	settingsMu   sync.Mutex
-	daemon       daemonProvider
-	addr         string
-	port         int
-	password     string
-	allowedHosts map[string]struct{}
-	authLimiter  *authRateLimiter
-	server       *http.Server
-	layoutTmpl   *template.Template
-	staticFS     http.FileSystem
+	settingsMu         sync.Mutex
+	daemon             daemonProvider
+	addr               string
+	port               int
+	password           string
+	allowedHosts       map[string]struct{}
+	trustLoopbackProxy bool
+	authLimiter        *authRateLimiter
+	server             *http.Server
+	layoutTmpl         *template.Template
+	staticFS           http.FileSystem
 }
 
 // NewWebServer creates a new web server instance.
@@ -303,26 +297,22 @@ func NewWebServer(d daemonProvider, addr string, port int, password string, allo
 		return nil, fmt.Errorf("create static sub-filesystem: %w", err)
 	}
 	return &WebServer{
-		daemon:       d,
-		addr:         addr,
-		port:         port,
-		password:     password,
-		allowedHosts: parseAllowedHosts(allowedHosts...),
-		authLimiter:  newAuthRateLimiter(),
-		layoutTmpl:   layoutTmpl,
-		staticFS:     http.FS(staticSubFS),
+		daemon:             d,
+		addr:               addr,
+		port:               port,
+		password:           password,
+		allowedHosts:       parseAllowedHosts(allowedHosts...),
+		authLimiter:        newAuthRateLimiter(),
+		trustLoopbackProxy: os.Getenv("UI_TRUST_LOOPBACK_PROXY") == "true",
+		layoutTmpl:         layoutTmpl,
+		staticFS:           http.FS(staticSubFS),
 	}, nil
 }
 
 // SetDaemon sets the daemon reference to resolve circular initialization.
 func (ws *WebServer) SetDaemon(d *daemon.Daemon) { ws.daemon = d }
 
-// Start registers routes and starts the HTTP server until ctx is cancelled or Stop is called.
-func (ws *WebServer) Start(ctx context.Context) error {
-	if !isLoopbackAddr(ws.addr) && ws.password == "" {
-		return fmt.Errorf("refusing to bind admin UI to non-loopback address %q without UI_PASSWORD", ws.addr)
-	}
-
+func (ws *WebServer) handler() http.Handler {
 	mux := http.NewServeMux()
 	ws.registerRoutes(mux)
 
@@ -334,10 +324,27 @@ func (ws *WebServer) Start(ctx context.Context) error {
 		handler = ws.authMiddleware(handler)
 	}
 
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+		w.Header().Set("X-Frame-Options", "DENY")
+		handler.ServeHTTP(w, r)
+	})
+}
+
+// Start registers routes and starts the HTTP server until ctx is cancelled or Stop is called.
+func (ws *WebServer) Start(ctx context.Context) error {
+	if !isLoopbackAddr(ws.addr) && ws.password == "" {
+		return fmt.Errorf("refusing to bind admin UI to non-loopback address %q without UI_PASSWORD", ws.addr)
+	}
+
+	if !isLoopbackAddr(ws.addr) && os.Getenv("UI_ALLOW_INSECURE_HTTP") != "true" {
+		return fmt.Errorf("refusing plaintext admin UI on %q: use a TLS proxy on loopback or set UI_ALLOW_INSECURE_HTTP=true on an isolated network", ws.addr)
+	}
+
 	listenAddr := net.JoinHostPort(ws.addr, fmt.Sprintf("%d", ws.port))
 	ws.server = &http.Server{
 		Addr:         listenAddr,
-		Handler:      handler,
+		Handler:      ws.handler(),
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 10 * time.Second,
 	}
@@ -444,7 +451,7 @@ func (ws *WebServer) authMiddleware(next http.Handler) http.Handler {
 			return ok && subtle.ConstantTimeCompare([]byte(password), []byte(ws.password)) == 1
 		}
 		if ws.authLimiter != nil {
-			switch ws.authLimiter.check(authClientKey(r), checkPassword) {
+			switch ws.authLimiter.check(ws.authClientKey(r), checkPassword) {
 			case authRateLimited:
 				w.Header().Set("Retry-After", fmt.Sprintf("%d", int(authWindow.Seconds())))
 				http.Error(w, "Too Many Requests", http.StatusTooManyRequests)

@@ -54,6 +54,7 @@ func init() {
 	rootCmd.AddCommand(shareCmd, daemonCmd, healthcheckCmd)
 
 	daemonCmd.Flags().StringVarP(&password, "password", "p", "", "Password for web UI (optional)")
+	_ = daemonCmd.Flags().MarkDeprecated("password", "use UI_PASSWORD_FILE to keep the password out of process arguments")
 }
 
 func healthProbeURL(addr string, port int) string {

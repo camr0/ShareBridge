@@ -69,15 +69,15 @@ func TestConfigDefaultsImmichPollInterval(t *testing.T) {
 }
 
 func TestConfigLoadsImmichEnv(t *testing.T) {
-	t.Setenv("IMMICH_URL", "http://immich.lan:2283")
+	t.Setenv("IMMICH_URL", "https://immich.lan:2283")
 	t.Setenv("IMMICH_ALLOWED_HOST", "immich.lan")
 	t.Setenv("IMMICH_API_KEY", "immich-api-key")
 	t.Setenv("IMMICH_POLL_INTERVAL", "45")
 	mgr := newTempConfigManager(t)
 
 	cfg := mgr.Get()
-	if cfg.ImmichURL != "http://immich.lan:2283" {
-		t.Fatalf("ImmichURL = %q, want http://immich.lan:2283", cfg.ImmichURL)
+	if cfg.ImmichURL != "https://immich.lan:2283" {
+		t.Fatalf("ImmichURL = %q, want https://immich.lan:2283", cfg.ImmichURL)
 	}
 	if cfg.ImmichAllowedHost != "immich.lan" {
 		t.Fatalf("ImmichAllowedHost = %q, want immich.lan", cfg.ImmichAllowedHost)
@@ -480,5 +480,88 @@ func TestConfigLoadsUIAllowedHostsEnv(t *testing.T) {
 	}
 	if cfg.UIAllowedHosts != "sbagent.tail1234.ts.net, proxy.internal" {
 		t.Fatalf("UIAllowedHosts = %q, want %q", cfg.UIAllowedHosts, "sbagent.tail1234.ts.net, proxy.internal")
+	}
+}
+
+func TestRuntimeSecretsStayOutOfConfig(t *testing.T) {
+	for _, source := range []string{"UI_PASSWORD", "UI_PASSWORD_FILE"} {
+		t.Run(source, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("UI_PASSWORD", "")
+			t.Setenv("UI_PASSWORD_FILE", "")
+			t.Setenv("SIGNALING_SERVER", "wss://override.example")
+			t.Setenv("SHAREBRIDGE_API_KEY", "temporary-key")
+			if source == "UI_PASSWORD_FILE" {
+				path := filepath.Join(t.TempDir(), "password")
+				if err := os.WriteFile(path, []byte("temporary-password\r\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv(source, path)
+			} else {
+				t.Setenv(source, "temporary-password")
+			}
+			m, err := NewManager()
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkFile := func() {
+				t.Helper()
+				data, err := os.ReadFile(m.FilePath())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(string(data), "temporary-") {
+					t.Fatal("save persisted runtime secrets")
+				}
+			}
+			checkFile()
+			cfg := *m.Get()
+			cfg.HistoryDays = 45
+			if err := m.Save(&cfg); err != nil {
+				t.Fatal(err)
+			}
+			checkFile()
+			if err := os.WriteFile(m.FilePath(), []byte(`{"api_key":"saved-key","signaling_url":"wss://saved.example","ui_password":"saved-password"}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			m, err = NewManager()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg = *m.Get()
+			cfg.HistoryDays = 42
+			if err := m.Save(&cfg); err != nil {
+				t.Fatal(err)
+			}
+			if m.Get().APIKey != "temporary-key" || m.Get().UIPassword != "temporary-password" {
+				t.Fatal("runtime credentials lost")
+			}
+			t.Setenv(source, "")
+			t.Setenv("SHAREBRIDGE_API_KEY", "")
+			t.Setenv("SIGNALING_SERVER", "")
+			saved, err := LoadReadOnly()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if saved.APIKey != "saved-key" || saved.SignalingURL != "wss://saved.example" || saved.UIPassword != "saved-password" || saved.HistoryDays != 42 {
+				t.Fatal("save did not preserve file credentials and history change")
+			}
+		})
+	}
+}
+
+func TestInvalidPasswordFileFailsClosed(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("UI_PASSWORD", "")
+	path := filepath.Join(t.TempDir(), "password")
+	t.Setenv("UI_PASSWORD_FILE", path)
+	if _, err := NewManager(); err == nil {
+		t.Fatal("accepted missing file")
+	}
+	if err := os.WriteFile(path, []byte("\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewManager(); err == nil {
+		t.Fatal("accepted empty password")
 	}
 }

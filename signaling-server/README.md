@@ -77,7 +77,7 @@ the API key through the environment, set the URL or allowed host there too
 before editing the URL in Settings.
 
 ```bash
-IMMICH_URL=http://immich.lan:2283
+IMMICH_URL=https://immich.lan:2283
 IMMICH_ALLOWED_HOST=immich.lan:2283
 IMMICH_API_KEY=sb_immich_read_key_example
 IMMICH_POLL_INTERVAL=5
