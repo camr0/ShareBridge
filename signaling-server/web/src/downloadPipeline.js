@@ -1,4 +1,5 @@
-// The agent may take this long between two messages of a download.
+// The agent may take this long between two messages of a download, and the browser
+// to save a file that arrived in full.
 const STALL_TIMEOUT_MS = 60_000
 
 // Writes one file. Whatever ends it also settles the append or finalize that is
@@ -27,8 +28,10 @@ export async function createDownloadPipeline({
     timeoutId = scheduleTimeout(() => {
       if (finished) return
       // A slow writer is not a stalled transfer.
-      const remaining = release ? STALL_TIMEOUT_MS : STALL_TIMEOUT_MS - (now() - lastActivityAt)
+      const remaining = release && !completing ? STALL_TIMEOUT_MS : STALL_TIMEOUT_MS - (now() - lastActivityAt)
       if (remaining > 0) armTimeout(remaining)
+      // It may still be saved, for example once the user answers a dialog, so leave it be.
+      else if (completing) end({ ok: false, code: 'save-timeout', statusClass: 'failed', statusText: '✗ The browser has not finished saving this file' })
       else fail('timeout', 'Transfer stalled before completion')
     }, delayMs)
   }
@@ -84,6 +87,7 @@ export async function createDownloadPipeline({
     async complete({ expectedSize = header.size } = {}) {
       if (finished) return
       completing = true
+      lastActivityAt = now()
       progress('verifying')
       try {
         const result = await releasable(sink.finalize({

@@ -85,6 +85,18 @@ test('a transfer stalls after 60 seconds without a message, however long the fil
   assert.deepEqual(aborted, ['timeout'])
 })
 
+test('a save that never ends is given up after 60 seconds but not aborted, also without a connection', async () => {
+  const { pipeline, results, aborted, advance } = await setup({ sink: { finalize: () => new Promise(() => {}) } })
+  const saving = pipeline.complete()
+  pipeline.fail('disconnected', 'Connection closed')
+  await advance(59_000)
+  assert.deepEqual(results, [])
+  await advance(1_000)
+  await saving
+  assert.equal(results[0].code, 'save-timeout')
+  assert.deepEqual(aborted, [])
+})
+
 test('a failure settles the running write and is final', async () => {
   const { pipeline, results, phases } = await setup({ sink: { append: () => new Promise(() => {}), abort: () => new Promise(() => {}) } })
   const pending = pipeline.append(new Uint8Array(1))

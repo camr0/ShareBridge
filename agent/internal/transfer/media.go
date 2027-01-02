@@ -19,7 +19,6 @@ type preview struct {
 	request
 	ctx    context.Context
 	cancel context.CancelFunc
-	done   chan struct{} // closed when it has sent its last message
 }
 
 // mediaChannel holds the one preview that may send and the seek that may replace it.
@@ -27,20 +26,15 @@ type mediaChannel struct {
 	mu      sync.Mutex
 	current *preview // also once sent in full, since it can still be seeked
 	seek    *preview
-	sender  chan struct{} // done of the newest sender, nil before the first
+	turn    chan struct{} // full while a preview sends its stream
 }
 
-// replace makes next the current preview, if it was not cancelled meanwhile. It
-// returns the end of the one before, which next must wait for before it sends.
-func (c *mediaChannel) replace(next *preview) (previous chan struct{}, ok bool) {
+// replace makes next the current preview, if it was not cancelled meanwhile.
+func (c *mediaChannel) replace(next *preview) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if next.ctx.Err() != nil {
-		return nil, false
-	}
-	if previous = c.sender; previous == nil {
-		previous = make(chan struct{})
-		close(previous)
+		return false
 	}
 	if c.current != nil {
 		c.current.cancel()
@@ -48,9 +42,22 @@ func (c *mediaChannel) replace(next *preview) (previous chan struct{}, ok bool) 
 	if c.seek != nil && c.seek != next {
 		c.seek.cancel()
 	}
-	c.current, c.seek, c.sender = next, nil, next.done
-	return previous, true
+	c.current, c.seek = next, nil
+	return true
 }
+
+// enter waits for the stream that p replaced to stop. A p that is replaced itself
+// gives up, so only one ever waits.
+func (c *mediaChannel) enter(p *preview) bool {
+	select {
+	case c.turn <- struct{}{}:
+		return true
+	case <-p.ctx.Done():
+		return false
+	}
+}
+
+func (c *mediaChannel) leave() { <-c.turn }
 
 func (c *mediaChannel) cancel(requestID string) {
 	c.mu.Lock()
@@ -66,7 +73,7 @@ func (c *mediaChannel) cancel(requestID string) {
 }
 
 func (m *manager) newPreview(req request) *preview {
-	p := &preview{request: req, done: make(chan struct{})}
+	p := &preview{request: req}
 	p.ctx, p.cancel = context.WithCancel(m.ctx)
 	return p
 }
@@ -74,11 +81,13 @@ func (m *manager) newPreview(req request) *preview {
 // startPreview replaces everything on the media channel.
 func (m *manager) startPreview(req request) {
 	p := m.newPreview(req)
-	previous, _ := m.media.replace(p)
+	m.media.replace(p)
 	go func() {
-		defer close(p.done)
 		defer p.cancel()
-		<-previous
+		if !m.media.enter(p) {
+			return
+		}
+		defer m.media.leave()
 		if !m.expired(p.ctx, multilane.Media, p.RequestID) {
 			m.runPreview(p)
 		}
@@ -118,15 +127,13 @@ func (m *manager) startSeek(req request) {
 	p := m.newPreview(req)
 	m.media.mu.Lock()
 	valid := m.media.current != nil && m.media.current.ID == req.ID
-	if valid {
-		if m.media.seek != nil {
-			m.media.seek.cancel()
-		}
-		m.media.seek = p
+	// An invalid one too, so that refusals cannot pile up while the channel is full.
+	if m.media.seek != nil {
+		m.media.seek.cancel()
 	}
+	m.media.seek = p
 	m.media.mu.Unlock()
 	go func() {
-		defer close(p.done)
 		defer p.cancel()
 		if m.expired(p.ctx, multilane.Media, p.RequestID) {
 			return
@@ -153,11 +160,10 @@ func (m *manager) runSeek(p *preview) {
 		m.sendError(p.ctx, multilane.Media, p.RequestID, "preview seek failed")
 		return
 	}
-	previous, ok := m.media.replace(p)
-	if !ok {
+	if !m.media.replace(p) || !m.media.enter(p) {
 		return
 	}
-	<-previous
+	defer m.media.leave()
 	m.streamPreview(p, message{
 		"id": p.ID, "byte_offset": p.StartOffset, "mimeType": "video/mp4", "size": 0,
 	}, src, first)

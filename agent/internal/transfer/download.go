@@ -83,7 +83,7 @@ func (m *manager) stream(j *job, d *openDownload) error {
 			return err
 		}
 		if i == len(files)-1 {
-			// The page has it all now. What it says or withholds from here on must
+			// The page has it all now, so what it says or withholds from here on must
 			// not decide whether this counts.
 			d.finish("sent")
 		}

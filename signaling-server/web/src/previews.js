@@ -13,7 +13,7 @@ const isVideo = (mimeType) => Boolean(mimeType?.startsWith('video/'))
 // serves the player and asks for another offset when it needs one.
 export function createPreviews({ send, nextRequestId, gallery, postToWorker, onError, showWarning, hideWarning }) {
   let image = null // { requestId, id, mimeType, chunks } while it loads
-  let video = null // { requestId, id, started, seek, offset, queuedOffset, retries } while it is open
+  let video = null // { requestId, id, started, seek, offset, queuedOffset, retries, broken } while it is open
   let receive = null // takes the next bytes, null to drop them
   let preloads = []
 
@@ -43,7 +43,7 @@ export function createPreviews({ send, nextRequestId, gallery, postToWorker, onE
   }
 
   function openVideo(id) {
-    video = { requestId: nextRequestId(), id, started: false, seek: null, offset: 0, queuedOffset: null, retries: 0 }
+    video = { requestId: nextRequestId(), id, started: false, seek: null, offset: 0, queuedOffset: null, retries: 0, broken: '' }
     send({ type: 'asset_preview_request', id, quality: 'video', request_id: video.requestId })
   }
 
@@ -92,11 +92,17 @@ export function createPreviews({ send, nextRequestId, gallery, postToWorker, onE
       setTimeout(() => showPlayer(opened), PLAYER_DELAY_MS)
     } else if (message.type === 'end') {
       postToWorker({ mediaId: video.id, chunk: null })
-    } else if (!video.seek) { // otherwise the seek brings new bytes, or fails on its own
-      closeVideo()
-      onError(message.message)
-      loadNext()
+    } else if (video.seek || video.retryTimer) {
+      video.broken = message.message // the seek may still bring new bytes
+    } else {
+      failVideo(message.message)
     }
+  }
+
+  function failVideo(reason) {
+    closeVideo()
+    onError(reason)
+    loadNext()
   }
 
   function receiveVideo() {
@@ -126,6 +132,7 @@ export function createPreviews({ send, nextRequestId, gallery, postToWorker, onE
       return
     }
     clearTimeout(video.retryTimer)
+    video.retryTimer = null
     if (video.offset !== startOffset) video.retries = 0
     video.offset = startOffset
     video.queuedOffset = null
@@ -141,6 +148,7 @@ export function createPreviews({ send, nextRequestId, gallery, postToWorker, onE
     video.seek = null
     if (message.type === 'asset_preview_header') {
       video.requestId = requestId
+      video.broken = ''
       postToWorker({ mediaId: id, startOffset: message.byte_offset })
       receiveVideo()
     }
@@ -158,7 +166,9 @@ export function createPreviews({ send, nextRequestId, gallery, postToWorker, onE
       return
     }
     video.retries = 0
-    postToWorker({ mediaId: id, seekFailed: true })
+    // Without the old stream there is nothing left for the player to wait for.
+    if (video.broken) failVideo(video.broken)
+    else postToWorker({ mediaId: id, seekFailed: true })
   }
 
   function closeVideo() {

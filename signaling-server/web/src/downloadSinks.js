@@ -3,6 +3,11 @@ import { createSHA1 } from './vendor/hash-wasm.js'
 let genericStreamSaverPromise = null
 let safariStreamSaverPromise = null
 
+// Nothing waits for a writer to throw its file away, since it may never answer.
+function discard(writer, reason) {
+  Promise.resolve().then(() => writer.abort(reason)).catch(() => {})
+}
+
 export async function createStreamingSink({
   fileName,
   mimeType,
@@ -41,12 +46,12 @@ export async function createStreamingSink({
       const computedSha1 = normalizedExpectedSha1 ? hasher.digest('hex') : null
 
       if (receivedBytes !== expectedSize) {
-        await writer.abort('size-mismatch')
+        discard(writer, 'size-mismatch')
         return { ok: false, code: 'size-mismatch' }
       }
 
       if (normalizedExpectedSha1 && computedSha1 !== normalizedExpectedSha1) {
-        await writer.abort('checksum-mismatch')
+        discard(writer, 'checksum-mismatch')
         return { ok: false, code: 'checksum-mismatch', computedSha1 }
       }
 
@@ -237,11 +242,11 @@ export async function createStreamingSinkFixed({
         const computedSha1 = normalizedExpectedSha1 ? await hasher.digest('hex') : null
 
         if (receivedBytes !== expectedSize) {
-          await writer.abort('size-mismatch')
+          discard(writer, 'size-mismatch')
           return { ok: false, code: 'size-mismatch' }
         }
         if (normalizedExpectedSha1 && computedSha1 !== normalizedExpectedSha1) {
-          await writer.abort('checksum-mismatch')
+          discard(writer, 'checksum-mismatch')
           return { ok: false, code: 'checksum-mismatch', computedSha1 }
         }
         if (bufferLength > 0) await writer.write(buffer.slice(0, bufferLength))

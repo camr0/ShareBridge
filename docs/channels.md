@@ -43,7 +43,7 @@ The page ignores bytes that follow a header it did not ask for or has cancelled,
 
 A download counts against the share's limit once its last byte has gone out on the channel, before the end message. A failure, cancel or disconnect before that releases the reservation. Nothing the page sends or withholds afterwards matters, so a changed page cannot take a whole download for free. The cost is that a recipient whose connection drops while the last window (32 MiB) is still on its way, or whose browser then fails to save the file, has used up a download.
 
-A changed page can still stop crediting just before the end and keep everything except the last chunk. Counting earlier would charge honest recipients for broken transfers.
+A changed page can still stop crediting just before the end and keep everything except the last chunk, or leave out the last part of an album. Counting earlier would charge honest recipients for broken transfers.
 
 On the agent, the control handler only records and cancels. It never sends and never calls a backend. One worker per channel does that, so a full channel cannot block its own credit or cancel. No lock is held during `Send`.
 

@@ -39,14 +39,14 @@ func (m *manager) sendGallery() {
 	}
 	m.items <- items
 
-	var encoded []json.RawMessage
+	encoded := []json.RawMessage{} // an empty album is [], not null
 	size := 0
 	flush := func(more bool) error {
 		part := message{"type": "thumbnail_list", "items": encoded, "more": more}
 		if !more {
 			part["albumName"], part["albumDescription"] = gallery.AlbumName, gallery.AlbumDescription
 		}
-		encoded, size = nil, 0
+		encoded, size = []json.RawMessage{}, 0
 		return m.send(m.ctx, multilane.Control, part)
 	}
 	for _, item := range items {

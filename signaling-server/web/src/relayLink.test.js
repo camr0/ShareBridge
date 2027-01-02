@@ -98,3 +98,14 @@ test('a socket that closes before the agent answers rejects with its reason', as
   relay.listeners.close({ reason: 'relay quota exceeded' })
   await assert.rejects(relay.result, /relay quota exceeded/)
 })
+
+test('the reason the agent sent just before the socket closed is still read', async () => {
+  const relay = await start()
+  const channels = await relay.ready()
+  let reason
+  channels.onclose = (error) => { reason = error }
+  relay.receive(INTERNAL | TEXT, text('{"type":"error","message":"share has been removed"}'))
+  relay.listeners.close({ reason: '' })
+  await until(() => reason)
+  assert.equal(reason.message, 'share has been removed')
+})

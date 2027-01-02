@@ -123,11 +123,11 @@ test('losing the connection ends a download at every stage, even if the writer n
     await t.test(stage, async () => {
       const { downloads, events, header, bytes } = setup({ sink })
       downloads.request({ type: 'asset_request', id: 'a' })
-      if (stage !== 'request') void header('r1')
+      const starting = stage === 'request' ? undefined : header('r1')
       await tick()
       const writing = stage === 'append' ? bytes(1) : undefined
       downloads.stop()
-      await writing
+      await Promise.all([starting, writing])
       assert.equal(events.at(-1)[3], 'disconnected')
       assert.equal(downloads.busy, false)
       assert.equal(downloads.request({ type: 'asset_request', id: 'a' }), false)

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,7 +28,7 @@ import (
 //	missing         fails at once
 //	anything else   its own ID
 type album struct {
-	stingy bool
+	behind string // see slyPage
 	Gallery
 	parts [][]string
 	open  atomic.Int32 // running backend calls
@@ -144,11 +145,7 @@ func start(t *testing.T, a *album, change ...func(*Config)) *session {
 	for _, apply := range change {
 		apply(&cfg)
 	}
-	if a.stingy {
-		Start(stingy{set}, cfg)
-	} else {
-		Start(set, cfg)
-	}
+	Start(slyPage{set, a.behind}, cfg)
 	t.Cleanup(func() {
 		_ = set.Close()
 		// Whatever the test did, nothing may keep running or reserved.
@@ -206,28 +203,45 @@ func (s *session) settled(reserved, complete int) {
 	require.Eventually(s.t, func() bool { return s.quota.counts() == [2]int{reserved, complete} }, 5*time.Second, time.Millisecond, "%v", s.quota.counts())
 }
 
-// stingy is a page that gives no credit for the end of a download.
-type stingy struct{ *multilane.Set }
+// slyPage is a page that holds up a Send: the one of the end of a download by
+// giving no credit, or the one of a chunk until its cancel arrived.
+type slyPage struct {
+	*multilane.Set
+	holds string
+}
 
-func (c stingy) Send(ctx context.Context, channel multilane.Channel, kind multilane.Kind, payload []byte) error {
-	if kind == multilane.Text && bytes.Contains(payload, []byte(`"type":"end"`)) {
+func (c slyPage) Send(ctx context.Context, channel multilane.Channel, kind multilane.Kind, payload []byte) error {
+	if c.holds == "end" && kind == multilane.Text && bytes.Contains(payload, []byte(`"type":"end"`)) {
 		<-c.Context().Done()
 		return multilane.ErrClosed
 	}
-	return c.Set.Send(ctx, channel, kind, payload)
+	err := c.Set.Send(ctx, channel, kind, payload)
+	if c.holds == "chunk" && kind == multilane.Bytes {
+		<-ctx.Done()
+	}
+	return err
 }
 
 // A page that has every byte must not get it for free by what it does next.
 func TestDownloadCountsOnceSentInFull(t *testing.T) {
-	for name, act := range map[string]func(s *session){
-		"saves it":              func(s *session) { s.download("a", "photo") },
-		"cancels":               func(s *session) { s.download("a", "photo"); s.ask("cancel", "a") },
-		"disconnects":           func(s *session) { s.download("a", "photo"); _ = s.set.Close() },
-		"never accepts the end": func(s *session) { s.ask("asset_request", "a", "id", "photo") },
+	for name, tc := range map[string]struct {
+		holds string
+		act   func(s *session)
+	}{
+		"saves it":              {"", func(s *session) { s.download("a", "photo") }},
+		"cancels":               {"", func(s *session) { s.download("a", "photo"); s.ask("cancel", "a") }},
+		"disconnects":           {"", func(s *session) { s.download("a", "photo"); _ = s.set.Close() }},
+		"never accepts the end": {"end", func(s *session) { s.ask("asset_request", "a", "id", "photo") }},
+		"cancels during the last chunk": {"chunk", func(s *session) {
+			s.ask("asset_request", "a", "id", "photo")
+			s.expect(multilane.Bulk, fields{"type": "file_header"})
+			require.Equal(t, "photo", string(s.Next(multilane.Bulk).Data))
+			s.ask("cancel", "a")
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := start(t, &album{stingy: name == "never accepts the end"})
-			act(s)
+			s := start(t, &album{behind: tc.holds})
+			tc.act(s)
 			s.settled(0, 1)
 			result := <-s.results
 			require.Equal(t, Download{ItemName: "photo.jpg", ItemType: "file", Result: "sent", Bytes: 5},
@@ -299,7 +313,7 @@ func TestStuckDownload(t *testing.T) {
 	_, header := s.body(multilane.Bulk)
 	require.Equal(t, "next", header["request_id"])
 	require.Equal(t, "file_header", header["type"])
-	require.Equal(t, "cancelled", (<-s.results).Result)
+	require.ElementsMatch(t, []string{"cancelled", "sent"}, []string{(<-s.results).Result, (<-s.results).Result})
 }
 
 func TestAlbumPartsCountAsOneDownload(t *testing.T) {
@@ -372,6 +386,24 @@ func TestPreviewsAndSeeks(t *testing.T) {
 	s.ask("cancel", "d")
 	s.ask("asset_preview_seek", "e", "id", "picture", "quality", "video", "start_offset", 4)
 	require.Equal(t, fields{"type": "error", "request_id": "e", "message": "preview seek failed"}, until("3"))
+}
+
+func TestPreviewRequestsDoNotPileUpBehindAFullChannel(t *testing.T) {
+	s := start(t, &album{})
+	s.ask("asset_preview_request", "a", "id", "endless:a", "quality", "video")
+	s.expect(multilane.Media, fields{"type": "asset_preview_header"})
+	s.Hold(multilane.Media)
+	time.Sleep(200 * time.Millisecond) // the window fills up
+	before := runtime.NumGoroutine()
+	for i := range 200 {
+		s.ask("asset_preview_seek", fmt.Sprint("seek", i), "id", "another")
+		s.ask("asset_preview_request", fmt.Sprint("item", i), "id", "endless:b")
+	}
+	require.Eventually(t, func() bool { return runtime.NumGoroutine() < before+10 }, 5*time.Second, 10*time.Millisecond, "%d more", runtime.NumGoroutine()-before)
+}
+
+func TestEmptyAlbumListsNoItems(t *testing.T) {
+	require.Contains(t, string(start(t, &album{}).Next(multilane.Control).Data), `"items":[]`)
 }
 
 func TestPreviewFailureAfterTheHeader(t *testing.T) {

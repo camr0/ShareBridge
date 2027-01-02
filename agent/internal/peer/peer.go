@@ -112,6 +112,7 @@ func (p *Peer) CreateOffer() (string, error) {
 			close(ln.opened)
 			if channel == multilane.Bulk {
 				p.bulk.run(0, dc, p.Context().Done())
+				_ = p.Close() // without the primary nothing may be left to carry bulk
 			}
 		})
 		dc.OnClose(func() { _ = p.Close() })

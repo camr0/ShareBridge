@@ -14,6 +14,7 @@ export function createDownloads({ send, nextRequestId, getSupport, createSink, v
   function request(message, { isAlbum = false } = {}) {
     if (stopped || current) return false
     current = { requestId: nextRequestId(), isAlbum, header: null, pipeline: null }
+    current.ended = new Promise((resolve) => { current.settle = resolve })
     send({ ...message, request_id: current.requestId })
     return true
   }
@@ -36,7 +37,8 @@ export function createDownloads({ send, nextRequestId, getSupport, createSink, v
     if (!current || message.request_id !== current.requestId) return undefined // cancelled earlier
     switch (message.type) {
       case 'file_header':
-        return startPart(current, message)
+        // Setting up a file writer may never answer, so the end settles this too.
+        return Promise.race([startPart(current, message), current.ended])
       case 'end':
         return current.pipeline?.complete({ expectedSize: current.isAlbum ? message.bytes_sent : undefined })
       case 'error':
@@ -89,6 +91,7 @@ export function createDownloads({ send, nextRequestId, getSupport, createSink, v
       return
     }
     current = null
+    download.settle()
     if (!result.ok || !isLast) send({ type: 'cancel', request_id: download.requestId })
     view.ended(header, result.ok && !isLast ? { ...result, ok: false } : result, { isAlbum, isLast })
   }

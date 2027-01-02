@@ -75,7 +75,10 @@ export async function connectRelay({
     receiving = receiving.then(() => receive(data)).catch((error) => channels.fail(error)).then(() => { undecrypted -= size })
   })
   socket.addEventListener('error', () => channels.fail(new Error('relay websocket error')))
-  socket.addEventListener('close', (event) => channels.fail(new Error(event.reason || 'relay websocket closed')))
+  // What came before the close may still be decrypting, such as why the agent closed.
+  socket.addEventListener('close', (event) => {
+    receiving = receiving.then(() => channels.fail(new Error(event.reason || 'relay websocket closed')))
+  })
 
   const open = async () => {
     try {

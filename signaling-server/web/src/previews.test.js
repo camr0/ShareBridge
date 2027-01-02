@@ -153,3 +153,18 @@ test('a stream that breaks ends the video unless a seek is replacing it', (t) =>
   assert.deepEqual(errors, ['preview failed'])
   assert.equal(worker.at(-1).closed, true)
 })
+
+test('a video ends when its stream broke and every seek is refused', (t) => {
+  const { previews, worker, errors, header, fail } = setup(t)
+  previews.request('v', video)
+  header('r1', video)
+  previews.seek({ mediaId: 'v', startOffset: 20 })
+  fail('r1', 'connection to Immich lost')
+  fail('r2')
+  for (const id of ['r3', 'r4']) {
+    t.mock.timers.tick(1000)
+    fail(id)
+  }
+  assert.deepEqual(errors, ['connection to Immich lost'])
+  assert.equal(worker.at(-1).closed, true)
+})

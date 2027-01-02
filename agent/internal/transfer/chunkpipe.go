@@ -81,3 +81,14 @@ func (p *chunkPipe) Next() ([]byte, error) {
 	p.cond.Broadcast()
 	return out, nil
 }
+
+// Last waits until the writer ended or wrote more, and reports whether the chunk
+// from Next was the end of complete output. That chunk stays valid.
+func (p *chunkPipe) Last() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for len(p.chunk) == 0 && p.err == nil {
+		p.cond.Wait()
+	}
+	return len(p.chunk) == 0 && p.err == io.EOF
+}

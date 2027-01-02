@@ -75,6 +75,7 @@ type manager struct {
 // Start serves requests until the channels close.
 func Start(channels Channels, cfg Config) {
 	m := &manager{Config: cfg, channels: channels, ctx: channels.Context(), items: make(chan []GalleryItem, 1)}
+	m.media.turn = make(chan struct{}, 1)
 	m.downloads, m.thumbs = newQueue(m.ctx), newQueue(m.ctx)
 	go m.downloads.work(m.download)
 	go m.sendGallery()
@@ -170,11 +171,17 @@ func (s source) Close() {
 func (m *manager) copyChunks(ctx context.Context, channel multilane.Channel, src source, first []byte) (sent int64, err error) {
 	for chunk := first; ; {
 		if len(chunk) > 0 {
+			// A download may not be cancelled for free once its last chunk went out, so
+			// know which one that is before sending it.
+			last := channel == multilane.Bulk && src.Last()
 			if err := m.channels.Send(ctx, channel, multilane.Bytes, chunk); err != nil {
 				return sent, err
 			}
 			sent += int64(len(chunk))
 			m.payloadSent(len(chunk))
+			if last {
+				return sent, nil
+			}
 		}
 		if chunk, err = src.Next(); err == io.EOF {
 			return sent, ctx.Err()
