@@ -54,7 +54,7 @@
   }
 
   async function request(url, method, body, timeoutMs = 15000) {
-    let response;
+    let response, text = '';
     try {
       response = await fetch(url, {
         method,
@@ -62,10 +62,11 @@
         headers: { 'X-Requested-With': 'XMLHttpRequest' },
         signal: AbortSignal.timeout(timeoutMs),
       });
+      if (!response.ok) text = (await response.text()).trim();
     } catch {
       throw new Error('The agent did not respond.');
     }
-    if (!response.ok) throw new Error((await response.text()).trim() || 'The agent did not respond.');
+    if (!response.ok) throw new Error(text || 'The agent did not respond.');
   }
 
   for (const card of cards) {
