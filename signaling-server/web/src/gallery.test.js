@@ -797,6 +797,32 @@ test('closing a video invalidates its cached preview so reopening requests a fre
   assert.deepEqual(previewed, ['video-1'])
 })
 
+test('swiping away from a video closes it, even back to a photo that needs no request', () => {
+  const events = []
+  let slide = null
+  const root = fakeRoot()
+  const grid = {
+    addEventListener(event, handler) { if (event === 'lgBeforeSlide') slide = (index) => handler({ detail: { index } }) },
+    removeEventListener() {},
+  }
+  root.querySelector = (selector) => selector === '.gallery-grid' ? grid : null
+  const controller = createGalleryController({
+    root,
+    lightGallery: () => ({ refresh() {}, destroy() {} }),
+    revokeObjectURL: () => {},
+    onPreviewRequest: (id) => events.push(`request ${id}`),
+    onPreviewClose: (id) => events.push(`close ${id}`),
+  })
+  controller.handleThumbnailList({
+    albumName: 'Summer',
+    items: [{ id: 'photo', name: 'a.jpg', mimeType: 'image/jpeg' }, { id: 'video', name: 'b.mp4', mimeType: 'video/mp4' }],
+  })
+
+  for (const index of [0, 1, 0, 1]) slide(index)
+
+  assert.deepEqual(events, ['request photo', 'request video', 'close video', 'request video'])
+})
+
 function makeVideoWrapper() {
   return {
     children: [],
