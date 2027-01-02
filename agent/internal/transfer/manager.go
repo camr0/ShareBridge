@@ -185,6 +185,7 @@ type Manager struct {
 	albumMu                 sync.Mutex
 	albumBatch              *albumBatch
 	albumAckTimeout         time.Duration
+	seekStartTimeout        time.Duration
 	galleryMu               sync.Mutex
 	galleryItems            []GalleryItem
 	galleryGeneration       uint64
@@ -250,7 +251,9 @@ func newManager(channels multilane.ChannelSet, client StorageBackend, gallery Ga
 		maxDownloads:    maxDownloads,
 		quota:           quota,
 		albumAckTimeout: 60 * time.Second,
-		thumbnailGrace:  defaultThumbnailGrace,
+		// Longer than the Immich client's 30s header timeout, so that error wins.
+		seekStartTimeout: 45 * time.Second,
+		thumbnailGrace:   defaultThumbnailGrace,
 	}
 	if channels != nil {
 		m.control = channels.Endpoint(multilane.LaneControl)
@@ -1224,8 +1227,12 @@ func (m *Manager) handleAssetPreviewSeek(id, quality string, startOffset int64, 
 		_ = pw.CloseWithError(err)
 	}()
 
+	// This runs on the message handler, so a stalled upstream must not block it forever.
+	startTimer := time.AfterFunc(m.seekStartTimeout, func() { _ = pr.Close() })
 	firstByte := make([]byte, 1)
-	if _, readErr := io.ReadFull(pr, firstByte); readErr != nil {
+	_, readErr := io.ReadFull(pr, firstByte)
+	startTimer.Stop()
+	if readErr != nil {
 		log.Printf("transfer: seek validation failed id=%s start_offset=%d: %v", id, startOffset, readErr)
 		if seekCtx.Err() == nil {
 			m.sendMediaErrorIfActive(parentOperation, requestID, "preview seek failed")
@@ -1451,7 +1458,12 @@ func (m *Manager) registerPendingSeek(parentOperation uint64, id, quality string
 		return nil, nil, false
 	}
 	for pending := range m.pendingSeeks {
-		if pending.parentOperation == parentOperation && pending.generation <= generation {
+		if pending.parentOperation == parentOperation && pending.generation > generation {
+			return nil, nil, false
+		}
+	}
+	for pending := range m.pendingSeeks {
+		if pending.parentOperation == parentOperation {
 			delete(m.pendingSeeks, pending)
 			pending.cancel()
 		}

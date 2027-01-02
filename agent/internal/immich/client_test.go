@@ -741,6 +741,13 @@ func TestGetVideoPlaybackRangeValidatesStatusAndContentRange(t *testing.T) {
 			wantErr:     "expected HTTP 206",
 		},
 		{
+			name:         "range unit is case-insensitive",
+			startOffset:  5,
+			status:       http.StatusPartialContent,
+			contentRange: "Bytes 5-9/*",
+			body:         "56789",
+		},
+		{
 			name:        "missing Content-Range rejected",
 			startOffset: 5,
 			status:      http.StatusPartialContent,

@@ -578,11 +578,9 @@ func (c *Client) getAsset(ctx context.Context, rawURL string, startOffset int64,
 	}
 	if startOffset > 0 {
 		if resp.StatusCode != http.StatusPartialContent {
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxHTTPErrorBody))
 			return 0, fmt.Errorf("expected HTTP 206 for range request start_offset=%d, got HTTP %d", startOffset, resp.StatusCode)
 		}
 		if err := validateContentRangeStart(resp.Header.Get("Content-Range"), startOffset); err != nil {
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxHTTPErrorBody))
 			return 0, err
 		}
 	} else if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
@@ -592,11 +590,11 @@ func (c *Client) getAsset(ctx context.Context, rawURL string, startOffset int64,
 }
 
 func validateContentRangeStart(header string, expectedStart int64) error {
-	unitAndRange, ok := strings.CutPrefix(strings.TrimSpace(header), "bytes ")
-	if !ok {
+	unit, rangeAndTotal, ok := strings.Cut(strings.TrimSpace(header), " ")
+	if !ok || !strings.EqualFold(unit, "bytes") {
 		return fmt.Errorf("invalid Content-Range for start_offset=%d", expectedStart)
 	}
-	rangeSpec, totalSpec, ok := strings.Cut(unitAndRange, "/")
+	rangeSpec, totalSpec, ok := strings.Cut(rangeAndTotal, "/")
 	if !ok {
 		return fmt.Errorf("invalid Content-Range for start_offset=%d", expectedStart)
 	}

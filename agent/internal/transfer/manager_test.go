@@ -1215,6 +1215,44 @@ func TestSeekCancelsContextAndClosesPipeOnClose(t *testing.T) {
 	}
 }
 
+func TestDelayedOlderSeekDoesNotCancelNewerPendingSeek(t *testing.T) {
+	manager := NewGalleryManager(newMockChannelSet(), &seekLifecycleGalleryClient{}, 0)
+	manager.mediaMu.Lock()
+	_, operation := manager.beginMediaLocked("video", "video", 1)
+	manager.mediaMu.Unlock()
+
+	newerCtx, _, ok := manager.registerPendingSeek(operation, "video", "video", 3)
+	require.True(t, ok)
+	_, _, ok = manager.registerPendingSeek(operation, "video", "video", 2)
+	require.False(t, ok)
+	require.NoError(t, newerCtx.Err())
+}
+
+func TestSeekStalledBeforeFirstByteTimesOut(t *testing.T) {
+	channels := newMockChannelSet()
+	upstreamCancelled := make(chan struct{})
+	client := &seekLifecycleGalleryClient{
+		onRange: func(ctx context.Context, _ int64, _ io.Writer) (int64, error) {
+			<-ctx.Done()
+			close(upstreamCancelled)
+			return 0, ctx.Err()
+		},
+	}
+	manager := NewGalleryManager(channels, client, 0)
+	manager.seekStartTimeout = 20 * time.Millisecond
+	manager.mediaMu.Lock()
+	_, operation := manager.beginMediaLocked("video", "video", 1)
+	manager.mediaMu.Unlock()
+
+	go manager.handleAssetPreviewSeek("video", "video", 20, 2, "", operation)
+	select {
+	case <-upstreamCancelled:
+	case <-time.After(time.Second):
+		t.Fatal("stalled seek was not cancelled")
+	}
+	require.Eventually(t, func() bool { return channels.control.hasErrorContaining("preview seek failed") }, time.Second, time.Millisecond)
+}
+
 func TestChunkEndSendFailureDoesNotCountBulkDownload(t *testing.T) {
 	for _, testCase := range []struct {
 		name    string
