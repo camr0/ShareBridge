@@ -7,6 +7,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.14.1] - 2027-01-01
+
+### Fixed
+
+- Downloading a file or album right after watching a video no longer drops a direct connection. Update the agent to get this fix.
+- Closing a video stops its transfer, so it no longer uses your upload or relay quota in the background. Needs both the new agent and the new server.
+- Seeking in a shared video works in Safari. It used to stall on most seeks.
+- Videos with their index at the end of the file, which is how many phones record them, now play.
+- Desktop Safari saves downloads under their real names, not as `.html` files.
+
 ## [0.14.0] - 2027-01-01
 
 ### Upgrade notes
