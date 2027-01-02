@@ -99,8 +99,7 @@ func TestServeSessionFileNoCache_SetsSecurityHeadersOnFoundAndNotFound(t *testin
 	session.Set("share_type", "immich")
 	require.NoError(t, app.Save(session))
 
-	filePath := filepath.Join(t.TempDir(), "index.html")
-	require.NoError(t, os.WriteFile(filePath, []byte("<!doctype html><title>ok</title>"), 0o644))
+	filePath := filepath.Join("..", "..", "web", "index.html")
 
 	for _, tc := range []struct {
 		name   string
