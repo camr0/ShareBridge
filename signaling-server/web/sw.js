@@ -50,6 +50,8 @@ function newEntry(clientId, mediaId) {
     ended: false,       // the agent's current stream reached EOF
     requestedOffset: null, // seek asked for but not started yet
     servedAt: 0,
+    oldPage: false, // opened before v0.14.1: takes one offset after each reset
+    seekAnnounced: false,
     debug: false,
   }
 }
@@ -170,6 +172,10 @@ function atSourceEnd(entry, stream) {
 function requestSource(entry, offset) {
   // Without a total size the agent cannot seek, so wait for the sequential stream.
   if (!entry.totalSize || sourceWillReach(entry, offset)) return
+  if (entry.oldPage) {
+    if (!entry.seekAnnounced) return
+    entry.seekAnnounced = false
+  }
   entry.requestedOffset = offset
   entry.servedAt = Date.now()
   // Tabs opened before this worker version only accept their current generation.
@@ -346,15 +352,16 @@ self.addEventListener('message', event => {
   // Tabs opened before this worker version send the size on its own.
   if (size > 0 && !entry.totalSize) {
     entry.totalSize = size
+    entry.oldPage = true
     return
   }
 
-  // Those tabs also announce each seek first, drop the running stream, and then
-  // take one offset for the new generation, so ask for the exact one right away.
+  // Those tabs announce each seek and drop the running stream. The seek's own fetch
+  // can follow, so give it a moment. At 300 ms the page seeks to an estimate instead.
   if (reset) {
     if (generation <= entry.generation) return
-    Object.assign(entry, { generation, writeOffset: Infinity, ended: false, requestedOffset: null })
-    serveWaitingStreams(entry)
+    Object.assign(entry, { generation, writeOffset: Infinity, ended: false, requestedOffset: null, seekAnnounced: true })
+    setTimeout(() => serveWaitingStreams(entry), 150)
     return
   }
 
@@ -363,7 +370,8 @@ self.addEventListener('message', event => {
     entry.generation = generation
     entry.writeOffset = startOffset
     entry.ended = false
-    if (entry.requestedOffset === startOffset) entry.requestedOffset = null
+    if (entry.requestedOffset === startOffset || entry.oldPage) entry.requestedOffset = null
+    entry.seekAnnounced = false
     for (const stream of entry.streams) stream.seekFailed = false
     entry.servedAt = Date.now()
     reportDebug('source-moved', entry)

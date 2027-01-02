@@ -34,6 +34,7 @@ async function loadServiceWorker({ matchAll } = {}) {
     Map,
     Set,
     Promise,
+    setTimeout,
     console,
   })
 
@@ -150,19 +151,29 @@ test('a response left waiting gets the agent stream once the newer one is done',
   assert.deepEqual(rangeRequests(sw).map(({ startOffset }) => startOffset / MiB), [50, 20, 50])
 })
 
-test('serves a tab opened before this version, which resets the worker before each seek', async () => {
-  const sw = await loadServiceWorker()
-  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, generation: 0, startOffset: 0 })
-  sw.dispatchMessage({ mediaId: 'video', size: 100 * MiB })
-  const reader = (await sw.dispatchFetch('/media/video', { range: `bytes=${50 * MiB}-` })).body.getReader()
-  await settle()
-  sw.dispatchMessage({ mediaId: 'video', reset: true, generation: 1 })
-  await settle()
-  assert.deepEqual(rangeRequests(sw).at(-1), { type: 'media_range_request', mediaId: 'video', generation: 1, startOffset: 50 * MiB })
+test('asks a tab opened before this version once per seek, for the newest position', async (t) => {
+  for (const order of ['fetch before reset', 'fetch after reset']) {
+    await t.test(order, async () => {
+      const sw = await loadServiceWorker()
+      const open = async (offset) =>
+        (await sw.dispatchFetch('/media/video', { range: `bytes=${offset * MiB}-` })).body.getReader()
+      sw.dispatchMessage({ mediaId: 'video', freshPreview: true, generation: 0, startOffset: 0 })
+      sw.dispatchMessage({ mediaId: 'video', size: 100 * MiB })
+      await open(61)
+      let target = order === 'fetch before reset' && await open(40)
+      await settle()
+      assert.deepEqual(rangeRequests(sw), [])
 
-  sw.dispatchMessage({ mediaId: 'video', generation: 1, startOffset: 50 * MiB })
-  sw.dispatchMessage({ mediaId: 'video', generation: 1, chunk: new Uint8Array([1, 2]) })
-  assert.deepEqual(await readChunk(reader), { done: false, value: [1, 2] })
+      sw.dispatchMessage({ mediaId: 'video', reset: true, generation: 1 })
+      target ||= await open(40)
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      assert.deepEqual(rangeRequests(sw), [{ type: 'media_range_request', mediaId: 'video', generation: 1, startOffset: 40 * MiB }])
+
+      sw.dispatchMessage({ mediaId: 'video', generation: 1, startOffset: 40 * MiB })
+      sw.dispatchMessage({ mediaId: 'video', generation: 1, chunk: new Uint8Array([1, 2]) })
+      assert.deepEqual(await readChunk(target), { done: false, value: [1, 2] })
+    })
+  }
 })
 
 test('a failed seek fails only the responses the running stream will not reach', async () => {

@@ -2662,6 +2662,27 @@ test('a video closed before its player is set up stays closed', async (t) => {
   }
 })
 
+test('a video opened while a photo loads is requested as a video', async () => {
+  const channels = fakeLaneSet()
+  __test.setTransferSession({ channels, mode: 'relay' })
+  const requests = () => channels.control.sent.map((message) => JSON.parse(message)).filter(({ type }) => type === 'asset_preview_request')
+  try {
+    __test.requestGalleryPreview('photo', { priority: 'active', mimeType: 'image/jpeg' })
+    __test.requestGalleryPreview('video', { priority: 'active', mimeType: 'video/mp4' })
+    const { request_id } = requests()[0]
+    for (const message of [
+      { type: 'asset_preview_header', mimeType: 'image/jpeg', size: 0 },
+      { type: 'asset_preview_end', bytes_sent: '0' },
+    ]) {
+      await __test.handleControlMessage({ data: JSON.stringify({ ...message, id: 'photo', operation_id: '760', request_id }) })
+    }
+    assert.deepEqual(requests().map(({ id, quality }) => [id, quality]), [['photo', 'preview'], ['video', 'video']])
+  } finally {
+    __test.cleanupCurrentVideoPreview()
+    __test.setTransferSession({ channels: null, mode: null })
+  }
+})
+
 test('moving from a video to a photo makes the gallery request the video again', () => {
   const requested = []
   let click

@@ -190,7 +190,7 @@ let galleryController = null
 let albumDownloadBatch = null
 let galleryAssetRequestPending = false
 let galleryPreviewRequestPending = false
-let queuedGalleryPreviewID = ''
+let queuedGalleryPreview = null // { id, mimeType }
 let queuedGalleryPreloadIDs = []
 let currentPreview = null
 let currentVideoPreview = null
@@ -2045,7 +2045,7 @@ async function handleError(msg) {
   galleryPreviewRequestPending = false
   pendingBulkRequestId = ''
   resetPendingMedia()
-  queuedGalleryPreviewID = ''
+  queuedGalleryPreview = null
   queuedGalleryPreloadIDs = []
   currentPreview = null
   cleanupCurrentVideoPreview()
@@ -2127,7 +2127,7 @@ function clearClosedTransferSession() {
   closeDirectStripeManager()
   galleryAssetRequestPending = false
   galleryPreviewRequestPending = false
-  queuedGalleryPreviewID = ''
+  queuedGalleryPreview = null
   queuedGalleryPreloadIDs = []
   currentPreview = null
   clearEarlyFrames()
@@ -2237,7 +2237,7 @@ function requestThumbnailBatch(request) {
 
 function requestGalleryPreview(id, { priority = 'active', mimeType = '' } = {}) {
   if (galleryPreviewRequestPending) {
-    if (priority === 'active') queuedGalleryPreviewID = id
+    if (priority === 'active') queuedGalleryPreview = { id, mimeType }
     else queueGalleryPreload(id)
     return
   }
@@ -2279,7 +2279,7 @@ function requestGalleryPreview(id, { priority = 'active', mimeType = '' } = {}) 
 }
 
 function queueGalleryPreload(id) {
-  if (!id || id === currentPreview?.id || id === queuedGalleryPreviewID || queuedGalleryPreloadIDs.includes(id)) return
+  if (!id || id === currentPreview?.id || id === queuedGalleryPreview?.id || queuedGalleryPreloadIDs.includes(id)) return
   queuedGalleryPreloadIDs.push(id)
   if (queuedGalleryPreloadIDs.length > 2) queuedGalleryPreloadIDs = queuedGalleryPreloadIDs.slice(-2)
 }
@@ -2437,9 +2437,9 @@ function completeGalleryPreview(msg) {
     offset += chunk.byteLength
   }
   galleryController?.handlePreviewData?.(msg.id || preview.id, merged, preview.mimeType)
-  const nextID = queuedGalleryPreviewID || queuedGalleryPreloadIDs.shift()
-  queuedGalleryPreviewID = ''
-  if (nextID) requestGalleryPreview(nextID)
+  const next = queuedGalleryPreview ?? { id: queuedGalleryPreloadIDs.shift() }
+  queuedGalleryPreview = null
+  if (next.id) requestGalleryPreview(next.id, { mimeType: next.mimeType })
 }
 
 function initFromURL() {
