@@ -1164,6 +1164,36 @@ func TestSeekCancelsContextAndClosesPipeWhenSupersededDuringStream(t *testing.T)
 	}
 }
 
+func TestMediaCancelStopsOnlyTheNamedPreview(t *testing.T) {
+	for name, firstBytes := range map[string]string{"streaming": "a", "waiting for a stalled upstream": ""} {
+		t.Run(name, func(t *testing.T) {
+			requested := make(chan context.Context, 1)
+			manager := NewGalleryManager(newMockChannelSet(), &seekLifecycleGalleryClient{
+				onRange: func(ctx context.Context, _ int64, w io.Writer) (int64, error) {
+					if firstBytes != "" {
+						_, _ = io.WriteString(w, firstBytes)
+					}
+					requested <- ctx
+					<-ctx.Done()
+					return int64(len(firstBytes)), ctx.Err()
+				},
+			}, 0)
+			manager.seekStartTimeout = 2 * time.Second
+			manager.mediaMu.Lock()
+			manager.mediaID, manager.mediaQuality = "video", "video"
+			manager.mediaOperation.Store(42)
+			manager.mediaMu.Unlock()
+			manager.HandleMessage([]byte(`{"type":"asset_preview_seek","id":"video","quality":"video","start_offset":10,"generation":2,"operation_id":"42"}`))
+			ctx := <-requested
+
+			manager.HandleMessage([]byte(`{"type":"media_cancel","id":"other"}`))
+			require.NoError(t, ctx.Err())
+			manager.HandleMessage([]byte(`{"type":"media_cancel","id":"video"}`))
+			require.ErrorIs(t, ctx.Err(), context.Canceled)
+		})
+	}
+}
+
 func TestSeekCancelsContextAndClosesPipeOnClose(t *testing.T) {
 	channels := newMockChannelSet()
 	seekStarted := make(chan struct{})

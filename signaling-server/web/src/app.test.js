@@ -2049,6 +2049,23 @@ test('cleanupCurrentVideoPreview disposes its buffering monitor and hides its ba
   assert.deepEqual({ disposed, hidden }, { disposed: 1, hidden: 1 })
 })
 
+test('closing a video stops the agent stream when the agent supports it', async () => {
+  const closeVideo = async (capabilities) => {
+    const channels = fakeLaneSet()
+    __test.setTransferSession({ channels, mode: 'relay' })
+    __test.setGalleryController({ handleThumbnailList() {} })
+    await __test.handleControlMessage({ data: JSON.stringify({ type: 'thumbnail_list', items: [], ...capabilities }) })
+    __test.setCurrentVideoPreview({ id: 'video-1', mediaId: 'video-1', generation: 0 })
+    __test.handleGalleryPreviewClose('video-1')
+    __test.setGalleryController(null)
+    __test.setTransferSession({ channels: null, mode: null })
+    return channels.control.sent.map((message) => JSON.parse(message))
+  }
+
+  assert.deepEqual(await closeVideo({ media_cancel: true }), [{ type: 'media_cancel', id: 'video-1' }])
+  assert.deepEqual(await closeVideo({}), [])
+})
+
 test('closing and reopening the same video starts a fresh higher generation', () => {
   const sent = []
   const swMessages = []

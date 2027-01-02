@@ -543,10 +543,28 @@ func (t *stripedTransfer) runHedger(ackTimeout time.Duration) {
 	}
 }
 
+// waitControlDelivered blocks until the peer has acknowledged everything sent on
+// the control lane. Stripes have their own connections, so their chunks can
+// overtake a file header stuck behind queued video and overflow the browser's
+// small buffer for chunks without a header.
+func (m *Manager) waitControlDelivered(ctx context.Context) error {
+	for m.control.BufferedAmount() > 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(sleepInterval):
+		}
+	}
+	return ctx.Err()
+}
+
 // pumpBulkStriped streams produce's output across all open direct bulk stripes
 // using indexed frames (0x12), bounded 32 MiB reorder backpressure, adaptive
 // UDP pacing, and frontier tail-hedging.
 func (m *Manager) pumpBulkStriped(ctx context.Context, operationID uint64, produce func(io.Writer) error) (total int64, totalChunks int64, sendFailed bool, err error) {
+	if err := m.waitControlDelivered(ctx); err != nil {
+		return 0, 0, true, err
+	}
 	m.stripes.mu.Lock()
 	rtt := m.stripes.rtt
 	if rtt <= 0 {

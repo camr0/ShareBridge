@@ -195,6 +195,7 @@ let queuedGalleryPreloadIDs = []
 let currentPreview = null
 let currentVideoPreview = null
 // { id, mediaId, generation, operationId, requestId, wireBytes, completedBytesSent, queuedSeekOffset, freshSession }
+let agentCancelsMedia = false
 
 let globalGeneration = 0  // uint32, never reset, unique across all previews
 let sessionPassword = '' // Optional per-file password from the link fragment.
@@ -937,6 +938,7 @@ async function handleControlMessage(event, { isCurrentSession = () => true } = {
       renderFileList(msg.files)
       break
     case 'thumbnail_list':
+      agentCancelsMedia = msg.media_cancel === true
       ensureGalleryController()
       galleryController?.handleThumbnailList(msg)
       if (msg.thumbnailMode === 'pull-v1') updateStatus('')
@@ -2356,6 +2358,8 @@ function handleGalleryPreviewClose(id) {
   globalGeneration = Math.max(globalGeneration, currentVideoPreview.generation || 0) + 1
   cleanupCurrentVideoPreview()
   galleryPreviewRequestPending = false
+  // Older agents answer an unknown message with a connection error.
+  if (agentCancelsMedia) controlEndpoint()?.send(JSON.stringify({ type: 'media_cancel', id }))
 }
 
 // The Service Worker needs bytes the agent is not about to send.
