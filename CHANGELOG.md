@@ -7,9 +7,46 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.14.0] - 2027-01-01
+
+### Upgrade notes
+
+- **Verified accounts:** accounts need a verified email to sign in with a password, manage API keys or connect an agent. Before upgrading the server, set up SMTP or mark existing users as verified in the PocketBase dashboard, or their agents will stop connecting.
+- **Immich over HTTPS:** the agent accepts plain HTTP for Immich only on `localhost` or a loopback address. Move any LAN `http://` address to HTTPS before upgrading.
+- **Agent admin page:** a non-loopback `UI_ADDR` needs both a password and `UI_ALLOW_INSECURE_HTTP=true`. A TLS proxy in front of the loopback listener is the better option.
+- **API keys in URLs:** `?api_key=` is off by default. Agents on v0.12.0 and later already use headers. Set `ALLOW_QUERY_API_KEY=true` for older agents.
+- **Server container:** the signaling server now runs as UID and GID 10001 and takes ownership of `/data` at startup. If you deployed with an older `deploy.sh`, check for data in `/app/pb_data` and copy it into the volume first. See the [server README](signaling-server/README.md).
+- **Saved secrets:** the agent no longer writes API keys or UI passwords from the environment to its config file. Remove and rotate any secret an older release saved in `~/.sharebridge/config.json`.
+
+### Added
+
+- Share links show live connection progress when opened, including the switch to relay, and a clear message when a share has expired or is unavailable.
+- New ShareBridge icon, favicon and link previews. Previews never reveal file or album names.
+- `UI_PASSWORD_FILE` for the agent admin password, and `UI_TRUST_LOOPBACK_PROXY` for separate login limits behind a trusted proxy.
+- `make test-release`, which checks a release across desktop and mobile browsers over Direct and Relay.
+
+### Changed
+
+- The `--password` agent flag is deprecated because it exposes the password in process arguments.
+- CI jobs run with read-only permissions. Only the publish job can write packages.
+
 ### Fixed
 
+- Mobile Safari can connect directly to an agent on the same network instead of falling back to relay.
 - The agent dashboard no longer flashes "Connecting..." when you switch between Dashboard, History and Settings while connected.
+- Seeking in a video closes the previous Immich request, and a stalled seek times out instead of blocking the connection.
+
+### Security
+
+- Users can no longer change their own relay quota, read API key hashes or delete API keys outside the normal flow.
+- Relay quota is shared across an account's active sessions, and agent relay tokens work only once.
+- Failed password attempts count against the share even after reconnecting, and connections that never authenticate are limited and closed.
+- API key checks and verification emails are rate limited.
+- The signaling server rejects browser connections from other sites, blank relay secrets and relay tokens without an expiry. Stalled connections time out.
+- Browser and agent transfer buffers, handshakes and sessions have limits, and browser tabs can no longer read each other's media.
+- Pages send security headers that block framing by other sites, and the download helper ignores messages from other sites.
+- The agent checks Immich asset IDs and range responses before using them.
+- The bootstrap script keeps generated keys out of terminal output and setup notes.
 
 ## [0.13.1] - 2027-01-01
 
@@ -233,7 +270,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Relay payloads are end-to-end encrypted between the browser and agent; the signaling server does not receive plaintext file or media contents.
 - Protected Immich passwords are validated by the agent and are not persisted by ShareBridge.
 
-[Unreleased]: https://github.com/camr0/ShareBridge/compare/v0.13.1...HEAD
+[Unreleased]: https://github.com/camr0/ShareBridge/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/camr0/ShareBridge/compare/v0.13.1...v0.14.0
 [0.13.1]: https://github.com/camr0/ShareBridge/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/camr0/ShareBridge/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/camr0/ShareBridge/compare/v0.11.0...v0.12.0
