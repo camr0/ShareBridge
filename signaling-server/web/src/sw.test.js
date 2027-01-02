@@ -35,6 +35,7 @@ async function loadServiceWorker({ matchAll } = {}) {
     Set,
     Promise,
     setTimeout,
+    clearTimeout,
     console,
   })
 
@@ -152,25 +153,38 @@ test('a response left waiting gets the agent stream once the newer one is done',
 })
 
 test('asks a tab opened before this version once per seek, for the newest position', async (t) => {
-  for (const order of ['fetch before reset', 'fetch after reset']) {
-    await t.test(order, async () => {
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  // Each case ends with a response waiting at 40 MiB. Older ones wait at 1 and 61 MiB.
+  const cases = {
+    'fetch before reset': async ({ open, reset }) => { const target = await open(40); reset(1); return target },
+    'fetch after reset': async ({ open, reset }) => { reset(1); await wait(60); return open(40) },
+    'second seek before the first is sent': async ({ open, reset }) => {
+      reset(1); await wait(100); reset(2); await wait(100); return open(40)
+    },
+    'older response cancelled after reset': async ({ open, reset, older }) => {
+      reset(1); await older.cancel(); await wait(60); return open(40)
+    },
+  }
+  for (const [name, seek] of Object.entries(cases)) {
+    await t.test(name, async () => {
       const sw = await loadServiceWorker()
+      let generation = 0
       const open = async (offset) =>
         (await sw.dispatchFetch('/media/video', { range: `bytes=${offset * MiB}-` })).body.getReader()
-      sw.dispatchMessage({ mediaId: 'video', freshPreview: true, generation: 0, startOffset: 0 })
+      const reset = (next) => sw.dispatchMessage({ mediaId: 'video', reset: true, generation: generation = next })
+      sw.dispatchMessage({ mediaId: 'video', freshPreview: true, generation, startOffset: 0 })
       sw.dispatchMessage({ mediaId: 'video', size: 100 * MiB })
+      const older = await open(1)
       await open(61)
-      let target = order === 'fetch before reset' && await open(40)
       await settle()
       assert.deepEqual(rangeRequests(sw), [])
 
-      sw.dispatchMessage({ mediaId: 'video', reset: true, generation: 1 })
-      target ||= await open(40)
-      await new Promise((resolve) => setTimeout(resolve, 200))
-      assert.deepEqual(rangeRequests(sw), [{ type: 'media_range_request', mediaId: 'video', generation: 1, startOffset: 40 * MiB }])
+      const target = await seek({ open, reset, older })
+      await wait(200)
+      assert.deepEqual(rangeRequests(sw), [{ type: 'media_range_request', mediaId: 'video', generation, startOffset: 40 * MiB }])
 
-      sw.dispatchMessage({ mediaId: 'video', generation: 1, startOffset: 40 * MiB })
-      sw.dispatchMessage({ mediaId: 'video', generation: 1, chunk: new Uint8Array([1, 2]) })
+      sw.dispatchMessage({ mediaId: 'video', generation, startOffset: 40 * MiB })
+      sw.dispatchMessage({ mediaId: 'video', generation, chunk: new Uint8Array([1, 2]) })
       assert.deepEqual(await readChunk(target), { done: false, value: [1, 2] })
     })
   }

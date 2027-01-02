@@ -52,6 +52,7 @@ function newEntry(clientId, mediaId) {
     servedAt: 0,
     oldPage: false, // opened before v0.14.1: takes one offset after each reset
     seekAnnounced: false,
+    seekTimer: null,
     debug: false,
   }
 }
@@ -173,7 +174,7 @@ function requestSource(entry, offset) {
   // Without a total size the agent cannot seek, so wait for the sequential stream.
   if (!entry.totalSize || sourceWillReach(entry, offset)) return
   if (entry.oldPage) {
-    if (!entry.seekAnnounced) return
+    if (!entry.seekAnnounced || entry.seekTimer) return
     entry.seekAnnounced = false
   }
   entry.requestedOffset = offset
@@ -361,7 +362,11 @@ self.addEventListener('message', event => {
   if (reset) {
     if (generation <= entry.generation) return
     Object.assign(entry, { generation, writeOffset: Infinity, ended: false, requestedOffset: null, seekAnnounced: true })
-    setTimeout(() => serveWaitingStreams(entry), 150)
+    clearTimeout(entry.seekTimer)
+    entry.seekTimer = setTimeout(() => {
+      entry.seekTimer = null
+      serveWaitingStreams(entry)
+    }, 150)
     return
   }
 
