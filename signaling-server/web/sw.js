@@ -383,7 +383,10 @@ self.addEventListener('message', event => {
     return
   }
 
-  if (chunk === undefined || (generation ?? 0) !== entry.generation) return
+  // Those tabs end a stream without a generation. It can only be the one there is
+  // if the size is unknown, as the page cannot seek then.
+  const endsOnlyStream = chunk === null && generation === undefined && !entry.totalSize
+  if (chunk === undefined || ((generation ?? 0) !== entry.generation && !endsOnlyStream)) return
 
   if (chunk === null) {
     entry.ended = true

@@ -241,6 +241,17 @@ test('normal sequential playback streams chunks in order until EOF', async () =>
   assert.deepEqual(await readChunk(reader), { done: true, value: undefined })
 })
 
+test('a tab opened before this version ends a reopened video of unknown size', async () => {
+  const sw = await loadServiceWorker()
+  sw.dispatchMessage({ mediaId: 'video', freshPreview: true, generation: 4, startOffset: 0, size: 0 })
+  const reader = (await sw.dispatchFetch('/media/video')).body.getReader()
+  sw.dispatchMessage({ mediaId: 'video', chunk: new Uint8Array([1]), generation: 4 })
+  sw.dispatchMessage({ mediaId: 'video', chunk: null })
+  await reader.read()
+  const last = await Promise.race([reader.read(), new Promise((resolve) => setTimeout(resolve, 200, 'waits'))])
+  assert.equal(last.done, true)
+})
+
 test('a completed initial stream retains bytes for Chrome\'s later range request', async () => {
   const sw = await loadServiceWorker()
   sw.dispatchMessage({ mediaId: 'video', size: 4 })

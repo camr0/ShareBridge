@@ -2237,6 +2237,25 @@ test('requestGalleryPreview queues the latest preview while another preview is s
   })
 })
 
+test('a video closed while it waits for a photo is not requested', async () => {
+  await withMinimalDocument(async () => {
+    const sends = []
+    __test.setTransferSession({ channel: { send: (text) => sends.push(JSON.parse(text)) }, mode: 'relay' })
+    __test.setGalleryController({ handlePreviewData() {} })
+    __test.requestGalleryPreview('photo')
+    __test.requestGalleryPreview('video', { mimeType: 'video/mp4' })
+    __test.handleGalleryPreviewClose('video')
+    const receive = (message) => __test.handleTransferMessage({
+      data: JSON.stringify({ id: 'photo', operation_id: '91', request_id: sends[0].request_id, ...message }),
+    })
+    await receive({ type: 'asset_preview_header', mimeType: 'image/jpeg', binary_envelope: true })
+    await receive({ type: 'asset_preview_end', bytes_sent: '0' })
+    assert.deepEqual(sends.map(({ id }) => id), ['photo'])
+    __test.setGalleryController(null)
+    __test.setTransferSession({ channel: null, mode: null })
+  })
+})
+
 test('requestGalleryPreview prioritizes active previews over queued preloads', async () => {
   await withMinimalDocument(async () => {
     const sends = []

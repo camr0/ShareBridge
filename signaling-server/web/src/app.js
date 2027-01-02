@@ -2354,6 +2354,7 @@ function startVideoPreview(header) {
 }
 
 function handleGalleryPreviewClose(id) {
+  if (queuedGalleryPreview?.id === id) queuedGalleryPreview = null
   if (!currentVideoPreview || currentVideoPreview.id !== id) return
   globalGeneration = Math.max(globalGeneration, currentVideoPreview.generation || 0) + 1
   cleanupCurrentVideoPreview()
