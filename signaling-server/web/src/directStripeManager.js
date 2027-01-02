@@ -14,6 +14,7 @@ export function createDirectStripeManager({
   now = defaultNow,
   waitForIceGathering = false,
 } = {}) {
+  const maxAuxStripes = Math.max(0, Number.isFinite(maxStripes) ? Math.floor(maxStripes) - 1 : 0)
   const stripes = new Map() // stripeId -> { id, pc, dc, remoteDescSet, pendingCandidates, active }
   const openAuxChannels = new Set()
   let closed = false
@@ -73,6 +74,8 @@ export function createDirectStripeManager({
     // Replace any stale stripe with the same ID before creating a fresh one.
     if (stripes.has(stripeId)) {
       cleanupStripe(stripeId)
+    } else if (stripes.size >= maxAuxStripes) {
+      return
     }
 
     let pc

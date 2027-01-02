@@ -7,6 +7,7 @@ export async function createStreamingSink({
   fileName,
   mimeType,
   tailBytes,
+  expectedSize,
   createWriter,
   createHasher,
   deferCloseSettlement = false,
@@ -15,11 +16,15 @@ export async function createStreamingSink({
   const writer = await createWriter(fileName, mimeType)
   const hasher = await createHasher()
   let tail = new Uint8Array(0)
+  let appendedBytes = 0
 
   return {
     async append(bytes) {
-      hasher.update(bytes)
-      const combined = concatBytes(tail, bytes)
+      const chunk = toBytes(bytes)
+      assertWithinExpectedSize(appendedBytes, chunk.byteLength, expectedSize)
+      appendedBytes += chunk.byteLength
+      hasher.update(chunk)
+      const combined = concatBytes(tail, chunk)
 
       if (combined.length <= tailBytes) {
         tail = combined
@@ -188,7 +193,7 @@ export async function createPreferredSha1({ createWorker = createWorkerSha1, cre
 // reference) and the last tailBytes slide to the front. The final tailBytes are
 // therefore always withheld until the checksum verifies, as in the original.
 export async function createStreamingSinkFixed({
-  fileName, mimeType, tailBytes, createWriter, createHasher,
+  fileName, mimeType, tailBytes, expectedSize, createWriter, createHasher,
   deferCloseSettlement = false, onDeferredCloseError,
 }) {
   const writer = await createWriter(fileName, mimeType)
@@ -196,6 +201,7 @@ export async function createStreamingSinkFixed({
   const capacity = tailBytes * 2
   const buffer = new Uint8Array(capacity)
   let bufferLength = 0
+  let appendedBytes = 0
 
   const release = () => {
     try { hasher.terminate?.() } catch (_error) {}
@@ -225,6 +231,8 @@ export async function createStreamingSinkFixed({
   return {
     append(bytes) {
       const chunk = toBytes(bytes)
+      assertWithinExpectedSize(appendedBytes, chunk.byteLength, expectedSize)
+      appendedBytes += chunk.byteLength
       // Sync fast path when the chunk fits without flushing; avoids allocating a Promise per chunk.
       if (bufferLength < capacity && bufferLength + chunk.length <= capacity) {
         buffer.set(chunk, bufferLength)
@@ -272,12 +280,16 @@ export async function createStreamingSinkFixed({
   }
 }
 
-export async function createBlobSink({ fileName, mimeType, subtleDigest, triggerBrowserSave }) {
+export async function createBlobSink({ fileName, mimeType, expectedSize, subtleDigest, triggerBrowserSave }) {
   const chunks = []
+  let appendedBytes = 0
 
   return {
     async append(bytes) {
-      chunks.push(bytes)
+      const chunk = toBytes(bytes)
+      assertWithinExpectedSize(appendedBytes, chunk.byteLength, expectedSize)
+      appendedBytes += chunk.byteLength
+      chunks.push(chunk)
     },
     async finalize({ expectedSha1, expectedSize, receivedBytes }) {
       const normalizedExpectedSha1 = normalizeExpectedSha1(expectedSha1)
@@ -309,7 +321,10 @@ export async function createBlobSink({ fileName, mimeType, subtleDigest, trigger
     bufferedTailSize() {
       return 0
     },
-    async abort(_reason) {},
+    async abort(_reason) {
+      chunks.length = 0
+      appendedBytes = 0
+    },
   }
 }
 
@@ -403,6 +418,12 @@ async function loadStreamSaverModule({ modulePath, mitmPath, importModule = defa
 
 function normalizeExpectedSha1(expectedSha1) {
   return expectedSha1 ? expectedSha1.toLowerCase() : null
+}
+
+function assertWithinExpectedSize(appendedBytes, incomingBytes, expectedSize) {
+  if (Number.isSafeInteger(expectedSize) && expectedSize >= 0 && appendedBytes + incomingBytes > expectedSize) {
+    throw new RangeError(`received bytes (${appendedBytes + incomingBytes}) exceed advertised size (${expectedSize})`)
+  }
 }
 
 function toBytes(bytes) {
