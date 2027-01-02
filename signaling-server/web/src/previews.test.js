@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createPreviews } from './previews.js'
 
-function setup(t) {
+function setup(t, { workerReady = () => null } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const sent = []
   const worker = []
@@ -20,6 +20,7 @@ function setup(t) {
       handlePreviewData: (id, data, mimeType) => shown.push([id, data, mimeType]),
       forgetPreview: (id) => forgotten.push(id),
     },
+    workerReady,
     postToWorker: (message) => worker.push(message),
     onError: (message) => errors.push(message),
     showWarning() {},
@@ -55,6 +56,20 @@ test('photos load one at a time, the one on screen first', async (t) => {
   assert.deepEqual(forgotten, ['a'])
   end('r3')
   assert.deepEqual(brief(sent).at(-1), ['request', 'b', 'r4'])
+})
+
+test('a video waits for the media worker, and is not requested if closed meanwhile', async (t) => {
+  let ready
+  const { previews, sent } = setup(t, { workerReady: () => new Promise((resolve) => { ready = resolve }) })
+  previews.request('closed', video)
+  ready()
+  previews.close('closed')
+  previews.request('v', video)
+  await null
+  assert.deepEqual(brief(sent), [])
+  ready()
+  await null
+  assert.deepEqual(brief(sent), [['request', 'v', 'r1']])
 })
 
 test('a photo that fails can be asked for again and does not hold up the next', (t) => {

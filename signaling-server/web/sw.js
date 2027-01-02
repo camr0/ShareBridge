@@ -303,7 +303,11 @@ self.addEventListener('fetch', event => {
 })
 
 self.addEventListener('message', event => {
-  if (event.data === 'ping') return
+  // A page loaded with a hard reload stays uncontrolled until the worker claims it.
+  if (event.data === 'claim') {
+    event.waitUntil(self.clients.claim())
+    return
+  }
 
   const { mediaId, chunk, size, startOffset, freshPreview, seekFailed, closed, debug } = event.data
   if (!mediaId) return

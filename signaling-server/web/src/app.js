@@ -13,6 +13,7 @@ import {
   createStreamingSinkFixed,
 } from './downloadSinks.js'
 import { createDownloads } from './downloads.js'
+import { mediaWorkerReady } from './mediaWorker.js'
 import { createPreviews } from './previews.js'
 import { createGalleryController } from './gallery.js'
 import { rememberShare } from './shareReturn.js'
@@ -294,6 +295,7 @@ function openSession({ channels, mode, updateStatus, hideSection, showSection, a
       send,
       nextRequestId,
       gallery,
+      workerReady: mediaWorkerReady,
       postToWorker: (message) => navigator.serviceWorker?.controller?.postMessage(DEBUG ? { ...message, debug: true } : message),
       onError: (message) => updateStatus('Error: ' + message),
       showWarning: showVideoBufferWarning,

@@ -11,7 +11,7 @@ const isVideo = (mimeType) => Boolean(mimeType?.startsWith('video/'))
 // Shows photos and videos over the media channel. The agent sends one at a time,
 // and a new request replaces the one before. Video bytes go to sw.js, which
 // serves the player and asks for another offset when it needs one.
-export function createPreviews({ send, nextRequestId, gallery, postToWorker, onError, showWarning, hideWarning }) {
+export function createPreviews({ send, nextRequestId, gallery, workerReady, postToWorker, onError, showWarning, hideWarning }) {
   let image = null // { requestId, id, mimeType, chunks } while it loads
   let video = null // { requestId, id, started, seek, offset, queuedOffset, retries, broken } while it is open
   let receive = null // takes the next bytes, null to drop them
@@ -43,8 +43,17 @@ export function createPreviews({ send, nextRequestId, gallery, postToWorker, onE
   }
 
   function openVideo(id) {
-    video = { requestId: nextRequestId(), id, started: false, seek: null, offset: 0, queuedOffset: null, retries: 0, broken: '' }
-    send({ type: 'asset_preview_request', id, quality: 'video', request_id: video.requestId })
+    video = { requestId: null, id, started: false, seek: null, offset: 0, queuedOffset: null, retries: 0, broken: '' }
+    const opened = video
+    const ask = () => {
+      if (video !== opened) return
+      video.requestId = nextRequestId()
+      send({ type: 'asset_preview_request', id, quality: 'video', request_id: video.requestId })
+    }
+    // On a first visit the worker may still be starting, and bytes sent before then are lost.
+    const starting = workerReady()
+    if (starting) starting.then(ask, (error) => { if (video === opened) failVideo(error.message) })
+    else ask()
   }
 
   // A preload would take the media channel from an open video, so it waits.
