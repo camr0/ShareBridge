@@ -1,0 +1,4 @@
+.env
+.env.*
+pb_data/
+data/
