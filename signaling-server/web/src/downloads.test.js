@@ -7,14 +7,14 @@ const tick = () => new Promise((resolve) => setImmediate(resolve))
 const never = () => new Promise(() => {})
 
 // The page's downloads with the real pipeline. Sinks collect into files.
-function setup({ support = { mode: 'blob' }, sink = {} } = {}) {
+function setup({ support = { mode: 'blob' }, sink = {}, onSend } = {}) {
   const sent = []
   const events = []
   const files = []
   const aborted = []
   let requests = 0
   const downloads = createDownloads({
-    send: (message) => sent.push(message),
+    send: (message) => { sent.push(message); onSend?.(downloads) },
     nextRequestId: () => `r${++requests}`,
     getSupport: async () => support,
     createSink: async (header) => {
@@ -148,6 +148,12 @@ test('losing the connection ends a download at every stage, even if the writer n
     await saved
     assert.deepEqual(events.at(-1), ['ended', 'r1.bin', true, 'done', true])
   })
+})
+
+test('a request that finds the connection gone reports that it did not start', () => {
+  const { downloads, events } = setup({ onSend: (each) => each.stop() })
+  assert.equal(downloads.request({ type: 'album_download_request' }, { isAlbum: true }), false)
+  assert.deepEqual(events, [['ended', undefined, false, 'disconnected', true]])
 })
 
 test('only the newest folder list is shown', async () => {

@@ -261,11 +261,8 @@ export async function createStreamingSinkFixed({
       }
     },
     async abort(reason) {
-      try {
-        await writer.abort(reason)
-      } finally {
-        release()
-      }
+      release() // the writer may never answer
+      await writer.abort(reason)
     },
   }
 }

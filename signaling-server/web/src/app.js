@@ -825,7 +825,7 @@ function requestDownload(message, options) {
     return false
   }
   if (session.downloads.request(message, options)) return true
-  updateStatus('Download in progress, please wait')
+  if (session) updateStatus('Download in progress, please wait')
   return false
 }
 

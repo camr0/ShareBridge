@@ -442,19 +442,22 @@ test('fixed sink: ArrayBuffer input is written and hashed identically', async ()
   assert.ok(equalBytes(concat(updates.map((update) => new Uint8Array(update))), bytes))
 })
 
-test('fixed sink: hasher is terminated on finalize and abort', async () => {
+const never = () => new Promise(() => {})
+
+test('fixed sink: hasher is terminated on finalize and abort, even if the writer never answers', async () => {
   for (const path of ['finalize', 'abort']) {
     let terminated = 0
     const sink = await createStreamingSinkFixed({
       fileName: 'payload.bin',
       mimeType: 'application/octet-stream',
       tailBytes: 4,
-      createWriter: async () => makeRecordingWriter().writer,
+      createWriter: async () => ({ ...makeRecordingWriter().writer, close: never, abort: never }),
       createHasher: async () => ({ update() {}, digest: () => 'x', terminate() { terminated += 1 } }),
     })
     await sink.append(new Uint8Array([1, 2]))
-    if (path === 'finalize') await sink.finalize({ expectedSha1: null, expectedSize: 2, receivedBytes: 2 })
-    else await sink.abort('cancelled')
+    if (path === 'finalize') void sink.finalize({ expectedSha1: null, expectedSize: 2, receivedBytes: 2 })
+    else void sink.abort('cancelled')
+    await new Promise((resolve) => setImmediate(resolve))
     assert.equal(terminated, 1, path)
   }
 })

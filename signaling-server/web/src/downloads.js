@@ -13,10 +13,11 @@ export function createDownloads({ send, nextRequestId, getSupport, createSink, v
 
   function request(message, { isAlbum = false } = {}) {
     if (stopped || current) return false
-    current = { requestId: nextRequestId(), isAlbum, header: null, pipeline: null }
-    current.ended = new Promise((resolve) => { current.settle = resolve })
-    send({ ...message, request_id: current.requestId })
-    return true
+    const download = { requestId: nextRequestId(), isAlbum, header: null, pipeline: null }
+    download.ended = new Promise((resolve) => { download.settle = resolve })
+    current = download
+    send({ ...message, request_id: download.requestId })
+    return current === download // sending may find the connection gone
   }
 
   function list(path) {
