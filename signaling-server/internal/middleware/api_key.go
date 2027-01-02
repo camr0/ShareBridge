@@ -5,12 +5,84 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/types"
 	"golang.org/x/crypto/bcrypt"
 )
+
+const (
+	defaultMaxConcurrentBcrypt = 4
+	defaultMaxBcryptWaiters    = 16
+	defaultBcryptWaitTimeout   = 500 * time.Millisecond
+)
+
+// APIKeyAuthOptions configures APIKeyAuthWithOptions.
+// The zero value uses safe defaults: query-string keys disabled and bounded bcrypt concurrency.
+type APIKeyAuthOptions struct {
+	AllowQueryParam     bool
+	MaxConcurrentBcrypt int
+	MaxBcryptWaiters    int
+	BcryptWaitTimeout   time.Duration
+}
+
+type bcryptLimiter struct {
+	sem         chan struct{}
+	waiters     atomic.Int64
+	maxWaiters  int64
+	waitTimeout time.Duration
+}
+
+func newBcryptLimiter(opts APIKeyAuthOptions) *bcryptLimiter {
+	maxConcurrent := opts.MaxConcurrentBcrypt
+	if maxConcurrent <= 0 {
+		maxConcurrent = defaultMaxConcurrentBcrypt
+	}
+	maxWaiters := opts.MaxBcryptWaiters
+	if maxWaiters < 0 {
+		maxWaiters = 0
+	} else if maxWaiters == 0 {
+		maxWaiters = defaultMaxBcryptWaiters
+	}
+	waitTimeout := opts.BcryptWaitTimeout
+	if waitTimeout <= 0 {
+		waitTimeout = defaultBcryptWaitTimeout
+	}
+	return &bcryptLimiter{
+		sem:         make(chan struct{}, maxConcurrent),
+		maxWaiters:  int64(maxWaiters),
+		waitTimeout: waitTimeout,
+	}
+}
+
+func (l *bcryptLimiter) acquire(ctx context.Context) (func(), bool) {
+	select {
+	case l.sem <- struct{}{}:
+		return func() { <-l.sem }, true
+	default:
+	}
+
+	if l.waiters.Add(1) > l.maxWaiters {
+		l.waiters.Add(-1)
+		return nil, false
+	}
+	defer l.waiters.Add(-1)
+
+	timer := time.NewTimer(l.waitTimeout)
+	defer timer.Stop()
+
+	select {
+	case l.sem <- struct{}{}:
+		return func() { <-l.sem }, true
+	case <-timer.C:
+		return nil, false
+	case <-ctx.Done():
+		return nil, false
+	}
+}
 
 // RedactAPIKeyQuery redacts sensitive query parameters (legacy api_key
 // everywhere, and OAuth code/state on /oauth2/callback) after request handling
@@ -51,7 +123,7 @@ func redactAPIKeyInRequest(r *http.Request) {
 	r.RequestURI = r.URL.RequestURI()
 }
 
-func extractAPIKey(r *http.Request) string {
+func extractAPIKey(r *http.Request, allowQueryParam bool) string {
 	if values := r.Header.Values("Authorization"); len(values) > 0 {
 		if len(values) != 1 {
 			return ""
@@ -62,48 +134,91 @@ func extractAPIKey(r *http.Request) string {
 		}
 		return ""
 	}
+	if !allowQueryParam {
+		return ""
+	}
 	return r.URL.Query().Get("api_key")
 }
 
-// APIKeyAuth extracts and validates an API key from the Authorization Bearer
-// header, falling back to the legacy api_key query parameter for older agents.
-// The API key format is: <record_id>.<secret>
-// Returns 401 if the key is missing, invalid, inactive, or the bcrypt comparison fails.
+// APIKeyAuth extracts and validates an API key from the Authorization Bearer header.
+// Legacy ?api_key= query-string authentication is disabled by default; use
+// APIKeyAuthWithOptions to opt in explicitly.
 func APIKeyAuth(app core.App) func(http.Handler) http.Handler {
+	return APIKeyAuthWithOptions(app, APIKeyAuthOptions{})
+}
+
+// APIKeyAuthWithOptions extracts and validates an API key in <record_id>.<secret> format,
+// bounding concurrent bcrypt comparisons to protect against CPU denial of service.
+// Returns 403 if the owning account's email is not verified.
+func APIKeyAuthWithOptions(app core.App, opts APIKeyAuthOptions) func(http.Handler) http.Handler {
+	limiter := newBcryptLimiter(opts)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			apiKeyFull := extractAPIKey(r)
+			apiKeyFull := extractAPIKey(r, opts.AllowQueryParam)
 			redactAPIKeyInRequest(r)
 			if apiKeyFull == "" {
 				http.Error(w, `{"error":"api_key required"}`, http.StatusUnauthorized)
 				return
 			}
 
-			// Parse <record_id>.<secret> format — we only need recordID for the DB lookup
 			recordID, _, ok := splitAPIKey(apiKeyFull)
 			if !ok {
 				http.Error(w, `{"error":"invalid api_key format"}`, http.StatusUnauthorized)
 				return
 			}
 
-			// Look up the api_keys record by record_id
 			record, err := app.FindRecordById("api_keys", recordID)
 			if err != nil {
 				http.Error(w, `{"error":"invalid api_key"}`, http.StatusUnauthorized)
 				return
 			}
 
-			// Check is_active
 			if !record.GetBool("is_active") {
 				http.Error(w, `{"error":"api_key inactive"}`, http.StatusUnauthorized)
 				return
 			}
 
-			// bcrypt compare the full key (<record_id>.<secret>) against stored key_hash.
-			// CreateAPIKey hashes fullKey, not just secret.
 			storedHash := record.GetString("key_hash")
-			if err := bcrypt.CompareHashAndPassword([]byte(storedHash), []byte(apiKeyFull)); err != nil {
+			bcryptErr, limited := func() (error, bool) {
+				release, ok := limiter.acquire(r.Context())
+				if !ok {
+					return nil, true
+				}
+				defer release()
+				return bcrypt.CompareHashAndPassword([]byte(storedHash), []byte(apiKeyFull)), false
+			}()
+			if limited {
+				if r.Context().Err() != nil {
+					return
+				}
+				w.Header().Set("Retry-After", "1")
+				http.Error(w, `{"error":"too many authentication requests"}`, http.StatusTooManyRequests)
+				return
+			}
+			if bcryptErr != nil {
 				http.Error(w, `{"error":"invalid api_key"}`, http.StatusUnauthorized)
+				return
+			}
+
+			// Get account_id from the relation field
+			accountID := ""
+			if relRecord := record.ExpandedOne("account_id"); relRecord != nil {
+				accountID = relRecord.Id
+			} else {
+				// Fallback: get the raw value if expansion didn't work
+				accountID = record.GetString("account_id")
+			}
+			if accountID == "" {
+				http.Error(w, `{"error":"invalid api_key"}`, http.StatusUnauthorized)
+				return
+			}
+			user, err := app.FindRecordById("users", accountID)
+			if err != nil {
+				http.Error(w, `{"error":"invalid api_key"}`, http.StatusUnauthorized)
+				return
+			}
+			if !user.Verified() {
+				http.Error(w, `{"error":"email verification required"}`, http.StatusForbidden)
 				return
 			}
 
@@ -115,15 +230,6 @@ func APIKeyAuth(app core.App) func(http.Handler) http.Handler {
 			} else if !active {
 				http.Error(w, `{"error":"api_key inactive"}`, http.StatusUnauthorized)
 				return
-			}
-
-			// Get account_id from the relation field
-			accountID := ""
-			if relRecord := record.ExpandedOne("account_id"); relRecord != nil {
-				accountID = relRecord.Id
-			} else {
-				// Fallback: get the raw value if expansion didn't work
-				accountID = record.GetString("account_id")
 			}
 
 			// Store api_key_id and account_id in request context

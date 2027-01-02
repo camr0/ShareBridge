@@ -81,6 +81,7 @@ func createTestUser(app core.App, email string) (*core.Record, error) {
 	user := core.NewRecord(usersCol)
 	user.SetEmail(email)
 	user.SetPassword("testpassword123")
+	user.SetVerified(true)
 	user.Set("password_set", true)
 	user.Set("relay_quota_gb", 50.0)
 	user.Set("current_period_usage_gb", 0.0)
@@ -135,7 +136,9 @@ func dialAgentAndHello(t *testing.T, serverURL, apiKey, agentID string) *websock
 	t.Helper()
 
 	ctx := context.Background()
-	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(serverURL, "http")+"/ws/agent?api_key="+apiKey, nil)
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(serverURL, "http")+"/ws/agent", &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + apiKey}},
+	})
 	require.NoError(t, err)
 	t.Cleanup(func() { conn.CloseNow() })
 	require.NoError(t, conn.Write(ctx, websocket.MessageText, []byte(fmt.Sprintf(`{"type":"hello","agent_id":%q}`, agentID))))
@@ -179,7 +182,9 @@ func TestAgentWS_HelloFlow(t *testing.T) {
 	require.NoError(t, err)
 
 	ctx := context.Background()
-	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(serverURL, "http")+"/ws/agent?api_key="+apiKey.Id+".agentsecret", nil)
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(serverURL, "http")+"/ws/agent", &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + apiKey.Id + ".agentsecret"}},
+	})
 	require.NoError(t, err)
 	defer conn.CloseNow()
 
@@ -194,7 +199,9 @@ func TestAgentWS_InvalidAPIKey(t *testing.T) {
 	_, serverURL, cleanup := setupAgentWSTest(t)
 	defer cleanup()
 
-	_, resp, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(serverURL, "http")+"/ws/agent?api_key=invalid", nil)
+	_, resp, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(serverURL, "http")+"/ws/agent", &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer invalid"}},
+	})
 	assert.Error(t, err)
 	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
 }
@@ -254,9 +261,11 @@ func TestAgentWS_RegisterShare_AcceptsImmichExternalCodeMetadata(t *testing.T) {
 	defer cleanup()
 
 	apiKey := createTestAgentAPIKey(t, testApp)
-	wsURL := strings.Replace(serverURL, "http://", "ws://", 1) + "/ws/agent?api_key=" + apiKey
+	wsURL := strings.Replace(serverURL, "http://", "ws://", 1) + "/ws/agent"
 	ctx := context.Background()
-	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + apiKey}},
+	})
 	require.NoError(t, err)
 	defer conn.CloseNow()
 
@@ -324,9 +333,11 @@ func TestAgentWS_RegisterShare_RejectsExternalCodeOver128Chars(t *testing.T) {
 	defer cleanup()
 
 	apiKey := createTestAgentAPIKey(t, testApp)
-	wsURL := strings.Replace(serverURL, "http://", "ws://", 1) + "/ws/agent?api_key=" + apiKey
+	wsURL := strings.Replace(serverURL, "http://", "ws://", 1) + "/ws/agent"
 	ctx := context.Background()
-	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + apiKey}},
+	})
 	require.NoError(t, err)
 	defer conn.CloseNow()
 
